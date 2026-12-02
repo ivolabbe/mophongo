@@ -3,6 +3,33 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] Abell 2744 `run1`: photometry pass 2, MIRI-added catalog, EAZY
+  (2026-12-03). The products live outside this repository.
+  * `phot` step for all nine bands on OzStar with `f98ccb9` and
+    `totcor_col = tot_cor_cen`: jobs 22198808 to 22198816, 2 to 5 minutes each.
+    Fit tables are version 2. est3 against version 1 (S/N > 10): +9 to +13%
+    for sources measured at their catalog aperture, a factor 0.4 to 0.7 on the
+    0.32" aperture.
+  * F770W est3 from the cluster tables against direct large-aperture totals
+    (642 isolated sources): stars 1.003 +- 0.023, galaxies on small apertures
+    1.04 +- 0.03, on 1.0" and 1.4" apertures 1.010 +- 0.004.
+  * est3 of sources the NNLS fit leaves at zero is the residual sum, with
+    symmetric noise (median S/N within 0.2 of zero in every band); its error
+    is conservative there (scatter of S/N 0.5 to 1.0), because the amplitude
+    error is added although the amplitude sits on its bound.
+  * `UNCOVER/sci/miri/catalogs/v1`: `UNCOVER_v5.4.1_LW_SUPER_CATALOG_mMIRI.fits`
+    (`f_`, `e_`, `w_` per MIRI band from est3, `miri_flag_<band>`). 4 to 14% of
+    the S/N > 5 MIRI detections sit on sources F444W barely sees (diffraction
+    spikes, mosaic edges, uncatalogued sources taken up by the nearest faint
+    template); they carry flag bit 4.
+  * `UNCOVER/sci/miri/eazy`: the release's `sfhz_blue_agn` run repeated with
+    the MIRI bands (without them it reproduces the release redshifts exactly).
+    Photometry looks right on the SEDs of stars, little red dots and z > 7
+    galaxies. With MIRI the template set sends some little red dots to low
+    redshift (their flat MIRI continuum contradicts the torus of the AGN
+    template).
+  * `examples/uncovered/residual_rgb.py`, `publish_drive.sh`; Drive
+    `UNCOVER/Data/UNCOVERed_MIRI/mophongo`.
 - [x] est3 on absolute encircled energies, and `phot.totcor_col` (2026-12-03).
   Research note with the derivation, the tests and what went wrong:
   `docs/TOTAL_CORRECTIONS.md`.
@@ -76,7 +103,9 @@ This file records completed implementations, validation runs, and the current wo
   * Docs: `docs/outputs.md`, `docs/templates.md`, `docs/pipeline.md`,
     `docs/FLUX_ESTIMATORS.md`, `examples/ozstar/MANUAL.md`.
 - [ ] UNCOVER Abell 2744 setup (2026-11-25): the UNCOVERed MIRI v0.2 mosaics
-  fitted the MINERVA way. Uncommitted.
+  fitted the MINERVA way. The configs and master scripts in
+  `examples/uncovered/` and `examples/make_uncover_configs.py` are gitignored
+  and not in the repository.
   * `Pipeline.load_data` now refuses a lo-res mosaic that is not the hi-res
     grid binned from a common origin (`_check_nested_grids`,
     `tests/test_nested_grids.py`, 5 tests). The fit pairs pixels by the scale

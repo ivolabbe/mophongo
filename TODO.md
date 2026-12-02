@@ -5,7 +5,7 @@ This file tracks future desired features, checks, and investigations.
 - [ ] Discrepancies between `examples/minerva` and `examples/ozstar`, found
   while setting up Abell 2744 (2026-11-25). None changes a fit: the 17 config
   pairs agree on every setting. To fix:
-  * Fixed 2026-12-02, uncommitted: `campaign.psf_names_on_fred` listed
+  * Fixed 2026-12-02: `campaign.psf_names_on_fred` listed
     `<run>/PSF`, but the grids are in `<base>/PSF` (`ozroot.psf_dir`). The
     listing was always empty, so the `psf` phase never skipped and the
     one-band-first fallback always fired.
@@ -75,6 +75,23 @@ This file tracks future desired features, checks, and investigations.
   `STATUS.md`), named in `phot.totcor_col`. Still to do: drop that column and
   point the configs back at `tot_cor` once the catalog is remade with centered
   apertures. Checks: `UNCOVER/sci/miri/data/stage/catalog_checks/`.
+
+- [ ] MIRI totals against NIRCam: 4 to 6% low in F560W and F770W on stars
+  (2026-12-03). Phoenix models fitted to the NIRCam 2.4 to 5 micron photometry
+  of the Abell 2744 stars predict their MIRI fluxes; est3 is 0.954 +- 0.005
+  (F560W, 25 stars), 0.940 +- 0.009 (F770W, 24), 0.954 +- 0.033 (F1000W, 18),
+  0.922 +- 0.036 (F1130W, 7) of the prediction, the same for stars above and
+  below 4000 K. est3 equals the direct aperture total (1.003 +- 0.023), so the
+  estimator is not the cause. The MIRI PSF model holds more light inside any
+  radius than the CRDS aperture corrections: CRDS over model encircled energy
+  is 0.942, 0.954, 0.966, 0.960, 0.987, 1.003, 1.020, 1.006, 0.990 for F560W
+  to F2550W (at the CRDS 60 to 80% radii), which is the size of the star
+  deficit. The model's growth curve is calibrated to observed stars (Ivo), but
+  a total also needs the light beyond the radius those stars constrain, and
+  the JWST flux calibration assumes the CRDS aperture corrections. To decide:
+  normalize `ee_psf_lo` (and the PSF stamps' absolute scale) to CRDS, or keep
+  the model and document the offset. `flux_<i>_total` carries the same factor.
+  Check: `UNCOVER/sci/miri/checks/star_flux_scale.py`.
 
 - [ ] Templates of small galaxies hold less of the source than the PSF stamp
   (2026-12-03). Template total over the direct F444W total: 0.946 for stars

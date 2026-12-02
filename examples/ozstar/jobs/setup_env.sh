@@ -72,7 +72,19 @@ if [[ ! -x $VENV/bin/python ]]; then
     "$VENV/bin/pip" -q install -U pip
 fi
 # Editable, so `sync_src.sh` (a git pull) is enough to ship a code change.
-"$VENV/bin/pip" install -q -e "$SRC"
+#
+# The install is unpinned, so a venv built later can differ from one built
+# earlier: on 2026-12-02 a fresh venv took stpsf 2.3.1, which refuses the 2.1.0
+# reference data on /fred that stpsf 2.2.0 reads, and no PSF grid could be
+# built. A constraints file beside the job scripts (`pip freeze
+# --exclude-editable` of a venv that works) pins the environment to it.
+CONSTRAINTS=${CONSTRAINTS:-$BASE/bin/constraints.txt}
+pin=()
+if [[ -f $CONSTRAINTS ]]; then
+    pin=(-c "$CONSTRAINTS")
+    echo "constraints: $CONSTRAINTS ($(wc -l < "$CONSTRAINTS") packages)"
+fi
+"$VENV/bin/pip" install -q ${pin[@]+"${pin[@]}"} -e "$SRC"
 
 echo "=== venv-vos (CADC tools, OS python, datamover nodes)"
 if [[ ! -x $VOS/bin/python ]]; then

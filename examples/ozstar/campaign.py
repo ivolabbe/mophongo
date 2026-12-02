@@ -134,9 +134,11 @@ def run_step(args: list[str], dry: bool) -> None:
         raise SystemExit(f"failed: {printable}")
 
 
-def configs_for(fields: list[str] | None, bands: list[str] | None) -> list[Path]:
-    """The local MINERVA per-band configs to run."""
-    found = [p for p in sorted((HERE.parent / "minerva").glob("*.json"))
+def configs_for(fields: list[str] | None, bands: list[str] | None,
+                config_dir: Path | None = None) -> list[Path]:
+    """The local per-band configs to run; MINERVA's unless told otherwise."""
+    config_dir = config_dir or HERE.parent / "minerva"
+    found = [p for p in sorted(config_dir.glob("*.json"))
              if BAND_CONFIG.match(p.stem)]
     if fields:
         found = [p for p in found if p.stem.split("_")[0] in fields]
@@ -158,7 +160,7 @@ def psf_names_on_fred() -> list[str]:
     A missing or unreadable directory lists as empty, which costs a grid build
     that finds nothing to do and nothing else.
     """
-    return submit.ssh(f"ls {ozroot.run_root()}/PSF 2>/dev/null", check=False).split()
+    return submit.ssh(f"ls {ozroot.psf_dir()} 2>/dev/null", check=False).split()
 
 
 def grid_patterns(cfg_path: Path, shared_only: bool) -> list[str]:
@@ -332,6 +334,9 @@ def main() -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fields", nargs="+", help="restrict to these, e.g. uds cosmos")
     ap.add_argument("--bands", nargs="+", help="restrict to these, e.g. f770w")
+    ap.add_argument("--config-dir", type=Path, default=None,
+                    help="directory of the source configs (default: ../minerva); "
+                         "e.g. ../uncovered for Abell 2744")
     ap.add_argument("--from", dest="start", type=step_name, default="ozify",
                     metavar="STEP",
                     help="skip everything before this step (%s)" % ", ".join(STEPS))
@@ -390,7 +395,8 @@ def main() -> None:
 
     skip = args.skip or []
     todo = [s for s in STEPS[STEPS.index(args.start):] if s not in skip]
-    cfgs = configs_for(args.fields, args.bands)
+    cfgs = configs_for(args.fields, args.bands,
+                       args.config_dir.resolve() if args.config_dir else None)
     names = [c.stem + args.suffix for c in cfgs]
     log.info("campaign over %d config(s): %s", len(names), ", ".join(names))
     log.info("run tree %s on %s", ozroot.run_root(), ozroot.ssh_target())
@@ -438,6 +444,17 @@ def main() -> None:
             log.info("psf: %d of %d config(s) still need grids (%s)",
                      len(missing), len(cfgs), ", ".join(missing[:4]))
             submit.wait_for_psf_build(submit.build_psfs(names))
+            # The build reports done whether or not it built anything. On
+            # 2026-12-02 a venv whose stpsf refused the reference data on /fred
+            # failed every epoch, wrote PSF_BUILD_DONE, and the campaign went
+            # on to submit jobs that could only die on a compute node.
+            known = psf_names_on_fred()
+            still = [c.stem for c in cfgs if not has_grids(c, known)]
+            if still:
+                raise SystemExit(
+                    f"psf: the build finished and {len(still)} config(s) still "
+                    f"have no grids on /fred ({', '.join(still[:4])}); see the "
+                    f"psfbuild log under {ozroot.run_root()}/logs")
         else:
             log.info("psf: every grid is on /fred already; skipping")
 

@@ -229,6 +229,30 @@ new run directory with a note saying why. On OzStar it also means re-staging:
 `/fred` holds a copy of each input, so a new release is new files rather than an
 in-place update.
 
+## A survey whose inputs are not on CANFAR
+
+Everything above assumes the inputs can be copied from `arc:`. Abell 2744
+(`../uncovered`) is the other case: its mosaics exist only on the laptop that
+staged them, and no cluster node can reach back to a laptop. One script covers
+the difference and the rest of the toolkit is used as is:
+
+```bash
+$P upload_local.py ../uncovered/*.json --dry-run    # what would be sent
+$P upload_local.py ../uncovered/*.json              # manifests, then upload
+$P campaign.py --config-dir ../uncovered            # the usual campaign
+```
+
+`upload_local.py` writes each config's `<name>_stage.tsv` with `local:<path>`
+sources, so `ozify.py` resolves every input from the manifests here and never
+reads arc, and it uploads whatever is not yet in `$OZSTAR_BASE/data`,
+gzip-compressed in transit and moved into place only when the size matches.
+`campaign.py` then finds the field short of nothing and submits no staging job.
+A staging job that does meet a `local:` source fails on that file and says to
+upload it.
+
+`../uncovered/release_ozstar.sh` wraps the two commands, and keeps that survey
+in its own tree (`$OZSTAR_BASE` ending in `mophongo_uncover`).
+
 ## PSF grids must be built on the login node
 
 This is the one structural difference from CANFAR, where `psf.autobuild` works

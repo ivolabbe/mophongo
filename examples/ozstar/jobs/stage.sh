@@ -80,6 +80,13 @@ find "$D" -maxdepth 1 -name '.*.[0-9]*' -mmin +360 -delete 2>/dev/null || true
 fetch_one() {
     local src="$1" dst="$2" tmp
     if [[ -s $D/$dst ]]; then echo "have     $dst"; return 0; fi
+    # A `local:` source is a path on the laptop that wrote the manifest. No
+    # node here can reach it, so say whose job the copy is instead of handing
+    # vcp a URI it will reject with an error about CANFAR.
+    if [[ $src == local:* ]]; then
+        echo "FAILED   $dst: not on arc; upload it with upload_local.py" >&2
+        return 1
+    fi
     tmp="$D/.$dst.$$"
     for attempt in 1 2 3; do
         if [[ $src == *.gz ]]; then

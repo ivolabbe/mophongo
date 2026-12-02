@@ -475,8 +475,9 @@ short of the total. The deficit is measurable rather than unknown: the
 encircled energy of the template before convolution over that of the convolved
 template on the same support, $EE_{\rm tmpl,hi} / EE_{\rm tmpl,lo}$, is the
 size of the correction. Measured at the photometry aperture radius it is the
-fit table's `cor_<i>` column for a source measured in its catalog aperture
-({doc}`outputs`); it is not folded into
+stamp-relative part of the fit table's `cor_<i>` column,
+`cor_<i> * ee_psf_lo_<i> / ee_psf_hi`, for a source measured in its catalog
+aperture ({doc}`outputs`); it is not folded into
 `flux_<i>_total`, which corrects for the PSF support only.
 
 #### Post-extraction passes

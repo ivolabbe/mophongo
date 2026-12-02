@@ -4193,7 +4193,7 @@ class Pipeline:
         # psfcor_<i> is the name cor_<i> had before it became a joint PSF and
         # aperture correction; a table from then must not keep it beside cor_<i>
         stale = [c for c in (*_aperture_column_names(ifilt), "totcor_cat",
-                             f"psfcor_{ifilt}")
+                             "ee_psf_hi", f"psfcor_{ifilt}")
                  if c in cat.colnames]
         cat.remove_columns(stale)
         # a fit run without a catalog aperture never copied that column over
@@ -5011,85 +5011,156 @@ class Pipeline:
         phot = aperture_photometry(tmpl.data, aper, method="exact")
         return float(phot["aperture_sum"][0])
 
-    def _totcor_cat(self, cat: Table) -> dict[int, float]:
-        """Catalog-side aperture-to-total per source id (band-independent).
+    def _totcor_cat(self, cat: Table) -> tuple[dict[int, float], dict[int, float]]:
+        """Catalog-side aperture-to-total and hi-res stamp EE, per source id.
 
-            totcor_cat = (f_kron / f_aper) / EE_H(k * R_kron)
+        ``totcor_cat`` is the total flux over the flux inside the catalog
+        aperture, on the detection catalog's convention. Two routes:
 
-        This is the flux-estimator report's ``tcorH``, renamed: the
-        detection catalog's Kron-to-aperture flux ratio times the inverse
-        encircled energy of the high-resolution PSF at the scaled circularized
-        Kron radius.  Computed only when the three ``phot`` column
-        knobs name existing catalog columns; otherwise empty.  The Kron radius
-        column is in arcsec and is taken as the radius of the Kron aperture;
-        ``phot.kron_k`` (default 1) multiplies a column that holds the
-        unscaled radius instead.
-        Written once to the band-independent ``totcor_cat`` catalog column.
+        * ``phot.totcor_col`` names the catalog column that holds it, read as
+          given.
+        * Otherwise it is rebuilt from three catalog columns as
+
+              totcor_cat = (f_kron / f_aper) / EE_H(k * R_kron)
+
+          the catalog's Kron-to-aperture flux ratio times the inverse
+          encircled energy of the high-resolution PSF at the Kron radius (the
+          flux-estimator report's ``tcorH``). The radius column is in arcsec
+          and is taken as the radius of the Kron aperture; ``phot.kron_k``
+          (default 1) multiplies a column that holds the unscaled radius.
+
+        ``EE_H`` is absolute: the fraction of a point source's total flux
+        inside the radius, which is the stamp-relative fraction times
+        ``ee_psf_hi``, the fraction of that total the finite PSF stamp holds
+        (its sum for an absolutely calibrated stamp, or the explicit
+        throughput of the high-resolution band). A catalog column is absolute
+        too, so the two routes are on one scale. With both set the column is
+        used, and the rebuilt value is compared against it in the log.
+
+        Both are band-independent and written once, to ``totcor_cat`` and
+        ``ee_psf_hi``.
+
+        Returns:
+            ``totcor_cat`` and ``ee_psf_hi`` by source id. Empty when neither
+            route is configured.
         """
         cfg = self.config
-        cols = (cfg.phot.kron_flux_col, cfg.phot.aper_flux_col, cfg.phot.kron_radius_col)
+        col = cfg.phot.totcor_col
+        kron_cols = (cfg.phot.kron_flux_col, cfg.phot.aper_flux_col, cfg.phot.kron_radius_col)
+        rebuild = all(c is not None for c in kron_cols)
         source_cat = self.catalog
-        if source_cat is None or any(c is None for c in cols):
-            return {}
-        missing = [c for c in cols if c not in source_cat.colnames]
-        if missing:
-            logger.warning("totcor_cat skipped: catalog lacks column(s) %s", missing)
-            return {}
+        if source_cat is None or (col is None and not rebuild):
+            return {}, {}
+        if col is not None and col not in source_cat.colnames:
+            raise ValueError(f"totcor_col column '{col}' not found in the catalog")
+        if rebuild:
+            missing = [c for c in kron_cols if c not in source_cat.colnames]
+            if missing:
+                logger.warning("totcor_cat not rebuilt: catalog lacks column(s) %s", missing)
+                rebuild = False
         psf_hi, _ = self._band_psfs(1)
-        if psf_hi is None:
-            logger.warning("totcor_cat skipped: no high-resolution PSF available")
-            return {}
         pscale = self._pixel_scale_arcsec(self.wcs[0] if self.wcs is not None else None)
-        if not pscale or pscale <= 0:
-            logger.warning("totcor_cat skipped: no reference pixel scale")
-            return {}
+        if rebuild and psf_hi is None:
+            logger.warning("totcor_cat not rebuilt: no high-resolution PSF available")
+            rebuild = False
+        if rebuild and (not pscale or pscale <= 0):
+            logger.warning("totcor_cat not rebuilt: no reference pixel scale")
+            rebuild = False
+        if col is None and not rebuild:
+            return {}, {}
+        if psf_hi is None:
+            logger.warning(
+                "no high-resolution PSF available: ee_psf_hi is taken as the "
+                "explicit throughput of that band, or 1"
+            )
+        explicit = None if self.psf_throughputs is None else self.psf_throughputs[0]
+        if not (explicit is not None and np.isfinite(explicit) and explicit > 0.0):
+            explicit = None
 
-        if "totcor_cat" not in cat.colnames:
-            cat["totcor_cat"] = cfg.bad_value
+        for name in ("totcor_cat", "ee_psf_hi"):
+            if name not in cat.colnames:
+                cat[name] = cfg.bad_value
         id_to_row = {int(i): k for k, i in enumerate(cat["id"])}
         wcs_hi = self.wcs[0] if self.wcs is not None else None
 
         out: dict[int, float] = {}
+        ee_hi_by_id: dict[int, float] = {}
+        both: list[tuple[float, float]] = []  # (rebuilt, column) where both exist
         n_bad = 0
         for row in source_cat:
             sid = int(row["id"])
             ci = id_to_row.get(sid)
             if ci is None:
                 continue
-            f_kron = float(row[cfg.phot.kron_flux_col])
-            f_aper = float(row[cfg.phot.aper_flux_col])
-            r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
-            if not (np.isfinite(f_kron) and np.isfinite(f_aper) and f_aper > 0
-                    and np.isfinite(r_kron) and r_kron > 0):
+            stamp = None
+            if psf_hi is not None:
+                ra = dec = None
+                if wcs_hi is not None:
+                    ra, dec = (float(v) for v in wcs_hi.wcs_pix2world(
+                        float(row["x"]), float(row["y"]), 0))
+                stamp = (psf_hi.get_psf(ra, dec) if isinstance(psf_hi, PSFRegionMap)
+                         else np.asarray(psf_hi))
+            tot = float(np.nansum(stamp)) if stamp is not None else np.nan
+            # fraction of a point source's light inside the hi-res PSF stamp
+            if explicit is not None:
+                ee_hi = float(explicit)
+            elif np.isfinite(tot) and tot > 0:
+                ee_hi = min(tot, 1.0)
+            else:
+                ee_hi = 1.0
+            ee_hi_by_id[sid] = ee_hi
+            cat["ee_psf_hi"][ci] = ee_hi
+
+            rebuilt = np.nan
+            if rebuild and stamp is not None and np.isfinite(tot) and tot > 0:
+                f_kron = float(row[cfg.phot.kron_flux_col])
+                f_aper = float(row[cfg.phot.aper_flux_col])
+                r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
+                if (np.isfinite(f_kron) and np.isfinite(f_aper) and f_aper > 0
+                        and np.isfinite(r_kron) and r_kron > 0):
+                    r_pix = float(cfg.phot.kron_k) * r_kron / pscale
+                    cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
+                    aper = CircularAperture((cx, cy), r=max(r_pix, 0.5))
+                    inside = float(
+                        aperture_photometry(stamp, aper, method="exact")["aperture_sum"][0]
+                    )
+                    if np.isfinite(inside) and inside > 0:
+                        # absolute: stamp-relative fraction times the stamp's own EE
+                        ee_h = min(inside / tot * ee_hi, 1.0)
+                        rebuilt = (f_kron / f_aper) / ee_h
+
+            if col is not None:
+                tcc = float(row[col])
+                if not (np.isfinite(tcc) and tcc > 0):
+                    tcc = np.nan
+                elif np.isfinite(rebuilt):
+                    both.append((rebuilt, tcc))
+            else:
+                tcc = rebuilt
+            if not np.isfinite(tcc):
                 n_bad += 1
                 continue
-            ra = dec = None
-            if wcs_hi is not None:
-                ra, dec = (float(v) for v in wcs_hi.wcs_pix2world(
-                    float(row["x"]), float(row["y"]), 0))
-            stamp = psf_hi.get_psf(ra, dec) if isinstance(psf_hi, PSFRegionMap) else np.asarray(psf_hi)
-            if stamp is None:
-                n_bad += 1
-                continue
-            r_pix = float(cfg.phot.kron_k) * r_kron / pscale
-            cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
-            aper = CircularAperture((cx, cy), r=max(r_pix, 0.5))
-            ee_h = float(aperture_photometry(stamp, aper, method="exact")["aperture_sum"][0])
-            tot = float(np.nansum(stamp))
-            if not (np.isfinite(ee_h) and ee_h > 0 and tot > 0):
-                n_bad += 1
-                continue
-            ee_h = min(ee_h / tot, 1.0)
-            tcc = (f_kron / f_aper) / ee_h
             out[sid] = tcc
             cat["totcor_cat"][ci] = tcc
         if n_bad:
             logger.warning(
-                "totcor_cat: %d of %d sources skipped (non-finite Kron/aperture "
-                "inputs or unusable PSF); their ap_flux_cat stays unset",
+                "totcor_cat: %d of %d sources have none (%s); their ap_flux_cat "
+                "and ap_flux_est3 stay unset",
                 n_bad, len(source_cat),
+                f"column '{col}' not finite" if col is not None
+                else "non-finite Kron/aperture inputs or unusable PSF",
             )
-        return out
+        if both:
+            ratio = np.array([r / c for r, c in both])
+            med = float(np.median(ratio))
+            scatter = 1.4826 * float(np.median(np.abs(ratio - med)))
+            logger.info(
+                "totcor_cat: column '%s' used; rebuilt from the Kron columns it is "
+                "%.4f of the column in the median (scatter %.4f, %d sources, %d "
+                "differ by more than 5%%)",
+                col, med, scatter, ratio.size, int(np.sum(np.abs(ratio - 1.0) > 0.05)),
+            )
+        return out, ee_hi_by_id
 
     def _add_aperture_photometry(
         self,
@@ -5112,9 +5183,15 @@ class Pipeline:
                                            catalog aperture R_cat
             ap_lo = aper(src_img,  R)      EE of the band-convolved composite at
                                            the measured radius R
-            cor = ap_hi/ap_lo              flux measured in R at the band's PSF
-                                           -> flux in R_cat at the hi-res PSF: a
-                                           joint PSF and aperture correction
+            cor = (ap_hi * ee_psf_hi)      flux measured in R at the band's PSF
+                  / (ap_lo * ee_psf_lo)    -> flux in R_cat at the hi-res PSF: a
+                                           joint PSF and aperture correction.
+                                           ap_hi and ap_lo are fractions of
+                                           templates that sum to one over a
+                                           finite stamp; ee_psf_hi and ee_psf_lo
+                                           are the fractions of a source's light
+                                           those stamps hold, which makes the
+                                           two encircled energies absolute
             totcor = 1/(ap_lo*ee_psf_lo)   aperture -> genuine total: ap_lo is
                                           the model-support EE and ee_psf_lo
                                           the recorded flux fraction of the
@@ -5139,17 +5216,23 @@ class Pipeline:
         totcor_{idx}         – 1/(ap_lo * ee_psf_lo): ``totcor`` earns the name
                                because it ALWAYS includes the beyond-support
                                EE, like a catalog aperture-to-total
-        cor_{idx}            – ap_hi(R_cat)/ap_lo(R): corrects the measured
-                               aperture flux to the catalog aperture and the
-                               hi-res PSF, which is the flux ``totcor_cat``
-                               applies to.  Equal to the classic ``psfcor``
-                               (both sums at one radius, the name of this
-                               column before) wherever R = R_cat
+        cor_{idx}            – ap_hi(R_cat)*ee_psf_hi / (ap_lo(R)*ee_psf_lo):
+                               corrects the measured aperture flux to the
+                               catalog aperture and the hi-res PSF, which is
+                               the flux ``totcor_cat`` applies to.  Both
+                               encircled energies are absolute.  The classic
+                               ``psfcor`` (the name of this column before) had
+                               both sums at one radius and both relative to
+                               their stamps: equal to this wherever R = R_cat
+                               and the two stamps hold the same fraction
+        ee_psf_hi            – fraction of a point source's light the hi-res
+                               PSF stamp holds (band-independent)
         ap_flux_corr_{idx}   – ap_flux * totcor: total flux
-        totcor_cat           – catalog-side aperture-to-total (band-independent),
-                               (f_kron/f_aper) / EE_H(k*R_kron); needs the
-                               ``cat_*_col`` FitConfig knobs (the flux-estimator
-                               report's ``tcorH``, renamed)
+        totcor_cat           – catalog-side aperture-to-total (band-independent):
+                               the catalog column ``phot.totcor_col``, or
+                               rebuilt as (f_kron/f_aper) / EE_H(k*R_kron) from
+                               the three Kron column knobs (the flux-estimator
+                               report's ``tcorH``, renamed), EE_H absolute
         ap_flux_cat_{idx}    – ap_flux * cor * totcor_cat: total flux on the
                                detection catalog's Kron convention
         aper_{idx}           – diameter actually measured in, arcsec, per source
@@ -5225,7 +5308,7 @@ class Pipeline:
         for name in _aperture_column_names(idx):
             if name not in cat.colnames:
                 cat[name] = cfg.bad_value
-        totcor_cat = self._totcor_cat(cat)
+        totcor_cat, ee_psf_hi = self._totcor_cat(cat)
 
         # radii. r_ee is the band's encircled-energy (or configured) aperture
         # and is constant across the band; r_cat is per source, and defaults to
@@ -5321,13 +5404,22 @@ class Pipeline:
             # at the catalog aperture there, since that is the flux totcor_cat
             # corrects. Taking it at the measured radius counts the hi-res
             # light between the two radii twice.
+            #
+            # Both templates sum to one over a finite stamp, so the two sums
+            # are stamp-relative fractions. The stamps do not hold the same
+            # share of a source's light (the hi-res one more than the band's),
+            # and the fitted flux is the flux inside the band's stamp: each
+            # fraction is multiplied by its stamp's own encircled energy, which
+            # makes the ratio a ratio of absolute encircled energies and the
+            # corrected flux a share of the source's total.
             cor = np.nan
             t_hi = hi_by_id.get(int(tmpl.id))
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
                 ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
-                    cor = (ap_f / num_hi) / (den / num)
+                    ee_hi = float(ee_psf_hi.get(int(pid), 1.0))
+                    cor = (ap_f / num_hi * ee_hi) / (den / num * ee)
 
             cat[f"ap_model_{idx}"][row] = ap_model
             cat[f"ap_flux_{idx}"][row] = ap_raw

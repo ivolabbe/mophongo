@@ -308,12 +308,21 @@ whatever the catalog already uses:
   see {doc}`outputs` for how it combines with the encircled-energy aperture.
   The field also accepts a plain number, in which case no column is read.
 
+`phot.totcor_col` : `float`
+: The catalog's own aperture-to-total correction for the flux inside
+  `phot.aperture_catalog` (`tot_cor` in the UNCOVER and MINERVA SUPER
+  catalogs). Read as given into `totcor_cat`; a named column that is missing
+  is an error. This is the simple route, and it needs none of the three Kron
+  columns below. Set those as well to have the rebuilt value compared against
+  the column in the log.
+
 `phot.kron_flux_col`, `phot.aper_flux_col`, `phot.kron_radius_col` : `float`
 : The detection catalog's Kron (AUTO) flux, its flux in its own aperture, and
   the circularized radius of its Kron aperture **in arcsec**, Kron factor
   included (`phot.kron_k`, default 1, multiplies a column that holds the
-  unscaled radius). All three must name existing columns or the catalog-side
-  aperture-to-total `totcor_cat` is skipped with a warning. The two fluxes
+  unscaled radius). Used to rebuild `totcor_cat` when `phot.totcor_col` is not
+  set: all three must then name existing columns or `totcor_cat` is skipped
+  with a warning. The two fluxes
   enter only as a ratio, so their unit is free as long as it is the same one.
 
 #### What survives into the output

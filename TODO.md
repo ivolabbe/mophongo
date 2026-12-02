@@ -2,20 +2,111 @@
 
 This file tracks future desired features, checks, and investigations.
 
-- [ ] `ap_flux_est3` / `ap_flux_cat` leave out `ee_psf_lo` (2026-12-03). The
-  model term scales `flux_<i>`, the flux inside the finite PSF stamp, where
-  `flux_<i>_total` and `totcor_<i>` divide by `ee_psf_lo` (0.86 to 0.92 for the
-  nine MIRI bands, 0.905 at F770W). est3 is low by that factor for every
-  source: 0.909 +- 0.003 against direct large-aperture totals for 559 isolated
-  Abell 2744 F770W sources measured at their catalog aperture, 1.007 +- 0.004
-  with the model term divided by `ee_psf_lo`
-  (`scratch/uncover/check_est3_truth.py`). A noise-free simulation cannot show
-  it, since its stamps hold all the light. Left over after that: sources on
-  small catalog apertures are 4 to 5% high (stars 1.05 +- 0.02, galaxies
-  1.04 +- 0.03), not understood. Reading the catalog's `tot_cor` in place of
-  `totcor_cat` would add 4.4% (the F444W PSF stamp holds 0.958, and both
-  `totcor_cat` and the template are normalized to their supports), so it is
-  not a substitute.
+- [ ] Discrepancies between `examples/minerva` and `examples/ozstar`, found
+  while setting up Abell 2744 (2026-11-25). None changes a fit: the 17 config
+  pairs agree on every setting. To fix:
+  * Fixed 2026-12-02, uncommitted: `campaign.psf_names_on_fred` listed
+    `<run>/PSF`, but the grids are in `<base>/PSF` (`ozroot.psf_dir`). The
+    listing was always empty, so the `psf` phase never skipped and the
+    one-band-first fallback always fired.
+  * `jobs/build_psfs.py` takes `--date-mode` from its command line (default
+    `all`) and the field of view from `psf.fov_arcsec` or the backend default.
+    A fit's own autobuild takes `psf.date_mode` from the config and, with no
+    field of view given, the largest one already on disk
+    (`Pipeline._existing_grid_fov`). The date modes agree today because every
+    config says `all`. The fields of view need not: the local Abell 2744 trial
+    built F444W and F770W grids at FOV8, matching older grids in `data/PSF`,
+    where a fresh `PSF/` on `/fred` gets the 101-pixel default (FOV6 and
+    FOV11).
+  * `examples/minerva/README.md` still describes `r_trial = 0.6` and
+    `psf_size`; the configs carry `trial.radius = 3.0` and `psf.size`, and
+    `RunConfig` rejects `r_trial`. `run_all_bands.sh` greps the configs for
+    `"r_trial": 3.0` and so always exits with "config regen failed".
+  * Local runs share one `examples/minerva/repair_cache.fits` across the three
+    fields (`repair_cache_path` default `..`), the collision `ozify.py` avoids
+    with `<field>_repair_cache.fits`.
+  * `ozroot.DEFAULT_RUN` is `run2` while the docs and the last release use
+    `run3`; `jobs/run.slurm` and `release.sh` still quote 16 cores, 64 GB and
+    72 GB where `submit.py` requests 32 and 96.
+
+- [ ] Read the WCS offset between the hi-res and lo-res mosaics instead of
+  requiring one nested pair of grids (2026-11-25; CODE_REVIEW P1-11 is the
+  footprint-filter half of this). `_check_nested_grids` now refuses a pair
+  that is not nested, which is honest but pushes the work onto staging: for
+  Abell 2744 a row had to be cropped off the F444W image, weight map and
+  segmentation map, and the catalog `y` shifted. An integer hi-res offset per
+  band would remove that. Until then, ask for the UNCOVERed v0.3 mosaics on
+  the F444W grid binned by two (10752 x 8192, CRPIX 3520.75, 3181.25).
+
+- [ ] OzStar environment is unpinned (2026-12-02). `setup_env.sh` runs
+  `pip install -e .`, so a venv built today differs from one built a month
+  ago in about 30 packages. stpsf 2.3.1 refuses the 2.1.0 data on /fred, and
+  the MINERVA runs use 2.2.0. The UNCOVER tree is pinned by a constraints file
+  taken from MINERVA run3's venv; MINERVA's own next run directory will hit
+  the same wall unless `bin/constraints.txt` exists there too, or the stpsf
+  data are updated, or `pyproject.toml` caps stpsf.
+
+- [ ] `reconstruct_wcs_from_hdrtab`: when no public exposure shares a frame's
+  detector, filter and subarray, borrow the SIP terms from another filter of
+  the same detector and subarray. A2744 F2550W (4 exposures, all proprietary)
+  has a linear-only frame table for want of this.
+
+- [ ] Catalog-side aperture-to-total for sources without a Kron radius
+  (2026-12-02). `_totcor_cat` skips a source whose `kron_radius_col` is not
+  finite, which is every `use_circle = 1` source of the UNCOVER and MINERVA
+  SUPER catalogs (39% and 17%), so `ap_flux_cat` and `ap_flux_est3` are unset
+  for them. For Abell 2744 the staging adds filled columns; the fix that
+  serves both surveys is in `_totcor_cat` (fall back to `1 / EE(R_aper)` when
+  the catalog marks a source as a point source). Since 2026-12-03 a run with
+  `phot.totcor_col` reads the catalog's own correction and needs no Kron
+  column; this only matters for the rebuilt value and its comparison.
+
+- [ ] UNCOVER v5.4.1 aperture fluxes are centered one pixel off (2026-12-03).
+  aperpy `src/source_extract.py` line 297 converts RA, DEC to pixels with
+  `wcs_world2pix(..., 1)` (1-indexed) and passes them to `sep`, which counts
+  from 0; fix proposed in <https://github.com/astrowhit/aperpy/pull/1>. The
+  catalog's F444W flux in `use_aper` (`f_f444w / tot_cor`) equals an exact
+  aperture at (x + 1, y + 1) to machine precision for 38 stars and 1794
+  bright galaxies, and is 6.0% below the centered aperture for stars on 0.32"
+  (1.6% for galaxies there, 1% or less for larger apertures). `tot_cor`
+  compensates, so catalog totals are right, but `cor` supplies a centered
+  aperture fraction: est3 is 6% high for point sources on 0.32". Worked
+  around since 2026-12-03 by the staged column `tot_cor_cen` (see
+  `STATUS.md`), named in `phot.totcor_col`. Still to do: drop that column and
+  point the configs back at `tot_cor` once the catalog is remade with centered
+  apertures. Checks: `UNCOVER/sci/miri/data/stage/catalog_checks/`.
+
+- [ ] Templates of small galaxies hold less of the source than the PSF stamp
+  (2026-12-03). Template total over the direct F444W total: 0.946 for stars
+  and 0.898 (0.85 to 0.94) for 68 faint galaxies with segments of 0.47"
+  radius, against 0.964 for the PSF stamp. The `psf_wings` extension is on
+  (5.5% of their template light is outside the segment), but PSF-scaled wings
+  beyond a small segment are fainter than an extended source's outskirts.
+  Effect on the fitted totals not measured.
+
+- [ ] bCG subtraction with one amplitude per galaxy (2026-12-02). Galaxies
+  whose MIRI light is more concentrated than their F444W light are
+  over-subtracted in the outskirts (F1000W: shallow negative haloes), and the
+  cut between neighbours with different MIRI/F444W ratios shows as a step. A
+  core and an envelope piece per galaxy would take the first; overlapping
+  templates the second.
+
+- [ ] Abell 2744 after the bCG subtraction (2026-12-02). One of the six scenes
+  of the core trial patch fails its astrometry: 113 faint templates, 3 anchors,
+  a fitted shift of 3.2 pixels in x and y, flagged. With the bCGs out of the
+  MIRI image the core has few bright anchors. The bCG fit measures the shift
+  field there on 121 bright galaxies (28 scenes, all converged, shifts within
+  about 1.5 pixels); `FitConfig` has no setting that takes a shift field from
+  another run, as fixed values or as a prior, and that would be the fix. Also
+  open: the subtraction's uncertainty and the Poisson noise of the bCG light
+  are not in the flux errors.
+
+- [ ] Abell 2744 inputs (2026-11-25). F1130W and F2550W have no entry in
+  `DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC`. The MIRI weight map is 1 / VAR_RNOISE,
+  and relative to the full variance in the ERR extension it varies by about 4x
+  across the F770W mosaic, the per-depth-tier problem below; these mosaics
+  carry ERR and VAR_POISSON, so a background-limited weight could be staged
+  instead.
 
 - [ ] OzStar toolkit under two-factor login (2026-11-25). `nt.swin.edu.au` now
   asks for a TOTP code after the ssh key, so each of the toolkit's short

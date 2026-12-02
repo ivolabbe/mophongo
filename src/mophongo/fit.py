@@ -76,9 +76,19 @@ class PhotConfig:
     aperture_catalog: float | str | None = None
     units: str = "arcsec"  # "arcsec" or "pix", for both apertures above
 
-    # Catalog-side aperture-to-total, totcor_cat = (f_kron/f_aper) / EE_H(k*R_kron)
-    # (the flux-estimator report's "tcorH", renamed). Computed when the three
-    # column names below exist in the input catalog; radius column in arcsec.
+    # Catalog-side aperture-to-total, `totcor_cat`: total flux over the flux in
+    # the catalog aperture, both on the detection catalog's own convention.
+    #
+    # The simple route is `totcor_col`, the name of the catalog column that
+    # holds it (UNCOVER and MINERVA SUPER catalogs: "tot_cor"). It is read as
+    # given.
+    totcor_col: str | None = None
+    # Without that column it is rebuilt as (f_kron/f_aper) / EE_H(k*R_kron)
+    # (the flux-estimator report's "tcorH", renamed) from the three columns
+    # below; radius column in arcsec. EE_H is the absolute encircled energy of
+    # the high-resolution PSF, so the result is on the same scale as a catalog
+    # column. With both routes set the column is used and the rebuilt value is
+    # compared against it in the log.
     # These name columns of the *input* catalog rather than configuring a
     # measurement, so they read as `phot.kron_flux_col` and keep no `cat_`
     # prefix -- the block already says where they come from.

@@ -3,6 +3,44 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] est3 on absolute encircled energies, and `phot.totcor_col` (2026-12-03).
+  Research note with the derivation, the tests and what went wrong:
+  `docs/TOTAL_CORRECTIONS.md`.
+  * `cor_<i>` = `ap_hi(R_cat) * ee_psf_hi / (ap_lo(R) * ee_psf_lo)`. The two
+    template sums are fractions of stamps that hold different shares of a
+    source's light (F444W 0.964, MIRI 0.86 to 0.92), and the fitted flux is
+    the flux inside the MIRI stamp. With stamp-relative fractions the F444W
+    stamp loss canceled against `totcor_cat` and the MIRI one did not, so
+    est3 was `ee_psf_lo` of the truth for every source (0.905 at F770W).
+  * New column `ee_psf_hi` (band-independent): the hi-res PSF stamp sum at the
+    source, or the explicit throughput of that band.
+  * `totcor_cat` is absolute. `phot.totcor_col` names the catalog column that
+    holds it (`tot_cor`), read as given, and no Kron column is needed. Without
+    it the value is rebuilt from the Kron columns with the absolute encircled
+    energy (it used the stamp-relative one, 0.958 of the catalog's). With
+    both set the column is used and the log reports the rebuilt value against
+    it. A named column that is missing raises.
+  * Tests (`tests/test_aperture_ee.py`): noise-free run with stamps holding
+    96% and 90%; est3 returns the true total to 1e-3 with the column, the
+    rebuilt value, and both; a missing column raises. Full suite: 538 passed.
+  * Abell 2744 F770W, full field, restored locally
+    (`scratch/uncover/check_est3_totcor.py`): the rebuilt value is 0.9855 of
+    `tot_cor` in the median over 45551 sources (scatter 0.95%, none more than
+    5% off). est3 over the direct reference for the 559 isolated sources
+    measured at their catalog aperture: 0.909 +- 0.003 before, 1.012 +- 0.004
+    with the column; 15 stars 1.06 +- 0.02, which is the catalog's aperture
+    offset (`TODO.md`); with that taken out 1.00 +- 0.02.
+  * UNCOVER: the catalog's apertures are one pixel off the sources (aperpy,
+    `src/source_extract.py` line 297; fix proposed in astrowhit/aperpy PR 1),
+    so its `tot_cor` is too large for a centered aperture flux. The staging
+    (`UNCOVER/sci/miri/data/stage/stage_uncover.py`) adds `tot_cor_cen` =
+    `tot_cor` x F444W(< use_aper at x + 1, y + 1) / F444W(< use_aper at x, y),
+    measured per source where the catalog F444W S/N is at least 10 (20551
+    sources) and set to the median of those with the same `use_aper` for the
+    rest (0.944, 0.978, 0.989, 0.997, 0.998 for 0.32" to 1.4").
+    `examples/make_uncover_configs.py` names `totcor_col: "tot_cor_cen"` and
+    keeps the Kron columns for the comparison; the 18 configs were
+    regenerated. Point it back at `tot_cor` when the catalog is remade.
 - [x] `cor_<i>` replaces `psfcor_<i>`: a joint PSF and aperture correction
   (2026-12-03). est3 and `ap_flux_cat` are built as `cor * totcor_cat`, and
   `totcor_cat` corrects the flux inside the catalog aperture. The band is
@@ -37,6 +75,107 @@ This file records completed implementations, validation runs, and the current wo
     (not in git) still reads `psfcor_1`.
   * Docs: `docs/outputs.md`, `docs/templates.md`, `docs/pipeline.md`,
     `docs/FLUX_ESTIMATORS.md`, `examples/ozstar/MANUAL.md`.
+- [ ] UNCOVER Abell 2744 setup (2026-11-25): the UNCOVERed MIRI v0.2 mosaics
+  fitted the MINERVA way. Uncommitted.
+  * `Pipeline.load_data` now refuses a lo-res mosaic that is not the hi-res
+    grid binned from a common origin (`_check_nested_grids`,
+    `tests/test_nested_grids.py`, 5 tests). The fit pairs pixels by the scale
+    ratio alone and reads no WCS offset, so such a pair used to run to the end
+    and return nonsense: the first Abell 2744 trials, on the v0.2 grid as
+    delivered (another footprint, and one 40 mas row out of step), gave the
+    brightest sources zero flux. An offset under 0.75 hi-res pixels keeps the
+    pairing right and is logged as an astrometric offset, not refused; a test
+    fixture in `tests/test_cli.py` sits at 0.5. The staging now crops one row
+    off the hi-res inputs and copies the MIRI mosaic into the nested array.
+  * Trial fits, F770W, two 0.5 arcmin patches on the nested grid. Off the
+    core (3.1 arcmin SE): 1046 sources, 5 of 5 scenes converged, chi2/dof 0.09
+    to 1.5, [F444W] - [F770W] = -0.33 (median, S/N > 5), 5 sigma 26.6 AB,
+    1.4 min with linked PSF maps. Cluster core: 1958 sources, 6 of 9 scenes
+    converged, chi2/dof 3.3 to 37, faint sources too red (+1.32), which is the
+    bCG and intracluster light the F444W template has had subtracted. The
+    off-core scenes report dy = -1.0 pixel although compact-source centroids
+    in the two mosaics agree to 2 mas; the model PSF stamps of that region
+    differ by 38 mas in y between the bands, so the shift is absorbing the
+    stamps' centering, not a sky offset.
+  * `utils.reconstruct_wcs_from_hdrtab` writes a grizli-style `_wcs.csv` for a
+    mosaic in the STScI resample layout. Frame list, reference point, CD
+    matrix, exposure time and dates come from the HDRTAB; the SIP terms, which
+    the HDRTAB drops, from the public archive header of the same exposure; an
+    exposure the archive refuses borrows the SIP terms of the frame nearest in
+    time with the same detector, filter and subarray. `tests/test_wcs_hdrtab.py`
+    (4 tests, no network).
+  * Validation on F770W (105 exposures, 16 of them proprietary): the corners
+    of every exposure land on the HDRTAB `S_REGION` polygon to 1 mas, against
+    1.0 arcsec for the linear WCS alone, and no covered pixel of the mosaic
+    lies outside the union of the footprints.
+  * `examples/make_uncover_configs.py` writes `examples/uncovered/a2744_<band>.json`.
+    Every setting that is not an input, a name or a trial patch is read from
+    `examples/minerva/uds_f770w.json`, so the two surveys cannot drift apart.
+  * OzStar: `examples/ozstar/upload_local.py` stages inputs that exist only on
+    the laptop and writes `local:` manifests, which `ozify.py` resolves without
+    reading arc. `campaign.py --config-dir` selects the source configs
+    (default unchanged), `jobs/stage.sh` names the cause when asked to fetch a
+    `local:` source, and `examples/uncovered/release_ozstar.sh` is the release
+    recipe. Tested with `--dry-run` and a real `ozify.py` rewrite only: the
+    cluster was not reachable (two-factor login, see TODO).
+  * Staging lives with the data: `UNCOVER/sci/miri/data/stage/`.
+  * bCGs (2026-12-02). The template image has the models of 121 cluster
+    galaxies subtracted and the MIRI mosaics do not, so they are subtracted
+    from MIRI by a first run of this pipeline, with no change to `src/`:
+    `a2744_<band>_bcgfit.json` has the combined F444W model as `sci_hi`, split
+    into one piece per galaxy by a watershed (label map and catalog from the
+    staging), a `wht_lo` that is zero wherever the model is zero,
+    `extend_mode: "none"` and no star repair. The staging step `bcgsub` forms
+    the fitted model from that run's residual and subtracts it from the mosaic
+    as delivered; the standard config's `sci_lo` is the result. F770W: 121
+    galaxies, 28 of 28 scenes converged, 2 min and 12 GB; flux ratio
+    F770W/F444W 0.42 in the median, 0.16 to 3.1 over the galaxies. Core trial
+    patch after the subtraction: [F444W] - [F770W] = -0.48 (was +1.32;
+    `use_phot`, S/N > 5), chi2/dof 0.3 to 8.1 (was 3.3 to 37), 191 sources
+    above S/N 5 (was 707). The off-core patch is unchanged. The weight mask
+    moves the bCG fluxes by 0.1%: a pixel where every template is zero does
+    not enter the solution with or without it.
+  * `make_uncover_configs.py` now owns the catalog column names of
+    `fit.phot`, which the MINERVA config spells for its own catalog
+    (`fauto_KRON`, `faper_KRON`). The v5.4.1 catalog leaves
+    `kron_radius_circ` empty for the 39% of its sources it corrects as point
+    sources (`use_circle = 1`), so `totcor_cat`, `ap_flux_cat` and
+    `ap_flux_est3` were unset for them (894 of 1958 set in the F770W core
+    patch). The staged catalog now carries `fauto_filled` and
+    `kron_radius_circ_filled` (Kron flux = aperture flux and Kron radius =
+    aperture radius for `use_circle = 1`, the catalog's own convention), and
+    the configs name those: 1951 of 1958 set, and `totcor_cat` is 0.96 of the
+    catalog's `tot_cor` for both kinds of source. The MINERVA catalogs have the
+    same gap (17% of UDS).
+  * All nine MIRI bands, OzStar, 2026-12-02. `examples/uncovered/` holds the
+    master scripts: `run_bcgsub.sh` (bCG subtraction per band, local),
+    `release_ozstar.sh` (public inputs fetched by the cluster, the rest
+    uploaded, then the campaign), `fetch_public_ozstar.py`, `oz.sh`
+    (`submit.py` for this tree), `summarize_runs.py`. Tree
+    `/fred/oz030/<user>/mophongo_uncover`, `run1`.
+    - The laptop uplink was 0.4 MB/s, so the cluster rebuilds the F444W image
+      and weight (2.8 GB) from their public copies (UNCOVER DR3 on Drive, DJA
+      on S3) and installs them only when the MD5 equals the staged file's.
+      Both matched. MIRI v0.2, the v5.4.1 catalog and segmentation map are in
+      private Drive folders and go up from the laptop (about 140 MB per band).
+    - The first PSF build on the new tree built nothing: the fresh venv took
+      stpsf 2.3.1, which refuses the stpsf data on /fred (2.1.0), and the
+      campaign submitted its jobs regardless. `jobs/setup_env.sh` now applies
+      `$BASE/bin/constraints.txt` when it exists (here: `pip freeze` of
+      MINERVA run3's venv, stpsf 2.2.0), `campaign.py` stops when a config
+      still has no grids after the build, and its skip test lists
+      `<base>/PSF`, where the grids are, not `<run>/PSF`.
+    - Trials on the core patch: F770W on OzStar reproduces the local run
+      (same 1958 sources, flux ratio 1.00, same chi2 and colors) in 6 min;
+      F1000W runs in 5 min but 4 of its 7 core scenes are flagged, with
+      fitted shifts of 2 to 3 pixels where the bCG fit measures 0.5.
+    - Full field, all nine bands done (`run1`): one job per band behind a
+      repair job, 5 to 24 min each, 13 GB peak. F770W: 45587 sources, 4001
+      above S/N 5; F1000W: 44830 and 2728; F2550W: 5399 and 47. Sources in
+      scenes with flagged astrometry: 2 to 3% in F560W and F770W, 6 to 12%
+      from F1000W to F1800W, 25% in F2100W, 41% in F2550W. `ap_flux_est3` is
+      set for 99.9% of sources in every band. Table:
+      `examples/uncovered/run1_summary.md`.
 - [x] `phot` step: redo the aperture photometry of a finished run without
   refitting (2026-11-25). There was no such provision: `loadfit`
   restored a finished fit but recomputed nothing.

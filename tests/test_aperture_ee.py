@@ -464,7 +464,8 @@ def _unit_gaussian(shape: tuple[int, int], x: float, y: float, fwhm: float) -> n
     return np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma**2)) / (2 * np.pi * sigma**2)
 
 
-def _known_total_run():
+def _known_total_run(ee_hi: float = 1.0, ee_lo: float = 1.0,
+                     routes: tuple[str, ...] = ("kron",)):
     """A noise-free two-band run of isolated sources whose totals are known.
 
     A point source and a galaxy, each once with a catalog aperture below the
@@ -472,7 +473,15 @@ def _known_total_run():
     low-resolution image is the high-resolution one convolved with the matching
     kernel and scaled by a known color. The catalog columns are measured on the
     high-resolution image the way a detection catalog does it: the flux in
-    ``use_aper``, the flux in a wide Kron aperture and its radius.
+    ``use_aper``, the flux in a wide Kron aperture and its radius, and
+    ``tot_cor``, the total over the aperture flux.
+
+    ``ee_hi`` and ``ee_lo`` are the fractions of a source's light the two PSF
+    stamps hold. The rest is taken to lie far outside every stamp and
+    aperture, so each image carries only that fraction of the true total and
+    each PSF stamp sums to it. ``routes`` picks how the run gets its
+    catalog-side correction: ``"kron"`` (rebuilt from the Kron columns),
+    ``"column"`` (``tot_cor`` read from the catalog), or both.
     """
     from astropy.table import Table
     from photutils.aperture import CircularAperture, aperture_photometry
@@ -497,16 +506,23 @@ def _known_total_run():
     for j, size in enumerate(sizes):
         for i, use_aper in enumerate(apertures):
             x, y = step / 2 + i * step, step / 2 + j * step
-            hi += flux_hi * _unit_gaussian(shape, x, y, np.hypot(fwhm_hi, size))
+            hi += ee_hi * flux_hi * _unit_gaussian(shape, x, y, np.hypot(fwhm_hi, size))
             segmap[(xx - x) ** 2 + (yy - y) ** 2 < r_segment**2] = len(rows) + 1
             rows.append({"id": len(rows) + 1, "x": x, "y": y, "use_aper": use_aper})
     for row in rows:
         row["aper_flux"] = disk(hi, row["x"], row["y"], row["use_aper"] / 2 / PSCALE)
         row["kron_flux"] = disk(hi, row["x"], row["y"], r_kron / PSCALE)
         row["kron_radius"] = r_kron
+        row["tot_cor"] = flux_hi / row["aper_flux"]
     catalog = Table(rows)
     kernel = _unit_gaussian((61, 61), 30, 30, np.sqrt(fwhm_lo**2 - fwhm_hi**2))
-    lo = color * fftconvolve(hi, kernel, mode="same")
+    lo = color * (ee_lo / ee_hi) * fftconvolve(hi, kernel, mode="same")
+    phot = {"aperture_ee": 0.70, "aperture_catalog": "use_aper", "units": "arcsec"}
+    if "kron" in routes:
+        phot |= {"kron_flux_col": "kron_flux", "aper_flux_col": "aper_flux",
+                 "kron_radius_col": "kron_radius"}
+    if "column" in routes:
+        phot["totcor_col"] = "tot_cor"
 
     tmpls = Templates.from_image(hi, segmap, list(zip(catalog["x"], catalog["y"])))
     table, _res, _pipe = pipeline.run(
@@ -517,21 +533,15 @@ def _known_total_run():
         kernels=[None, kernel],
         templates=tmpls,
         wcs=[_wcs(shape), _wcs(shape)],
-        psfs=[PSF.gaussian(81, fwhm=fwhm_hi).array, PSF.gaussian(81, fwhm=fwhm_lo).array],
+        psfs=[ee_hi * PSF.gaussian(81, fwhm=fwhm_hi).array,
+              ee_lo * PSF.gaussian(81, fwhm=fwhm_lo).array],
         config=FitConfig(
             fit_method="lls",
             reg_flux=0.0,
             fit_astrometry_niter=0,
             fit_astrometry_joint=False,
             astrom_minimum_snr=0.0,
-            phot={
-                "aperture_ee": 0.70,
-                "aperture_catalog": "use_aper",
-                "units": "arcsec",
-                "kron_flux_col": "kron_flux",
-                "aper_flux_col": "aper_flux",
-                "kron_radius_col": "kron_radius",
-            },
+            phot=phot,
         ),
     )
     return table, catalog, flux_hi, color * flux_hi
@@ -571,3 +581,64 @@ def test_cor_is_the_hi_res_sum_at_the_catalog_aperture_over_the_measured_one():
     # below the EE aperture the catalog aperture holds less than the measured
     # one, so the correction for the 0.4" point source is below 1
     assert table["cor_1"][0] < 1.0 < table["cor_1"][1]
+
+
+@pytest.mark.parametrize("routes", [("column",), ("kron",), ("kron", "column")])
+def test_estimator3_is_a_total_when_the_stamps_do_not_hold_all_the_light(routes, caplog):
+    """Finite PSF stamps: 96% of the light in the high-resolution one, 90% in the band's.
+
+    The fitted flux is the flux inside the band's stamp, and the two template
+    fractions in `cor` are relative to their own stamps. Left like that, the
+    high-resolution stamp loss cancels against a catalog correction rebuilt on
+    the same stamp, the band's does not, and est3 comes out at `ee_psf_lo` of
+    the truth. `cor` carries both stamp fractions, so est3 is the true total
+    whether the catalog correction is read from a column or rebuilt.
+    """
+    import logging
+
+    ee_hi, ee_lo = 0.96, 0.90
+    with caplog.at_level(logging.INFO, logger="mophongo.pipeline"):
+        table, catalog, _flux_hi, truth = _known_total_run(ee_hi=ee_hi, ee_lo=ee_lo, routes=routes)
+
+    np.testing.assert_allclose(table["flux_1"], ee_lo * truth, rtol=1e-3)
+    np.testing.assert_allclose(table["flux_1_total"], truth, rtol=1e-3)
+    np.testing.assert_allclose(table["ee_psf_hi"], ee_hi, rtol=1e-6)
+    # both routes give the catalog's own absolute correction
+    np.testing.assert_allclose(table["totcor_cat"], catalog["tot_cor"], rtol=1e-3)
+    np.testing.assert_allclose(table["ap_flux_est3_1"], truth, rtol=1e-3)
+
+    compared = [r.getMessage() for r in caplog.records if "rebuilt from the Kron columns" in r.getMessage()]
+    assert bool(compared) == (len(routes) == 2)
+    if compared:
+        assert "1.0000 of the column" in compared[0]
+
+
+def test_a_missing_totcor_column_is_an_error():
+    """A named column that is not in the catalog must not be skipped silently."""
+    from mophongo import pipeline
+
+    shape = (60, 60)
+    image = 100.0 * _unit_gaussian(shape, 30.0, 30.0, 4.0)
+    segmap = np.zeros(shape, dtype=np.int32)
+    yy, xx = np.mgrid[: shape[0], : shape[1]]
+    segmap[(xx - 30) ** 2 + (yy - 30) ** 2 < 100] = 1
+    from astropy.table import Table
+
+    catalog = Table({"id": [1], "x": [30.0], "y": [30.0]})
+    with pytest.raises(ValueError, match="totcor_col"):
+        pipeline.run(
+            [image, image],
+            segmap,
+            catalog=catalog,
+            weights=[np.ones(shape), np.ones(shape)],
+            kernels=[None, None],
+            wcs=[_wcs(shape), _wcs(shape)],
+            psfs=[PSF.gaussian(41, fwhm=4.0).array, PSF.gaussian(41, fwhm=4.0).array],
+            config=FitConfig(
+                reg_flux=0.0,
+                fit_astrometry_niter=0,
+                fit_astrometry_joint=False,
+                astrom_minimum_snr=0.0,
+                phot={"totcor_col": "tot_cor"},
+            ),
+        )

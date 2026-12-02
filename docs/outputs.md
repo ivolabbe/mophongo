@@ -94,8 +94,9 @@ copied through.
   (see the shape-vs-throughput convention in {doc}`psf`). The PSF encircled
   energy is the right divisor for a point source; a source resolved at the
   band's resolution loses a little more light past the same support, by the
-  factor `cor_<i>` below for a source measured in its catalog aperture
-  (*Encircled energy of a template* in {doc}`templates`).
+  stamp-relative part of `cor_<i>` below, `cor_<i> * ee_psf_lo_<i> / ee_psf_hi`,
+  for a source measured in its catalog aperture (*Encircled energy of a
+  template* in {doc}`templates`).
 
 `scene_<i>`
 : Id of the scene the source was fitted in, taken from the scene objects
@@ -186,15 +187,19 @@ way the rule falls, so the choice is auditable per source.
 
 `ap_flux_est3_<i>`
 : Estimator 3, `ap_model_<i> * cor_<i> * totcor_cat + ap_res_<i>`. Written
-  only where `totcor_cat` and `cor_<i>` are both finite, so it needs the
-  `phot.kron_flux_col` / `aper_flux_col` / `kron_radius_col` knobs set.
+  only where `totcor_cat` and `cor_<i>` are both finite, so it needs
+  `phot.totcor_col` or the `phot.kron_flux_col` / `aper_flux_col` /
+  `kron_radius_col` knobs set.
 
 With `src_tmpl` the unit-normalized high-resolution composite `H` and
 `src_img` the unit-normalized band-convolved composite `H*K`,
 `ap_hi = aper(src_tmpl, R_cat)` is the encircled energy of the first inside
 the catalog aperture and `ap_lo = aper(src_img, R)` that of the second inside
 the measured aperture `aper_<i>`. The two radii are equal unless the
-encircled-energy aperture replaced a smaller catalog aperture.
+encircled-energy aperture replaced a smaller catalog aperture. Both are
+fractions of a template that sums to one over a finite stamp; multiplied by
+the fraction of a source's light that stamp holds (`ee_psf_hi`, `ee_psf_lo`)
+they are absolute encircled energies.
 
 ```{note}
 **Naming rule.** A correction name carries `tot` only if it includes the
@@ -234,14 +239,22 @@ which convention is meant and the bare name does not.
   catalog aperture-to-total. The support-only piece is `stampcor_<i>`.
 
 `cor_<i>`
-: `ap_hi / ap_lo`: corrects the flux measured in `aper_<i>` at the band's PSF
-  to the flux inside the catalog aperture at the high-resolution PSF, which is
-  the flux `totcor_cat` applies to. One joint PSF and aperture correction.
-  Where the band was measured in the catalog aperture itself, the two radii
-  coincide and it is classic mophongo's PSF/shape correction `psfcor`.
-  (Written as `psfcor_<i>`, with both sums at the measured radius, before
-  2026-12-03; est3 was then too high wherever the encircled-energy aperture
-  had replaced a smaller catalog aperture.)
+: `(ap_hi * ee_psf_hi) / (ap_lo * ee_psf_lo)`: corrects the flux measured in
+  `aper_<i>` at the band's PSF to the flux inside the catalog aperture at the
+  high-resolution PSF, which is the flux `totcor_cat` applies to. One joint
+  PSF and aperture correction, a ratio of absolute encircled energies. Where
+  the band was measured in the catalog aperture itself and the two PSF stamps
+  hold the same fraction of the light, it is classic mophongo's PSF/shape
+  correction `psfcor`. (Written as `psfcor_<i>` before 2026-12-03, with both
+  sums at the measured radius and relative to their stamps. est3 was then too
+  high wherever the encircled-energy aperture had replaced a smaller catalog
+  aperture, and too low everywhere by `ee_psf_lo`.)
+
+`ee_psf_hi`
+: Band-independent. The fraction of a point source's light inside the
+  high-resolution PSF stamp at that source's position: the stamp sum for an
+  absolutely calibrated stamp, or the explicit throughput of that band. The
+  high-resolution counterpart of `ee_psf_lo_<i>`.
 
 `ap_flux_corr_<i>`
 : `ap_flux_<i> * totcor_<i>`, the aperture flux corrected to total. On the
@@ -249,15 +262,20 @@ which convention is meant and the bare name does not.
   two converge.
 
 `totcor_cat`
-: Band-independent catalog-side aperture-to-total,
-  `(f_kron / f_aper) / EE_H(k * R_kron)`: the detection catalog's
+: Band-independent catalog-side aperture-to-total: the total flux over the
+  flux inside the catalog aperture, on the detection catalog's convention.
+  With `FitConfig.phot.totcor_col` set it is that catalog column, read as
+  given (`tot_cor` in the UNCOVER and MINERVA SUPER catalogs). Otherwise it is
+  rebuilt as `(f_kron / f_aper) / EE_H(k * R_kron)`: the catalog's
   Kron-to-aperture flux ratio times the inverse encircled energy of the
-  high-resolution PSF at the scaled circularized Kron radius. Written only
-  when `FitConfig.phot.kron_flux_col`, `phot.aper_flux_col` and
-  `phot.kron_radius_col` name existing catalog columns. The radius column is
-  taken as the radius of the Kron aperture; `phot.kron_k`, default 1,
-  multiplies a column that holds the unscaled radius. This is the quantity the
-  flux-estimator report called `tcorH`.
+  high-resolution PSF at the scaled circularized Kron radius, which needs
+  `phot.kron_flux_col`, `phot.aper_flux_col` and `phot.kron_radius_col` to
+  name existing catalog columns. The radius column is taken as the radius of
+  the Kron aperture; `phot.kron_k`, default 1, multiplies a column that holds
+  the unscaled radius. `EE_H` is absolute (the stamp-relative fraction times
+  `ee_psf_hi`), so the rebuilt value is on the scale of a catalog column. With
+  both routes set the column is used and the log reports the rebuilt value
+  against it. This is the quantity the flux-estimator report called `tcorH`.
 
 `ap_flux_cat_<i>`
 : `ap_flux_<i> * cor_<i> * totcor_cat`: the aperture flux carried onto
@@ -271,7 +289,7 @@ Estimator 3 of the flux-estimator comparison report (its Eq. 12) is written to
 
 ```
 f3     = aper(model - model_nn, R) * cor * totcor_cat + sum_Omega(res)
-cor    = ap_hi(R_cat) / ap_lo(R)
+cor    = ap_hi(R_cat) * ee_psf_hi / (ap_lo(R) * ee_psf_lo)
 Omega  = disk(R), other sources' segment pixels zeroed
 ```
 

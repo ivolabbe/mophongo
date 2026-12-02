@@ -697,11 +697,16 @@ Apertures — all of these live in the `phot` block of `fit`, e.g.
   diameters, or `None`.
 - `units` (*str*, default `"arcsec"`) — units of the aperture settings
   above, `"arcsec"` or `"pix"`.
+- `totcor_col` (*str | None*, default `None`): name of the input catalog's
+  aperture-to-total column (`tot_cor` in the UNCOVER and MINERVA SUPER
+  catalogs). Read as given into `totcor_cat`; no Kron column is needed.
 - `kron_flux_col`, `aper_flux_col`, `kron_radius_col` (*str | None*, default
   `None`) — names of the input catalog's Kron (AUTO) flux, own-aperture flux
-  and circularized Kron radius (arcsec) columns. All three are needed for the
-  catalog-side aperture-to-total `totcor_cat`; with any of them unset or
-  absent from the table the column is skipped and a warning is logged.
+  and circularized Kron radius (arcsec) columns. Without `totcor_col`, all
+  three are needed to rebuild the catalog-side aperture-to-total `totcor_cat`;
+  with any of them unset or absent from the table the column is skipped and a
+  warning is logged. With `totcor_col` they only serve a comparison in the
+  log.
 - `kron_k` (*float*, default `1.0`): multiplies the Kron radius column before
   the high-resolution PSF encircled energy is evaluated there. Leave it at 1
   when the column is already the radius of the Kron aperture, as

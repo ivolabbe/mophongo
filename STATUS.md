@@ -3,6 +3,40 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] `cor_<i>` replaces `psfcor_<i>`: a joint PSF and aperture correction
+  (2026-12-03). est3 and `ap_flux_cat` are built as `cor * totcor_cat`, and
+  `totcor_cat` corrects the flux inside the catalog aperture. The band is
+  measured in the larger of the catalog aperture and the 70% encircled-energy
+  aperture, and `psfcor` took both of its sums at that measured radius. So
+  wherever the encircled-energy aperture had replaced a smaller catalog
+  aperture, the high-resolution light between the two radii was counted
+  twice. `cor = ap_hi(R_cat) / ap_lo(R)` keeps the high-resolution sum at the
+  catalog aperture; where the two radii are equal it is the old `psfcor`.
+  * Size of the error: a point source at F770W (EE aperture 0.82") was high by
+    1.31, 1.14 and 1.01 for catalog apertures of 0.32", 0.48" and 0.70", and
+    extended sources by more. Abell 2744 `run1`: 93% of the fitted sources in
+    F560W to F1130W were measured above their catalog aperture, and every
+    source from F1800W on. MINERVA runs through the same code (72% of its
+    catalog is on the 0.2" floor); its tables were not checked.
+  * Tests: `tests/test_aperture_ee.py` gains a noise-free run with known
+    totals (a point source and a galaxy, each with a catalog aperture below
+    and above the EE aperture). est3 returns the truth to 1e-3 in all four,
+    where the old form gave 1.45 and 2.40 for the two small apertures, and
+    `cor` equals `EE_hi(R_cat) / EE_lo(R)`. `tests/test_rerun_photometry.py`:
+    a table from before the rename does not keep `psfcor_<i>` after a `phot`
+    pass.
+  * Real data (not in the suite; `scratch/uncover/check_est3_truth.py` on the
+    Abell 2744 F770W `run1` products): 642 isolated sources more than 60" from
+    the core, against direct totals in a 0.82" radius aperture in both bands.
+    est3 over that reference: the 15 stars (all on 0.32") 1.23 +- 0.03 before
+    and 0.95 +- 0.01 after; the 559 sources measured at their catalog aperture
+    0.909 +- 0.003, unchanged. The remaining 5 to 9% is the `ee_psf_lo` item
+    in `TODO.md`.
+  * Existing tables keep `psfcor_<i>` until their aperture photometry is
+    redone with the `phot` step. `examples/minerva/run_verification_v2.py`
+    (not in git) still reads `psfcor_1`.
+  * Docs: `docs/outputs.md`, `docs/templates.md`, `docs/pipeline.md`,
+    `docs/FLUX_ESTIMATORS.md`, `examples/ozstar/MANUAL.md`.
 - [x] `phot` step: redo the aperture photometry of a finished run without
   refitting (2026-11-25). There was no such provision: `loadfit`
   restored a finished fit but recomputed nothing.

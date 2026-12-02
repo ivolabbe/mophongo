@@ -94,8 +94,8 @@ copied through.
   (see the shape-vs-throughput convention in {doc}`psf`). The PSF encircled
   energy is the right divisor for a point source; a source resolved at the
   band's resolution loses a little more light past the same support, by the
-  factor `psfcor_<i>` below (*Encircled energy of a template* in
-  {doc}`templates`).
+  factor `cor_<i>` below for a source measured in its catalog aperture
+  (*Encircled energy of a template* in {doc}`templates`).
 
 `scene_<i>`
 : Id of the scene the source was fitted in, taken from the scene objects
@@ -185,14 +185,16 @@ way the rule falls, so the choice is auditable per source.
   sources' segment pixels zeroed. The unscaled term of Estimator 3.
 
 `ap_flux_est3_<i>`
-: Estimator 3, `ap_model_<i> * psfcor_<i> * totcor_cat + ap_res_<i>`. Written
-  only where `totcor_cat` and `psfcor_<i>` are both finite, so it needs the
+: Estimator 3, `ap_model_<i> * cor_<i> * totcor_cat + ap_res_<i>`. Written
+  only where `totcor_cat` and `cor_<i>` are both finite, so it needs the
   `phot.kron_flux_col` / `aper_flux_col` / `kron_radius_col` knobs set.
 
 With `src_tmpl` the unit-normalized high-resolution composite `H` and
 `src_img` the unit-normalized band-convolved composite `H*K`,
-`ap_hi = aper(src_tmpl, R)` and `ap_lo = aper(src_img, R)` are their
-encircled energies at the aperture radius.
+`ap_hi = aper(src_tmpl, R_cat)` is the encircled energy of the first inside
+the catalog aperture and `ap_lo = aper(src_img, R)` that of the second inside
+the measured aperture `aper_<i>`. The two radii are equal unless the
+encircled-energy aperture replaced a smaller catalog aperture.
 
 ```{note}
 **Naming rule.** A correction name carries `tot` only if it includes the
@@ -203,7 +205,7 @@ own finite support is not a total, whatever other codes call it. So
 releases the first of these *as* `totcor`, and comparing it against a
 quantity that does include the EE is the usual way to manufacture a
 few-percent offset between the two codes. When writing an estimator, prefer
-the factored `psfcor * totcor_cat` over a bare `totcor`: the factors state
+the factored `cor * totcor_cat` over a bare `totcor`: the factors state
 which convention is meant and the bare name does not.
 ```
 
@@ -231,9 +233,15 @@ which convention is meant and the bare name does not.
   the name: it always includes the beyond-support encircled energy, like a
   catalog aperture-to-total. The support-only piece is `stampcor_<i>`.
 
-`psfcor_<i>`
-: `ap_hi / ap_lo`, the source's own high-res to low-res band EE ratio at the
-  aperture radius (classic mophongo's PSF/shape correction).
+`cor_<i>`
+: `ap_hi / ap_lo`: corrects the flux measured in `aper_<i>` at the band's PSF
+  to the flux inside the catalog aperture at the high-resolution PSF, which is
+  the flux `totcor_cat` applies to. One joint PSF and aperture correction.
+  Where the band was measured in the catalog aperture itself, the two radii
+  coincide and it is classic mophongo's PSF/shape correction `psfcor`.
+  (Written as `psfcor_<i>`, with both sums at the measured radius, before
+  2026-12-03; est3 was then too high wherever the encircled-energy aperture
+  had replaced a smaller catalog aperture.)
 
 `ap_flux_corr_<i>`
 : `ap_flux_<i> * totcor_<i>`, the aperture flux corrected to total. On the
@@ -252,7 +260,7 @@ which convention is meant and the bare name does not.
   flux-estimator report called `tcorH`.
 
 `ap_flux_cat_<i>`
-: `ap_flux_<i> * psfcor_<i> * totcor_cat`: the aperture flux carried onto
+: `ap_flux_<i> * cor_<i> * totcor_cat`: the aperture flux carried onto
   the detection catalog's Kron total convention, for catalog-type
   comparisons.
 
@@ -262,14 +270,15 @@ Estimator 3 of the flux-estimator comparison report (its Eq. 12) is written to
 `ap_flux_est3_<i>`:
 
 ```
-f3     = aper(model - model_nn, R) * psfcor * totcor_cat + sum_Omega(res)
-psfcor = ap_hi / ap_lo
+f3     = aper(model - model_nn, R) * cor * totcor_cat + sum_Omega(res)
+cor    = ap_hi(R_cat) / ap_lo(R)
 Omega  = disk(R), other sources' segment pixels zeroed
 ```
 
 `R` is `aper_<i>`, the band's own measurement aperture after the max rule
-below. The aperture-to-total is built as `psfcor * totcor_cat` (the
-high-res→low-res band correction times the high-res aperture-to-total) rather
+below and `R_cat` the catalog aperture. The aperture-to-total is built as
+`cor * totcor_cat` (the correction to the catalog aperture at the high-res
+PSF times the high-res aperture-to-total) rather
 than from a bare `1/ap_lo`, which avoids the name `totcor` entirely; that name
 has meant both the with-EE and the without-EE convention in different
 codebases. `f3` is a total in the full sense, because `totcor_cat` carries the
@@ -277,12 +286,15 @@ encircled-energy term.
 
 read left to right as three separate jobs:
 
-- `aper(model - model_nn, R) * psfcor`: the best-fit model, with the
-  neighbours' models subtracted, summed in the measurement aperture and then
-  carried onto the high-resolution template's PSF. This is one joint
-  aperture-and-PSF correction rather than two: `psfcor` is a ratio of two
-  encircled energies at the *same* radius, so the aperture size cancels out of
-  it and only the hi/lo PSF difference remains. Written as `ap_model_<i>`.
+- `aper(model - model_nn, R) * cor`: the best-fit model, with the
+  neighbours' models subtracted, summed in the measurement aperture (written
+  as `ap_model_<i>`) and then carried to the catalog aperture at the
+  high-resolution template's PSF. This is one joint aperture-and-PSF
+  correction rather than two: `cor` is the encircled energy of the
+  high-resolution composite inside the catalog aperture over that of the
+  convolved composite inside the measured one. Where the two radii are equal
+  the aperture size cancels out of it and only the hi/lo PSF difference
+  remains.
 - `totcor_cat`: the correction to a genuine total, taken from the detection
   catalog: the F444W Kron-to-aperture ratio times the inverse encircled energy
   outside the scaled Kron radius. Catalog-tied, so results on this estimator
@@ -296,19 +308,22 @@ read left to right as three separate jobs:
   estimator honest.
 
 The unscaled residual is what separates `ap_flux_est3_<i>` from
-`ap_flux_cat_<i>`. The latter is `ap_flux_<i> * psfcor * totcor_cat`, and
+`ap_flux_cat_<i>`. The latter is `ap_flux_<i> * cor * totcor_cat`, and
 `ap_flux_<i>` already contains the residual, so it applies the
 aperture-to-total correction to the residual as well as to the model. The two
-differ by `ap_res * (psfcor * totcor_cat - 1)` and agree only where the
+differ by `ap_res * (cor * totcor_cat - 1)` and agree only where the
 residual vanishes. They are different estimators, not two spellings of one.
 
 The aperture rule is what makes the first two terms compose cleanly. When the
 catalog aperture wins, the band is measured at the catalog's own `R_phi`, and
 `totcor_cat`, which was itself defined at that radius on the detection band,
-needs no aperture-size adjustment at all: `psfcor` is left doing pure PSF work.
+needs no aperture-size adjustment at all: `cor` is left doing pure PSF work.
 When the source sits on the catalog's aperture floor, that radius is far inside
-the MIRI core and the encircled-energy aperture takes over, trading an exactly
-matched radius for the SNR that would otherwise be thrown away. The larger of
+the MIRI core and the encircled-energy aperture takes over, for the SNR that
+would otherwise be thrown away. `cor` then also carries the flux from that
+aperture back to the catalog one, because its high-resolution sum stays at the
+catalog aperture, so `totcor_cat` still applies to the flux it was defined
+for. The larger of
 the two is the right pick in both regimes, and the two raw sums
 (`ap_flux_catap_<i>`, `ap_flux_ee_<i>`) are both written so the trade is
 visible per source.
@@ -335,7 +350,7 @@ Each aperture flux has a 1-sigma error column, named by replacing `flux` with
 : `ap_err_<i> * totcor_<i>`, the error on `ap_flux_corr_<i>`.
 
 `ap_err_cat_<i>`
-: `ap_err_<i> * psfcor_<i> * totcor_cat`, the error on `ap_flux_cat_<i>`.
+: `ap_err_<i> * cor_<i> * totcor_cat`, the error on `ap_flux_cat_<i>`.
   Written where that flux is.
 
 `ap_err_est3_<i>`
@@ -351,7 +366,7 @@ uncorrelated with the fitted amplitudes, so the two terms add in quadrature:
 
 ```
 ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
-ap_err_est3^2 = (ap_model/flux * psfcor * totcor_cat * err)^2
+ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
                 + V_Omega - (t_Omega * err_pred)^2
 ```
 
@@ -367,7 +382,7 @@ two amplitude errors of the fit.
 - The residual sum has less variance than the pixels it covers, because the
   fit absorbed `(t * err_pred)^2` of it. `ap_err_est3_<i>` is therefore smaller
   than the quadrature sum of the model error and the aperture noise.
-- `totcor`, `psfcor` and `totcor_cat` are treated as noiseless.
+- `totcor`, `cor` and `totcor_cat` are treated as noiseless.
 - A pixel without weight adds no variance, as it adds no flux. A source whose
   aperture holds no valid pixel gets no error.
 

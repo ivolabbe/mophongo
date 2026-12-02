@@ -331,7 +331,7 @@ What it does:
 - Restores the finished fit from `<name>_stamps.h5`, `<name>_templates.fits`
   and `<name>_residual.fits`. No scene is solved.
 - Recomputes every aperture column (`ap_*`, `aper_*`, `stampcor`, `totcor`,
-  `psfcor`, `ee_psf_lo`, `totcor_cat`) with the code and config now in place.
+  `cor`, `ee_psf_lo`, `totcor_cat`) with the code and config now in place.
 - Leaves the columns the fit produced untouched: `flux`, `err`, `err_pred`,
   the `_total` columns, scene and astrometry flags.
 - Versions the table instead of overwriting it. `<name>_fit_table.fits` is

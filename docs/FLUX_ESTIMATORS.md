@@ -50,7 +50,7 @@ python `num` and `den`:
 |---|---|---|
 | `ap_hi = aper(src_tmpl, R_φ)` | `num` (`pipeline.py:1000`) | high-res composite EE at `R_φ` |
 | `ap_lo = aper(src_img, R_φ)` | `den` (`pipeline.py:1007`) | band-convolved composite EE at `R_φ` |
-| `psfcor = ap_hi/ap_lo` (IDL `apcor1`) | `psfcor_<i>` | high-res → low-res band EE ratio |
+| `psfcor = ap_hi/ap_lo` (IDL `apcor1`) | `cor_<i>` (`psfcor_<i>` before 2026-12-03) | high-res → low-res band EE ratio; `cor` takes `ap_hi` at the catalog aperture, which differs from `R_φ` only where the encircled-energy aperture replaced it |
 | `stampcor = 1/ap_lo` (IDL `totcor1`) | `stampcor_<i>` | aperture → support total, **no EE** |
 | `aper(_phot, R_φ)` | `ap_flux_<i>` | raw neighbour-subtracted aperture flux |
 | `aper(_phot, R_φ)·apcor1` = `fcor1` | `ap_flux_corr_<i>` | band-PSF-corrected aperture flux |
@@ -58,7 +58,7 @@ python `num` and `den`:
 
 > **Superseded 2026-08-12.** The table above is updated to current names and
 > columns; the assessment paragraphs below it are historical. Main now writes
-> `psfcor_<i>`, `stampcor_<i>` and `totcor_<i>`, so Estimator 1 is computable
+> `psfcor_<i>` (`cor_<i>` since 2026-12-03), `stampcor_<i>` and `totcor_<i>`, so Estimator 1 is computable
 > from the table. Naming follows the rule in the tex report's "Naming" section
 > and in {doc}`outputs`: a name carries `tot` only when it includes the
 > encircled-energy term, which is why `1/ap_lo` is `stampcor` and not `totcor`.

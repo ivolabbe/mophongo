@@ -228,7 +228,7 @@ def test_larger_of_catalog_and_ee_aperture_is_used(tmp_path):
 
     Source 1 gets a tiny catalog aperture and must fall back to the encircled-
     energy one; source 2 gets a wide one and must keep it, so the band is
-    measured in the catalog's own aperture and psfcor stays a pure PSF
+    measured in the catalog's own aperture and cor stays a pure PSF
     correction at a shared radius.
     """
     table = _run_two_aperture_pipeline(tmp_path, use_aper_arcsec=[0.02, 4.0])
@@ -263,7 +263,7 @@ def test_both_raw_measurements_are_reported(tmp_path):
 
 
 def test_estimator3_scales_the_model_but_not_the_residual(tmp_path):
-    """Eq. 12: aper(model - model_nn, R)*psfcor*totcor_cat + sum_Omega(res).
+    """Eq. 12: aper(model - model_nn, R)*cor*totcor_cat + sum_Omega(res).
 
     The distinguishing property is that the residual enters unscaled. Pin it by
     reconstructing the estimator from the columns it is built from, and check
@@ -328,19 +328,19 @@ def test_estimator3_scales_the_model_but_not_the_residual(tmp_path):
     est3 = np.asarray(table["ap_flux_est3_1"], dtype=float)
     ap_model = np.asarray(table["ap_model_1"], dtype=float)
     ap_res = np.asarray(table["ap_res_1"], dtype=float)
-    psfcor = np.asarray(table["psfcor_1"], dtype=float)
+    cor = np.asarray(table["cor_1"], dtype=float)
     tcc = np.asarray(table["totcor_cat"], dtype=float)
 
-    good = np.isfinite(est3) & np.isfinite(psfcor) & np.isfinite(tcc)
+    good = np.isfinite(est3) & np.isfinite(cor) & np.isfinite(tcc)
     assert good.any(), "no source got a catalog-side total correction"
 
     np.testing.assert_allclose(
-        est3[good], (ap_model * psfcor * tcc + ap_res)[good], rtol=1e-9
+        est3[good], (ap_model * cor * tcc + ap_res)[good], rtol=1e-9
     )
     # the residual enters unscaled: removing the model term leaves exactly
-    # ap_res, not ap_res * psfcor * tcc
+    # ap_res, not ap_res * cor * tcc
     np.testing.assert_allclose(
-        (est3 - ap_model * psfcor * tcc)[good], ap_res[good], atol=1e-9
+        (est3 - ap_model * cor * tcc)[good], ap_res[good], atol=1e-9
     )
 
 
@@ -371,19 +371,19 @@ def test_estimator3_and_ap_flux_cat_differ_once_there_is_a_residual():
     applies it to the model alone. They agree only when the residual vanishes,
     which is why the pipeline fixture above cannot tell them apart.
     """
-    ap_model, ap_res, psfcor, tcc = 100.0, 12.0, 1.4, 2.1
+    ap_model, ap_res, cor, tcc = 100.0, 12.0, 1.4, 2.1
 
-    est3 = ap_model * psfcor * tcc + ap_res
-    ap_flux_cat = (ap_model + ap_res) * psfcor * tcc
+    est3 = ap_model * cor * tcc + ap_res
+    ap_flux_cat = (ap_model + ap_res) * cor * tcc
 
     assert est3 == pytest.approx(306.0)
     assert ap_flux_cat == pytest.approx(329.28)
     # the gap is exactly the residual carried through the correction
-    assert ap_flux_cat - est3 == pytest.approx(ap_res * (psfcor * tcc - 1.0))
+    assert ap_flux_cat - est3 == pytest.approx(ap_res * (cor * tcc - 1.0))
 
     # with no residual the distinction disappears
-    assert 0.0 * psfcor * tcc + ap_model * psfcor * tcc == pytest.approx(
-        (ap_model + 0.0) * psfcor * tcc
+    assert 0.0 * cor * tcc + ap_model * cor * tcc == pytest.approx(
+        (ap_model + 0.0) * cor * tcc
     )
 
 
@@ -456,3 +456,118 @@ def test_kron_radius_column_is_used_as_the_kron_aperture_radius():
     assert 0.9 < ee < 0.96  # the radius is well inside the stamp
 
     np.testing.assert_allclose(table["totcor_cat"], 1.5 / ee, rtol=1e-6)
+
+
+def _unit_gaussian(shape: tuple[int, int], x: float, y: float, fwhm: float) -> np.ndarray:
+    sigma = fwhm / 2.3548
+    yy, xx = np.mgrid[: shape[0], : shape[1]]
+    return np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma**2)) / (2 * np.pi * sigma**2)
+
+
+def _known_total_run():
+    """A noise-free two-band run of isolated sources whose totals are known.
+
+    A point source and a galaxy, each once with a catalog aperture below the
+    band's encircled-energy aperture (0.4") and once above it (2.0"). The
+    low-resolution image is the high-resolution one convolved with the matching
+    kernel and scaled by a known color. The catalog columns are measured on the
+    high-resolution image the way a detection catalog does it: the flux in
+    ``use_aper``, the flux in a wide Kron aperture and its radius.
+    """
+    from astropy.table import Table
+    from photutils.aperture import CircularAperture, aperture_photometry
+    from scipy.signal import fftconvolve
+    from mophongo import pipeline
+    from mophongo.templates import Templates
+
+    fwhm_hi, fwhm_lo, flux_hi, color = 3.0, 6.0, 1000.0, 2.0
+    step, r_kron, r_segment = 80, 1.5, 20
+    apertures = [0.4, 2.0]   # catalog diameters, arcsec
+    sizes = [0.0, 4.0]       # intrinsic FWHM, pixels: point source and galaxy
+    shape = (len(sizes) * step, len(apertures) * step)
+
+    def disk(image: np.ndarray, x: float, y: float, r_pix: float) -> float:
+        aper = CircularAperture((x, y), r=r_pix)
+        return float(aperture_photometry(image, aper, method="exact")["aperture_sum"][0])
+
+    hi = np.zeros(shape)
+    segmap = np.zeros(shape, dtype=np.int32)
+    yy, xx = np.mgrid[: shape[0], : shape[1]]
+    rows = []
+    for j, size in enumerate(sizes):
+        for i, use_aper in enumerate(apertures):
+            x, y = step / 2 + i * step, step / 2 + j * step
+            hi += flux_hi * _unit_gaussian(shape, x, y, np.hypot(fwhm_hi, size))
+            segmap[(xx - x) ** 2 + (yy - y) ** 2 < r_segment**2] = len(rows) + 1
+            rows.append({"id": len(rows) + 1, "x": x, "y": y, "use_aper": use_aper})
+    for row in rows:
+        row["aper_flux"] = disk(hi, row["x"], row["y"], row["use_aper"] / 2 / PSCALE)
+        row["kron_flux"] = disk(hi, row["x"], row["y"], r_kron / PSCALE)
+        row["kron_radius"] = r_kron
+    catalog = Table(rows)
+    kernel = _unit_gaussian((61, 61), 30, 30, np.sqrt(fwhm_lo**2 - fwhm_hi**2))
+    lo = color * fftconvolve(hi, kernel, mode="same")
+
+    tmpls = Templates.from_image(hi, segmap, list(zip(catalog["x"], catalog["y"])))
+    table, _res, _pipe = pipeline.run(
+        [hi, lo],
+        segmap,
+        catalog=catalog,
+        weights=[np.ones(shape), np.ones(shape)],
+        kernels=[None, kernel],
+        templates=tmpls,
+        wcs=[_wcs(shape), _wcs(shape)],
+        psfs=[PSF.gaussian(81, fwhm=fwhm_hi).array, PSF.gaussian(81, fwhm=fwhm_lo).array],
+        config=FitConfig(
+            fit_method="lls",
+            reg_flux=0.0,
+            fit_astrometry_niter=0,
+            fit_astrometry_joint=False,
+            astrom_minimum_snr=0.0,
+            phot={
+                "aperture_ee": 0.70,
+                "aperture_catalog": "use_aper",
+                "units": "arcsec",
+                "kron_flux_col": "kron_flux",
+                "aper_flux_col": "aper_flux",
+                "kron_radius_col": "kron_radius",
+            },
+        ),
+    )
+    return table, catalog, flux_hi, color * flux_hi
+
+
+def test_estimator3_returns_the_true_total_whatever_the_catalog_aperture():
+    """est3 must not depend on which aperture the band was measured in.
+
+    `totcor_cat` corrects the flux inside the catalog aperture. A source whose
+    catalog aperture is below the encircled-energy aperture is measured in the
+    larger one, and `cor` has to bring that flux back to the catalog aperture.
+    With both sums of the correction at the measured radius, as the code had
+    it, the high-resolution light between the two radii is counted twice: 1.45
+    and 2.40 times the truth for the two 0.4" sources here.
+    """
+    table, catalog, _flux_hi, truth = _known_total_run()
+
+    aper = np.asarray(table["aper_1"], dtype=float)
+    use_aper = np.asarray(catalog["use_aper"], dtype=float)
+    # the case under test is present: two sources measured above their aperture
+    assert np.array_equal(aper > use_aper + 1e-6, [True, False, True, False])
+
+    np.testing.assert_allclose(table["flux_1"], truth, rtol=1e-3)
+    np.testing.assert_allclose(table["ap_flux_est3_1"], truth, rtol=1e-3)
+
+
+def test_cor_is_the_hi_res_sum_at_the_catalog_aperture_over_the_measured_one():
+    """`cor` = EE_hi(R_cat) / EE_lo(R): a joint PSF and aperture correction."""
+    table, catalog, flux_hi, _truth = _known_total_run()
+
+    # EE_hi(R_cat) straight from the catalog: its aperture flux over the total
+    ee_hi_cat = np.asarray(catalog["aper_flux"], dtype=float) / flux_hi
+    # EE_lo(R) of the convolved template at the measured radius
+    ee_lo = 1.0 / np.asarray(table["stampcor_1"], dtype=float)
+
+    np.testing.assert_allclose(table["cor_1"], ee_hi_cat / ee_lo, rtol=1e-3)
+    # below the EE aperture the catalog aperture holds less than the measured
+    # one, so the correction for the 0.4" point source is below 1
+    assert table["cor_1"][0] < 1.0 < table["cor_1"][1]

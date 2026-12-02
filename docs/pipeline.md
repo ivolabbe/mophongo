@@ -573,7 +573,7 @@ since the mosaics, segmentation map and catalog are read again.
 What it writes:
 
 - Every aperture column is recomputed: `ap_*`, `aper_*`, `stampcor`, `totcor`,
-  `psfcor`, `ee_psf_lo` and `totcor_cat` ({doc}`outputs`). A column the new
+  `cor`, `ee_psf_lo` and `totcor_cat` ({doc}`outputs`). A column the new
   settings no longer produce is reset, so no value of an earlier pass is left
   behind.
 - The columns the fit produced are not touched: `flux`, `err`, `err_pred`, the

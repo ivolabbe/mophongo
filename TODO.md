@@ -2,6 +2,21 @@
 
 This file tracks future desired features, checks, and investigations.
 
+- [ ] `ap_flux_est3` / `ap_flux_cat` leave out `ee_psf_lo` (2026-12-03). The
+  model term scales `flux_<i>`, the flux inside the finite PSF stamp, where
+  `flux_<i>_total` and `totcor_<i>` divide by `ee_psf_lo` (0.86 to 0.92 for the
+  nine MIRI bands, 0.905 at F770W). est3 is low by that factor for every
+  source: 0.909 +- 0.003 against direct large-aperture totals for 559 isolated
+  Abell 2744 F770W sources measured at their catalog aperture, 1.007 +- 0.004
+  with the model term divided by `ee_psf_lo`
+  (`scratch/uncover/check_est3_truth.py`). A noise-free simulation cannot show
+  it, since its stamps hold all the light. Left over after that: sources on
+  small catalog apertures are 4 to 5% high (stars 1.05 +- 0.02, galaxies
+  1.04 +- 0.03), not understood. Reading the catalog's `tot_cor` in place of
+  `totcor_cat` would add 4.4% (the F444W PSF stamp holds 0.958, and both
+  `totcor_cat` and the template are normalized to their supports), so it is
+  not a substitute.
+
 - [ ] OzStar toolkit under two-factor login (2026-11-25). `nt.swin.edu.au` now
   asks for a TOTP code after the ssh key, so each of the toolkit's short
   `ssh`/`scp` calls needs a code unless they share one master connection

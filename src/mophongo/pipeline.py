@@ -909,7 +909,7 @@ def _aperture_column_names(idx: int) -> tuple[str, ...]:
     """
     return (
         f"ap_model_{idx}", f"ap_flux_{idx}", f"ee_psf_lo_{idx}",
-        f"stampcor_{idx}", f"totcor_{idx}", f"psfcor_{idx}",
+        f"stampcor_{idx}", f"totcor_{idx}", f"cor_{idx}",
         f"ap_flux_corr_{idx}", f"ap_flux_cat_{idx}",
         f"ap_flux_ee_{idx}", f"ap_flux_catap_{idx}",
         f"aper_{idx}", f"aper_ee_{idx}",
@@ -4190,7 +4190,10 @@ class Pipeline:
         cat = self.table
         templates = self.all_templates[0]
 
-        stale = [c for c in (*_aperture_column_names(ifilt), "totcor_cat")
+        # psfcor_<i> is the name cor_<i> had before it became a joint PSF and
+        # aperture correction; a table from then must not keep it beside cor_<i>
+        stale = [c for c in (*_aperture_column_names(ifilt), "totcor_cat",
+                             f"psfcor_{ifilt}")
                  if c in cat.colnames]
         cat.remove_columns(stale)
         # a fit run without a catalog aperture never copied that column over
@@ -5105,9 +5108,13 @@ class Pipeline:
         high-resolution composite ``H`` and ``src_img`` the unit-normalized
         band-convolved composite ``H*K``:
 
-            ap_hi = aper(src_tmpl, R)      EE of the hi-res composite at R
-            ap_lo = aper(src_img,  R)      EE of the band-convolved composite at R
-            psfcor = ap_hi/ap_lo            hi -> lo band EE ratio (shape corr.)
+            ap_hi = aper(src_tmpl, R_cat)  EE of the hi-res composite at the
+                                           catalog aperture R_cat
+            ap_lo = aper(src_img,  R)      EE of the band-convolved composite at
+                                           the measured radius R
+            cor = ap_hi/ap_lo              flux measured in R at the band's PSF
+                                           -> flux in R_cat at the hi-res PSF: a
+                                           joint PSF and aperture correction
             totcor = 1/(ap_lo*ee_psf_lo)   aperture -> genuine total: ap_lo is
                                           the model-support EE and ee_psf_lo
                                           the recorded flux fraction of the
@@ -5132,13 +5139,18 @@ class Pipeline:
         totcor_{idx}         – 1/(ap_lo * ee_psf_lo): ``totcor`` earns the name
                                because it ALWAYS includes the beyond-support
                                EE, like a catalog aperture-to-total
-        psfcor_{idx}         – ap_hi/ap_lo
+        cor_{idx}            – ap_hi(R_cat)/ap_lo(R): corrects the measured
+                               aperture flux to the catalog aperture and the
+                               hi-res PSF, which is the flux ``totcor_cat``
+                               applies to.  Equal to the classic ``psfcor``
+                               (both sums at one radius, the name of this
+                               column before) wherever R = R_cat
         ap_flux_corr_{idx}   – ap_flux * totcor: total flux
         totcor_cat           – catalog-side aperture-to-total (band-independent),
                                (f_kron/f_aper) / EE_H(k*R_kron); needs the
                                ``cat_*_col`` FitConfig knobs (the flux-estimator
                                report's ``tcorH``, renamed)
-        ap_flux_cat_{idx}    – ap_flux * psfcor * totcor_cat: total flux on the
+        ap_flux_cat_{idx}    – ap_flux * cor * totcor_cat: total flux on the
                                detection catalog's Kron convention
         aper_{idx}           – diameter actually measured in, arcsec, per source
         aper_ee_{idx}        – the encircled-energy aperture, arcsec
@@ -5147,14 +5159,14 @@ class Pipeline:
         ap_res_{idx}         – sum_Omega(res): the residual over disk(R) with
                                other sources' segment pixels zeroed
         ap_flux_est3_{idx}   – Estimator 3 (Eq. 12 of the flux-estimator
-                               report): ap_model * psfcor * totcor_cat + ap_res.
+                               report): ap_model * cor * totcor_cat + ap_res.
                                The correction scales the model term only, and
                                the residual is added unscaled; that is what
                                separates it from ap_flux_cat_{idx}, which
                                scales the residual along with the model
         ap_err_{idx}         – 1-sigma error on ap_flux_{idx}
         ap_err_corr_{idx}    – ap_err * totcor: error on ap_flux_corr_{idx}
-        ap_err_cat_{idx}     – ap_err * psfcor * totcor_cat: error on
+        ap_err_cat_{idx}     – ap_err * cor * totcor_cat: error on
                                ap_flux_cat_{idx}
         ap_err_est3_{idx}    – error on ap_flux_est3_{idx}
 
@@ -5166,7 +5178,7 @@ class Pipeline:
         (:func:`_aperture_variances`):
 
             ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
-            ap_err_est3^2 = (ap_model/flux * psfcor * totcor_cat * err)^2
+            ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
                             + V_Omega - (t_Omega * err_pred)^2
 
         The first is the pixel noise in the aperture plus the amplitude
@@ -5186,13 +5198,15 @@ class Pipeline:
         avoids sit at opposite ends of the catalog:
 
         * A bright, extended source has a large catalog aperture. Measuring the
-          band in that same aperture makes the catalog correction a pure PSF
-          correction over a *shared* radius -- ``psfcor`` alone -- with no
-          aperture-size mismatch left to model.
+          band in that same aperture makes ``cor`` a pure PSF correction over a
+          *shared* radius, with no aperture-size mismatch left to model.
         * A faint source sits on the catalog's aperture floor (72.4% of the
           MINERVA SUPER catalog is on 0.2"), which at MIRI resolution is far
           inside the PSF core. The encircled-energy aperture is the floor that
-          catches it, near maximum SNR rather than near zero.
+          catches it, near maximum SNR rather than near zero. ``cor`` then also
+          carries the step from that aperture down to the catalog one, because
+          its hi-res sum stays at the catalog aperture: ``totcor_cat`` corrects
+          the flux inside the catalog aperture and nothing else.
 
         Both raw sums are written whatever the rule picks, so the choice is
         auditable and either can be recovered without a rerun.
@@ -5271,7 +5285,7 @@ class Pipeline:
                 r_cat_pix = r_ee_pix
             # The rule: the larger of the two. Below the catalog's aperture
             # floor the EE aperture takes over; above it the band is measured
-            # in the catalog's own aperture, which is what leaves psfcor as a
+            # in the catalog's own aperture, which is what leaves cor as a
             # pure PSF correction at a shared radius.
             r_img_pix = max(float(r_cat_pix), float(r_ee_pix))
 
@@ -5299,16 +5313,21 @@ class Pipeline:
             totcor = inv_ap_b / ee
             ap_corr = ap_raw * totcor
 
-            # psfcor = ap_hi/ap_lo: aperture sum of the unit-normalized pre-conv
-            # composite over that of the convolved one, both at R on the
-            # reference grid (identical grids on the upsample path)
-            psfcor = np.nan
+            # cor = ap_hi/ap_lo: aperture sum of the unit-normalized pre-conv
+            # composite inside the catalog aperture over that of the convolved
+            # one inside the measured aperture, on the reference grid
+            # (identical grids on the upsample path). The two radii differ only
+            # where the encircled-energy aperture won; the hi-res sum must stay
+            # at the catalog aperture there, since that is the flux totcor_cat
+            # corrects. Taking it at the measured radius counts the hi-res
+            # light between the two radii twice.
+            cor = np.nan
             t_hi = hi_by_id.get(int(tmpl.id))
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
-                ap_f = self._aperture_sum_on_template(t_hi, r_img_pix)
+                ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
-                    psfcor = (ap_f / num_hi) / (den / num)
+                    cor = (ap_f / num_hi) / (den / num)
 
             cat[f"ap_model_{idx}"][row] = ap_model
             cat[f"ap_flux_{idx}"][row] = ap_raw
@@ -5319,22 +5338,22 @@ class Pipeline:
             cat[f"ee_psf_lo_{idx}"][row] = ee
             cat[f"stampcor_{idx}"][row] = inv_ap_b
             cat[f"totcor_{idx}"][row] = totcor
-            cat[f"psfcor_{idx}"][row] = psfcor
+            cat[f"cor_{idx}"][row] = cor
             cat[f"ap_flux_corr_{idx}"][row] = ap_corr
             tcc = totcor_cat.get(int(pid), np.nan)
-            if np.isfinite(psfcor) and np.isfinite(tcc):
-                cat[f"ap_flux_cat_{idx}"][row] = ap_raw * psfcor * tcc
+            if np.isfinite(cor) and np.isfinite(tcc):
+                cat[f"ap_flux_cat_{idx}"][row] = ap_raw * cor * tcc
 
             # Estimator 3 (flux_estimator_comparison.pdf, Eq. 12):
-            #   aper(model - model_nn, R) * psfcor * totcor_cat + sum_Omega(res)
+            #   aper(model - model_nn, R) * cor * totcor_cat + sum_Omega(res)
             # The correction multiplies the *model* term only; the residual is
             # added unscaled. `ap_flux_cat_{idx}` above scales `ap_raw`, which
             # already contains the residual, so the two are different
             # estimators and not two spellings of one.
             ap_res = _sum_in(res_omega, r_img_pix)
             cat[f"ap_res_{idx}"][row] = ap_res
-            if np.isfinite(psfcor) and np.isfinite(tcc):
-                cat[f"ap_flux_est3_{idx}"][row] = ap_model * psfcor * tcc + ap_res
+            if np.isfinite(cor) and np.isfinite(tcc):
+                cat[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
 
             # --- errors: see the docstring and _aperture_variances ---
             if weights is not None:
@@ -5372,8 +5391,8 @@ class Pipeline:
                     ap_err = float(np.sqrt(var_ap))
                     cat[f"ap_err_{idx}"][row] = ap_err
                     cat[f"ap_err_corr_{idx}"][row] = ap_err * totcor
-                    if np.isfinite(psfcor) and np.isfinite(tcc):
-                        corr = abs(psfcor * tcc)
+                    if np.isfinite(cor) and np.isfinite(tcc):
+                        corr = abs(cor * tcc)
                         cat[f"ap_err_cat_{idx}"][row] = ap_err * corr
                         cat[f"ap_err_est3_{idx}"][row] = float(
                             np.sqrt((den * corr * err_fit) ** 2 + var_res)

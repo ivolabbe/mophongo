@@ -197,7 +197,7 @@ def test_errors_match_the_scatter_of_isolated_sources():
     # the residual sum is the term whose variance the fit reduces: check it
     # alone, since inside ap_flux_est3 the model term outweighs it
     alpha = np.asarray(
-        table["ap_model_1"] / table["flux_1"] * table["psfcor_1"] * table["totcor_cat"]
+        table["ap_model_1"] / table["flux_1"] * table["cor_1"] * table["totcor_cat"]
     )
     var_res = np.asarray(table["ap_err_est3_1"]) ** 2 - (alpha * table["err_1"]) ** 2
     assert np.std(table["ap_res_1"]) == pytest.approx(np.sqrt(np.median(var_res)), rel=0.12)
@@ -223,7 +223,7 @@ def test_corrected_errors_scale_with_their_fluxes():
 
     np.testing.assert_allclose(table["ap_err_corr_1"], ap_err * table["totcor_1"], rtol=1e-12)
     np.testing.assert_allclose(
-        table["ap_err_cat_1"], ap_err * table["psfcor_1"] * table["totcor_cat"], rtol=1e-12
+        table["ap_err_cat_1"], ap_err * table["cor_1"] * table["totcor_cat"], rtol=1e-12
     )
     # same fractional error as the flux it belongs to
     np.testing.assert_allclose(

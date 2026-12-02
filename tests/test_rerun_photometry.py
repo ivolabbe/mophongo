@@ -172,3 +172,16 @@ def test_a_stale_value_cannot_outlive_the_pass(finished_run):
     assert np.all(np.isnan(redone.table["ap_flux_cat_1"]))
     assert np.all(np.isnan(redone.table["ap_err_est3_1"]))
     assert "totcor_cat" not in redone.table.colnames
+
+
+def test_a_table_from_before_the_rename_does_not_keep_psfcor(finished_run):
+    """`psfcor_<i>` was renamed `cor_<i>`; a redone table must not carry both."""
+    first, fresh = finished_run
+    old = Table.read(first.f_fit_table, hdu=1)
+    old.rename_column("cor_1", "psfcor_1")
+    old.write(first.f_fit_table, overwrite=True)
+
+    redone = fresh().rerun_photometry()
+
+    assert "psfcor_1" not in redone.table.colnames
+    assert "cor_1" in redone.table.colnames

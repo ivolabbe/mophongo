@@ -103,9 +103,8 @@ This file records completed implementations, validation runs, and the current wo
   * Docs: `docs/outputs.md`, `docs/templates.md`, `docs/pipeline.md`,
     `docs/FLUX_ESTIMATORS.md`, `examples/ozstar/MANUAL.md`.
 - [ ] UNCOVER Abell 2744 setup (2026-11-25): the UNCOVERed MIRI v0.2 mosaics
-  fitted the MINERVA way. The configs and master scripts in
-  `examples/uncovered/` and `examples/make_uncover_configs.py` are gitignored
-  and not in the repository.
+  fitted the MINERVA way. Configs, generator and master scripts:
+  `examples/uncovered/`, `examples/make_uncover_configs.py`.
   * `Pipeline.load_data` now refuses a lo-res mosaic that is not the hi-res
     grid binned from a common origin (`_check_nested_grids`,
     `tests/test_nested_grids.py`, 5 tests). The fit pairs pixels by the scale

@@ -1,0 +1,300 @@
+"""Generate one :class:`~mophongo.pipeline.RunConfig` JSON per UNCOVERed MIRI
+band of Abell 2744, from whatever is staged under ``UNCOVER/sci/miri/data``.
+
+The Abell 2744 counterpart of ``make_minerva_configs.py``, and deliberately not
+a second copy of it: every setting that is not a path, a name or a trial patch
+is read from a MINERVA config (``minerva/uds_f770w.json``), so the two surveys
+are fitted the same way by construction, and a change to the MINERVA settings
+reaches these configs the next time they are generated.
+
+What is specific to this field:
+
+* the template image is the bCG- and ICL-subtracted F444W mosaic of the
+  UNCOVER photometry release, on the 40 mas grizli v7.2 grid;
+* the segmentation map and SUPER catalog are the LW-detection ones;
+* the MIRI mosaics are the UNCOVERed reductions, split into grizli-style
+  ``_drz_sci`` / ``_drz_wht`` files by ``UNCOVER/sci/miri/data/stage``;
+* the MIRI mosaics still hold the bCGs the template lacks, so each band gets a
+  second config, ``a2744_<band>_bcgfit.json``, that fits the F444W bCG models
+  (one piece per modeled galaxy) to the mosaic. The staging step ``bcgsub``
+  turns that run into ``<stem>_bcgsub_drz_sci.fits``, which is what the
+  standard config fits.
+
+Usage (from ``examples/``)::
+
+    python make_uncover_configs.py                     # every staged band
+    python make_uncover_configs.py --radius 0.5        # trial radius, arcmin
+    python make_uncover_configs.py --center 3.58 -30.39
+
+Outputs go to ``examples/uncovered/a2744_<band>.json`` and
+``a2744_<band>_bcgfit.json``. Per band, in ``examples/uncovered/``::
+
+    python -m mophongo.pipeline a2744_f770w_bcgfit.json
+    python <data>/stage/stage_uncover.py bcgsub --config a2744_f770w_bcgfit.json
+    python -m mophongo.pipeline a2744_f770w.json
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from make_minerva_configs import PSF_DIR, _find, deepest_patch
+
+log = logging.getLogger("configs")
+
+HERE = Path(__file__).resolve().parent
+DATA = Path("/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data")
+OUT = HERE / "uncovered"
+#: The MINERVA config every fit setting is taken from.
+TEMPLATE = HERE / "minerva" / "uds_f770w.json"
+
+#: Trial-patch radius in arcmin. Smaller than MINERVA's 3.0: this is a first
+#: check that the staged inputs go through the pipeline, on a field where the
+#: deepest MIRI pointing is a few arcmin across.
+R_TRIAL_ARCMIN = 0.5
+
+#: Config keys this generator sets. Everything else is the template's.
+OWN_KEYS = ("name", "out_dir", "sci_hi", "wht_hi", "segmap", "catalog",
+            "csv_hi", "sci_lo", "wht_lo", "csv_lo", "filter_lo", "trial")
+
+
+#: Detection-catalog columns named by the ``phot`` block. The block comes from
+#: the MINERVA config, whose SUPER catalog spells the two flux columns
+#: ``fauto_KRON`` / ``faper_KRON``; these are the UNCOVER v5.4.1 SUPER
+#: catalog's. ``totcor_col`` is the catalog's aperture-to-total and is what
+#: the run uses. It names ``tot_cor_cen``, which the staging derives from the
+#: catalog's ``tot_cor``: v5.4.1 measured its apertures one pixel off the
+#: sources (aperpy issue, astrowhit/aperpy PR 1), and ``tot_cor_cen`` is the
+#: same total over the flux of a centered aperture. Point this back at
+#: ``tot_cor`` when the catalog has been remade. The three Kron columns are
+#: kept so that every run logs how the correction rebuilt from them compares.
+#: The catalog leaves ``kron_radius_circ`` empty for the 39% of its
+#: sources it corrects as point sources (``use_circle = 1``), which would
+#: leave their ``totcor_cat``, ``ap_flux_cat`` and ``ap_flux_est3`` unset. The
+#: ``_filled`` columns are added at staging and carry the catalog's own
+#: convention for those sources: Kron flux = aperture flux, Kron radius =
+#: aperture radius. For all other sources they equal ``fauto_<stack>`` and
+#: ``kron_radius_circ``.
+PHOT_COLUMNS = {
+    "aperture_catalog": "use_aper",  # arcsec diameter of the color aperture
+    "totcor_col": "tot_cor_cen",
+    "kron_flux_col": "fauto_filled",
+    "aper_flux_col": "faper_f277w+f356w+f444w",
+    "kron_radius_col": "kron_radius_circ_filled",  # arcsec
+}
+
+
+@dataclass(frozen=True)
+class Release:
+    """The staged directories of one field."""
+
+    field: str  # run-name prefix, e.g. "a2744"
+    local: str  # local directory under DATA
+    nircam: str  # NIRCam mosaic version directory, e.g. "n7.2"
+    miri: str  # MIRI mosaic version directory, e.g. "m0.2"
+    catalog: str  # catalog release directory, e.g. "v5.4.1"
+
+
+RELEASES = [Release("a2744", "A2744", "n7.2", "m0.2", "v5.4.1")]
+
+
+def bcgfit_config(standard: dict, rel: Release, band: str, models: Path,
+                  labels: Path, pieces: Path, wht_lo: Path, sci_lo: Path) -> dict:
+    """The config that fits the bCG models to one MIRI mosaic.
+
+    It is the standard config with the model image as template, its per-galaxy
+    pieces as sources, and a weight map that is zero outside the models. The
+    pieces tile the model, so they are used as they are: no PSF-wing extension
+    (it would add flux across the cuts between neighbours) and no saturated-star
+    repair. The patch is the model's bounding box, from the label map's header.
+    """
+    from astropy.io import fits
+
+    hdr = fits.getheader(labels)
+    cfg = copy.deepcopy(standard)
+    cfg.update(
+        name=f"{rel.field}_{band}_bcgfit",
+        out_dir=f"{rel.field}_{band}_bcgfit",
+        sci_hi=str(models),
+        segmap=str(labels),
+        catalog=str(pieces),
+        sci_lo=str(sci_lo),
+        wht_lo=str(wht_lo),
+        trial={"center": [hdr["BCGRA"], hdr["BCGDEC"]],
+               "radius": hdr["BCGRAD"], "margin": hdr["BCGMARG"]},
+        repair_saturated=False,
+    )
+    cfg["fit"]["extend_mode"] = "none"
+    # the piece catalog has positions and nothing else
+    cfg["fit"]["phot"].update(dict.fromkeys(PHOT_COLUMNS))
+    return cfg
+
+
+def template_settings() -> dict:
+    """The MINERVA config with everything this generator owns removed."""
+    cfg = json.loads(re.sub(r"(?m)^\s*#.*$", "", TEMPLATE.read_text()))
+    for key in OWN_KEYS:
+        cfg.pop(key, None)
+    cfg["psf"].pop("pattern_lo")
+    return cfg
+
+
+def band_configs(rel: Release, radius: float,
+                 center: tuple[float, float] | None, suffix: str = "") -> list[dict]:
+    """Build one config dict per staged MIRI band of ``rel``.
+
+    ``suffix`` is appended to the run name and output directory, for a variant
+    that should sit beside the standard run (a second trial patch, say).
+    """
+    from mophongo.mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
+
+    root = DATA / rel.local
+    log.info("=== %s", rel.local)
+    sci_hi = _find(root / rel.nircam, "*_f444w_bcgs_sci_*_row1.fits", "F444W bcgs sci")
+    wht_hi = _find(root / rel.nircam, "*_f444w_bcgs_wht_*_row1.fits", "F444W wht")
+    csv_hi = _find(root / rel.nircam, "*-f444w-clear_wcs.csv", "F444W wcs csv")
+    segmap = _find(root / rel.catalog, "*_LW_SEGMAP*.fits", "LW segmap")
+    catalog = _find(root / rel.catalog, "*_LW_SUPER_CATALOG*.fits", "LW SUPER catalog")
+    if not all([sci_hi, wht_hi, csv_hi, segmap, catalog]):
+        log.warning("  %s incomplete, skipped; run the staging script", rel.local)
+        return []
+
+    # the bCG models the template had subtracted, split per galaxy
+    bcgs = [next((root / rel.nircam).glob(f"*_bcgs_models{kind}_row1.fits"), None)
+            for kind in ("", "_seg", "_cat")]
+    if not all(bcgs):
+        log.warning("  no staged bCG models: the standard configs fit the MIRI "
+                    "mosaics as delivered, bCGs included")
+
+    settings = template_settings()
+    configs = []
+    for sci_lo in sorted((root / rel.miri).glob("*_drz_sci.fits")):
+        if "_bcg" in sci_lo.name:  # products of the bCG subtraction
+            continue
+        band = sci_lo.name.split("-80mas-")[1].split("_")[0]  # e.g. "f770w"
+        stem = sci_lo.name.removesuffix("_drz_sci.fits")
+        wht_lo = sci_lo.with_name(f"{stem}_drz_wht.fits")
+        csv_lo = sci_lo.with_name(f"{stem}_wcs.csv")
+        if not wht_lo.exists() or not csv_lo.exists():
+            log.warning("  %s: missing weight or wcs csv, skipped", band)
+            continue
+        log.info("  %s", band)
+        if band not in DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC:
+            log.warning("  %s has no default PSF broadening: psf.blur_fwhm "
+                        "'default' means none for this band", band)
+        patch = center or (deepest_patch(wht_lo, radius) if radius > 0 else None)
+
+        cfg = copy.deepcopy(settings)
+        cfg["psf"]["dir"] = str(PSF_DIR)
+        cfg["psf"]["pattern_lo"] = rf"STDPSF_MIRI_{band.upper()}_MJD\d+_GRID9_OS4"
+        cfg["fit"]["phot"].update(PHOT_COLUMNS)
+        own = {
+            "name": f"{rel.field}_{band}{suffix}",
+            "out_dir": f"{rel.field}_{band}{suffix}",
+            "sci_hi": str(sci_hi),
+            "wht_hi": str(wht_hi),
+            "segmap": str(segmap),
+            "catalog": str(catalog),
+            "csv_hi": str(csv_hi),
+            "sci_lo": str(sci_lo),
+            "wht_lo": str(wht_lo),
+            "csv_lo": str(csv_lo),
+            "filter_lo": band,
+            "trial": (
+                {"center": [round(patch[0], 5), round(patch[1], 5)],
+                 "radius": radius}
+                if patch and radius > 0 else None
+            ),
+        }
+        standard = {**own, **cfg}
+        wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_drz_wht.fits")
+        if all(bcgs) and wht_bcgfit.exists():
+            configs.append(bcgfit_config(standard, rel, band, *bcgs, wht_bcgfit, sci_lo))
+            sci_sub = sci_lo.with_name(f"{stem}_bcgsub_drz_sci.fits")
+            standard["sci_lo"] = str(sci_sub)
+            if not sci_sub.exists():
+                log.warning("  %s: %s is not there yet; run %s_%s_bcgfit and the "
+                            "staging step 'bcgsub' first", band, sci_sub.name,
+                            rel.field, band)
+        elif all(bcgs):
+            log.warning("  %s: no bCG-fit weight map (staging step 'bcgs'); the "
+                        "config fits the mosaic as delivered", band)
+        configs.append(standard)
+    return configs
+
+
+HEADER = """\
+# UNCOVER Abell 2744 {band_up} template-fitting run (mophongo.pipeline.RunConfig).
+#
+# Generated by examples/make_uncover_configs.py from the staged release
+# {nircam} NIRCam / {miri} MIRI / {catalog} catalog. Every fit, PSF and repair
+# setting is copied from examples/minerva/{template}; only the inputs, the
+# name and the trial patch are this field's own.
+#
+# Template image: bCG-subtracted F444W, 40 mas. Fitted: one 80 mas MIRI band,
+# {fitted}.
+# Set "trial" to null for a full-field run.
+#
+# Run from examples/uncovered/:  python -m mophongo.pipeline {name}.json
+"""
+
+HEADER_BCGFIT = """\
+# UNCOVER Abell 2744 {band_up}: fit of the F444W bCG models to the MIRI mosaic.
+#
+# Generated by examples/make_uncover_configs.py. The template image is the
+# combined bCG model the UNCOVER team subtracted from F444W, split into one
+# piece per modeled galaxy; the weight map is zero outside the models, and the
+# patch is the models' bounding box. Every other setting is the standard
+# run's, except extend_mode (the pieces tile the model) and the star repair.
+#
+# This run's residual becomes the bCG-subtracted mosaic the standard run fits:
+#
+#   python -m mophongo.pipeline {name}.json
+#   python <data>/stage/stage_uncover.py bcgsub --config {name}.json
+"""
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--radius", type=float, default=R_TRIAL_ARCMIN,
+                    help="trial-patch radius in arcmin; 0 writes full-field configs")
+    ap.add_argument("--center", type=float, nargs=2, metavar=("RA", "DEC"),
+                    help="trial-patch centre in degrees, for every band; "
+                         "default is each band's deepest covered patch")
+    ap.add_argument("--suffix", default="",
+                    help="append to the run names, e.g. _offcore, to write a "
+                         "variant beside the standard configs")
+    args = ap.parse_args()
+
+    OUT.mkdir(exist_ok=True)
+    written = 0
+    for rel in RELEASES:
+        center = tuple(args.center) if args.center else None
+        for cfg in band_configs(rel, args.radius, center, args.suffix):
+            path = OUT / f"{cfg['name']}.json"
+            is_bcgfit = cfg["name"].endswith("_bcgfit")
+            head = (HEADER_BCGFIT if is_bcgfit else HEADER).format(
+                band_up=cfg["filter_lo"].upper(), nircam=rel.nircam,
+                miri=rel.miri, catalog=rel.catalog, template=TEMPLATE.name,
+                name=cfg["name"],
+                fitted=("bCGs subtracted" if "_bcgsub_" in cfg["sci_lo"]
+                        else "as delivered (bCGs included)"),
+            )
+            # written whole or not at all: a release may be reading the
+            # configs while another band's are regenerated
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(head + json.dumps(cfg, indent=2) + "\n")
+            tmp.replace(path)
+            written += 1
+            log.info("  wrote %s", path.relative_to(OUT.parent))
+    log.info("%d configs in %s", written, OUT)
+
+
+if __name__ == "__main__":
+    main()

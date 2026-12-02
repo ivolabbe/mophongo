@@ -17,6 +17,16 @@ examples/*
 !examples/minerva/
 examples/minerva/*
 !examples/minerva/*.json
+# UNCOVER runs (Abell 2744): the per-band configs as for MINERVA, with their
+# generator, and the master scripts and notes of that campaign. Logs and run
+# output in there stay ignored.
+!examples/make_uncover_configs.py
+!examples/uncovered/
+examples/uncovered/*
+!examples/uncovered/*.json
+!examples/uncovered/*.py
+!examples/uncovered/*.sh
+!examples/uncovered/*.md
 # CANFAR and OzStar toolkits: tracked in full. These directories are staging
 # only - launch scripts, docs, and the generated per-band configs and staging
 # lists - and they stay lightweight (all text, under a megabyte). Outputs must

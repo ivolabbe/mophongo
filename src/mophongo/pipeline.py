@@ -423,6 +423,59 @@ class RunConfig:
         return (float(center[0]), float(center[1])), radius, margin
 
 
+def _check_nested_grids(
+    wcs_hi: WCS, shape_hi: tuple[int, int], wcs_lo: WCS, shape_lo: tuple[int, int],
+) -> None:
+    """Raise unless the lo-res mosaic is the hi-res grid binned from its origin.
+
+    The fit pairs lo-res pixel ``(i, j)`` with hi-res pixels ``(k i .. k i + k -
+    1, k j .. k j + k - 1)`` by the pixel-scale ratio alone, and reads no WCS
+    offset between the mosaics. A lo-res mosaic on any other grid, even one
+    whose pixel edges line up with the hi-res ones, is fitted against the
+    wrong part of the sky without an error: bright sources come out near zero
+    and their flux lands on whatever templates sit under it. Refusing here is
+    what turns that into a message.
+
+    The line is drawn at the pairing, not at the WCS: an offset under
+    ``_NEST_TOL`` hi-res pixels leaves every lo-res pixel paired with the right
+    block and is an astrometric offset, which the fit solves for. It is logged
+    and accepted.
+
+    Raises:
+        ValueError: the lo-res origin is ``_NEST_TOL`` hi-res pixels or more
+            from the hi-res origin, or the shapes are not in the ratio of the
+            pixel scales.
+    """
+    k = bin_factor_from_wcs(wcs_hi, wcs_lo)
+    # lower-left corner of lo-res pixel (0, 0), as a hi-res pixel-edge offset
+    ra, dec = wcs_lo.all_pix2world([[-0.5, -0.5]], 0)[0]
+    x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
+    off = (float(x) + 0.5, float(y) + 0.5)
+    worst = max(abs(off[0]), abs(off[1]))
+    want = (shape_lo[0] * k, shape_lo[1] * k)
+    if worst >= _NEST_TOL or tuple(shape_hi) != want:
+        raise ValueError(
+            f"sci_lo is not sci_hi binned by {k} from a common origin: its "
+            f"first pixel starts {off[0]:+.2f}, {off[1]:+.2f} hi-res pixels "
+            f"(x, y) from the first hi-res pixel, and its shape {shape_lo} "
+            f"times {k} is {want} against {tuple(shape_hi)}. The fit reads no "
+            "offset between the two mosaics, so put them on one nested pair "
+            "of grids first (crop or pad, without resampling)."
+        )
+    if worst > 0.05:
+        logger.warning(
+            "sci_lo starts %+.2f, %+.2f hi-res pixels (x, y) from the sci_hi "
+            "origin: the pixel pairing is right, and the fit treats the rest "
+            "as an astrometric offset", off[0], off[1],
+        )
+
+
+#: Largest offset, in hi-res pixels, between the lo-res and hi-res origins that
+#: still pairs every lo-res pixel with its own block of hi-res pixels. Under one
+#: pixel, with margin for a header written to a few decimals.
+_NEST_TOL = 0.75
+
+
 def _trial_pixel_box(
     wcs: WCS, shape: tuple[int, int], center: tuple[float, float],
     radius_arcmin: float, margin_arcsec: float,
@@ -2466,6 +2519,10 @@ class Pipeline:
         cfg = self.run_config
         wcs_hi = WCS(fits.getheader(cfg.sci_hi))
         wcs_lo = WCS(fits.getheader(cfg.sci_lo))
+        # Before anything is read: a lo-res mosaic that is not nested in the
+        # hi-res grid fits without an error and returns nonsense.
+        if wcs_hi.array_shape and wcs_lo.array_shape:
+            _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the

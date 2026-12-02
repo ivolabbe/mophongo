@@ -2443,6 +2443,186 @@ def reconstruct_wcs(
 
 
 # ===========================================================================
+# _wcs.csv from the HDRTAB of a JWST-pipeline resampled mosaic (i2d)
+# ===========================================================================
+# A mosaic made by the STScI pipeline's resample step carries an HDRTAB
+# extension with one row of header keywords per input exposure. That is the
+# mosaic's own record of what went into it, and unlike a grizli mosaic it
+# needs no FLT* keys or companion csv to list the frames. What it lacks is the
+# SIP distortion: the blend table keeps CRPIX/CRVAL/CD and drops A_*/B_*.
+
+#: csv column -> HDRTAB column, for the terms the HDRTAB does carry. The time
+#: and exposure aliases follow ``_RECON_PRIMARY_ALIASES`` so both routes fill
+#: a row the same way.
+_HDRTAB_COLS: dict[str, str] = {
+    "exptime": "EFFEXPTM", "wcsaxes": "WCSAXES",
+    "crpix1": "CRPIX1", "crpix2": "CRPIX2",
+    "cd1_1": "CD1_1", "cd1_2": "CD1_2", "cd2_1": "CD2_1", "cd2_2": "CD2_2",
+    "cunit1": "CUNIT1", "cunit2": "CUNIT2",
+    "crval1": "CRVAL1", "crval2": "CRVAL2",
+    "date-beg": "DATE-BEG", "mjd-beg": "EXPSTART", "mjd-avg": "EXPMID",
+    "date-end": "DATE-END", "mjd-end": "EXPEND",
+    "xposure": "XPOSURE", "telapse": "TELAPSE",
+    "obsgeo-x": "OBSGEO-X", "obsgeo-y": "OBSGEO-Y", "obsgeo-z": "OBSGEO-Z",
+    "radesys": "RADESYS", "naxis1": "SUBSIZE1", "naxis2": "SUBSIZE2",
+    "sipcrpx1": "CRPIX1", "sipcrpx2": "CRPIX2",
+}
+_SIP_COLS: tuple[str, ...] = tuple(
+    c for c in RECON_COLS if c.startswith(("a_", "b_"))
+)
+#: Terms compared between the HDRTAB and an archive header of the same frame.
+_LINEAR_COLS = ("crpix1", "crpix2", "crval1", "crval2",
+                "cd1_1", "cd1_2", "cd2_1", "cd2_2")
+
+
+def hdrtab_wcs_rows(mosaic: str | Path) -> tuple[list[dict[str, _Any]], list[tuple]]:
+    """Linear-WCS csv rows from the HDRTAB of a JWST-pipeline mosaic.
+
+    Args:
+        mosaic: Resampled mosaic (``_i2d``-style FITS) with an ``HDRTAB``
+            extension.
+
+    Returns:
+        ``(rows, groups)``. ``rows`` holds one dict per input exposure in the
+        ``RECON_COLS`` layout, with a plain ``TAN`` projection and no SIP
+        terms. ``groups`` holds, per row, the ``(detector, filter, subarray)``
+        the frame was taken with: frames that share it share a distortion
+        solution.
+    """
+    tab = Table.read(str(mosaic), hdu="HDRTAB")
+    missing = [c for c in set(_HDRTAB_COLS.values()) | {"FILENAME"}
+               if c not in tab.colnames]
+    if missing:
+        raise KeyError(f"HDRTAB of {Path(mosaic).name} lacks {sorted(missing)}")
+
+    def clean(value: _Any) -> _Any:
+        if isinstance(value, (bytes, str)):
+            return (value.decode() if isinstance(value, bytes) else value).strip()
+        return value.item() if hasattr(value, "item") else value
+
+    rows: list[dict[str, _Any]] = []
+    groups: list[tuple] = []
+    for rec in tab:
+        row: dict[str, _Any] = dict.fromkeys(RECON_COLS)
+        row["file"] = clean(rec["FILENAME"])
+        row["ext"] = 1
+        row["naxis"] = 2
+        for key, col in _HDRTAB_COLS.items():
+            row[key] = clean(rec[col])
+        row["ctype1"], row["ctype2"] = "RA---TAN", "DEC--TAN"
+        rows.append(row)
+        groups.append(tuple(
+            clean(rec[c]) if c in tab.colnames else None
+            for c in ("DETECTOR", "FILTER", "SUBARRAY")
+        ))
+    return rows, groups
+
+
+def _linear_terms_differ(a: dict[str, _Any], b: dict[str, _Any]) -> bool:
+    """Whether two rows of one frame disagree on pointing, scale or roll.
+
+    Tolerances are 1 mas on the reference point and 1e-5 of the pixel scale on
+    the CD matrix: far below anything a drizzled PSF can see, far above the
+    rounding between two serializations of the same header.
+    """
+    for key in _LINEAR_COLS:
+        va, vb = a.get(key), b.get(key)
+        if va is None or vb is None:
+            return True
+        tol = 1e-3 if key.startswith("crpix") else 3e-7 if key.startswith("crval") else 3e-10
+        if abs(float(va) - float(vb)) > tol:
+            return True
+    return False
+
+
+def reconstruct_wcs_from_hdrtab(
+    mosaic: str | Path,
+    *,
+    out_csv: str | Path | None = None,
+    source: str = "s3",
+    workers: int = 32,
+    fetch_sip: bool = True,
+) -> _pd.DataFrame:
+    """Write a grizli-style ``_wcs.csv`` for a JWST-pipeline mosaic.
+
+    The frame list and each frame's reference point, CD matrix, exposure time
+    and dates come from the mosaic's ``HDRTAB``. The SIP distortion terms,
+    which the HDRTAB does not keep, come from the public archive header of the
+    same exposure (:func:`reconstruct_row`). A frame the archive will not
+    serve, typically one still in its exclusive-access period, borrows the SIP
+    terms of the frame nearest in time that shares its detector, filter and
+    subarray: SIP is defined in detector pixels about ``CRPIX``, so it follows
+    the distortion reference file and not the pointing.
+
+    Where the archive header and the HDRTAB disagree on the linear terms the
+    HDRTAB wins, since it describes the frames as they were drizzled.
+
+    Args:
+        mosaic: Resampled mosaic with an ``HDRTAB`` extension.
+        out_csv: Output path. Default ``<stem>_wcs.csv`` next to *mosaic*.
+        source: Archive for the SIP terms, ``"s3"`` or ``"mast"``.
+        workers: Parallel header fetches.
+        fetch_sip: When False, write the linear WCS alone and touch no network.
+
+    Returns:
+        The csv contents, one row per exposure, in ``RECON_COLS`` order.
+    """
+    mosaic = Path(mosaic)
+    rows, groups = hdrtab_wcs_rows(mosaic)
+    names = [r["file"] for r in rows]
+    fetched: dict[str, dict[str, _Any]] = {}
+    if fetch_sip:
+        got, _ = _recon_many(names, workers=workers, source=source)
+        fetched = {r["file"]: r for r in got}
+
+    own = borrowed = linear_only = relinearized = 0
+    out: list[dict[str, _Any]] = []
+    for row, group in zip(rows, groups):
+        archive = fetched.get(row["file"])
+        if archive is not None:
+            own += 1
+            if _linear_terms_differ(archive, row):
+                relinearized += 1
+                archive = {**archive, **{k: row[k] for k in _LINEAR_COLS}}
+            out.append(archive)
+            continue
+        donors = [
+            (abs(float(fetched[n]["mjd-avg"]) - float(row["mjd-avg"])), n)
+            for n, g in zip(names, groups) if n in fetched and g == group
+        ]
+        if not donors:
+            linear_only += 1
+            out.append(row)
+            continue
+        donor = fetched[min(donors)[1]]
+        borrowed += 1
+        out.append({**row, **{k: donor[k] for k in _SIP_COLS},
+                    "ctype1": donor["ctype1"], "ctype2": donor["ctype2"]})
+
+    logger.info(
+        "%s: %d frame(s); SIP from the archive for %d, borrowed for %d, "
+        "none for %d", mosaic.name, len(out), own, borrowed, linear_only,
+    )
+    if relinearized:
+        logger.warning(
+            "%d frame(s): archive header and HDRTAB disagree on the linear "
+            "WCS; kept the HDRTAB terms", relinearized,
+        )
+    if linear_only:
+        logger.warning(
+            "%d frame(s) have no SIP terms: drizzled PSFs there ignore the "
+            "detector distortion", linear_only,
+        )
+
+    out_csv = Path(out_csv) if out_csv else output_csv_path(mosaic)
+    df = _pd.DataFrame(out, columns=list(RECON_COLS))
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out_csv, index=False)
+    logger.info("wrote %s  (%d rows)", out_csv, len(df))
+    return df
+
+
+# ===========================================================================
 # PSF-matched inverse-variance coadd (LW detection image)
 # ===========================================================================
 def lw_detection_coadd(

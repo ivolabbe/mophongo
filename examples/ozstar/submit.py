@@ -110,6 +110,7 @@ def mem_for(name: str, override: int | None = None) -> int:
 #: Outputs small enough to be worth having locally. The residual, the stamps
 #: and the scene PNGs stay on /fred; a full field writes tens of GB of them.
 FETCH = ["{name}_fit_table.fits", "{name}_scene_catalog.csv", "{name}.log"]
+PSF_FETCH = ["{name}_psf_lo.fits", "{name}_psf_lo.geojson", "{name}_psf_hi.fits", "{name}_psf_hi.geojson"]
 
 
 # --- plumbing ---------------------------------------------------------------
@@ -675,10 +676,11 @@ def do_fetch(args: argparse.Namespace) -> None:
     """Pull the small outputs down; the residual and the stamps stay on /fred."""
     root = ozroot.run_root()
     for name in args.names:
-        dest = WORK / "out" / name
+        # --into keeps the copies of different runs apart (the default has no run in it)
+        dest = (Path(args.into) if args.into else WORK / "out") / name
         dest.mkdir(parents=True, exist_ok=True)
         got = 0
-        for template in FETCH:
+        for template in FETCH + (PSF_FETCH if args.psf else []):
             remote = f"{ozroot.out_dir(name)}/{template.format(name=name)}"
             proc = subprocess.run(["scp", "-q", f"{ozroot.ssh_target()}:{remote}",
                                    str(dest)], capture_output=True, text=True)
@@ -790,6 +792,10 @@ def main() -> None:
 
     p = sub.add_parser("fetch", help="download the small outputs")
     p.add_argument("names", nargs="+")
+    p.add_argument("--into", default=None,
+                   help="local directory for the copies (default scratch/ozstar/out)")
+    p.add_argument("--psf", action="store_true",
+                   help="also the PSF maps (a photometry pass can rescale them)")
     p.set_defaults(func=do_fetch)
 
     p = sub.add_parser("cancel", help="cancel this campaign's queued jobs")

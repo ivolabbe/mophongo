@@ -5814,4 +5814,4 @@ docs = ["furo", "myst-parser", "sphinx", "sphinx-copybutton"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.13"
-content-hash = "04e20af57c6b8d2565940ce26386ef9f2957b806d02905c191eeb3535b85eda0"
+content-hash = "460775f532a7a9470678fa13384ef456e0e9af4424a58183f0d510f0f81f7e40"

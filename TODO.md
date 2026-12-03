@@ -76,8 +76,10 @@ This file tracks future desired features, checks, and investigations.
   point the configs back at `tot_cor` once the catalog is remade with centered
   apertures. Checks: `UNCOVER/sci/miri/data/stage/catalog_checks/`.
 
-- [ ] MIRI totals against NIRCam: 4 to 6% low in F560W and F770W on stars
-  (2026-12-03). Phoenix models fitted to the NIRCam 2.4 to 5 micron photometry
+- [x] MIRI totals against NIRCam: 4 to 6% low in F560W and F770W on stars
+  (2026-12-03; fixed by `psf.ee_anchor`, run2: stars at 0.986 to 1.025 of
+  the models, see STATUS.md; open: commit the anchor, wide-FOV grids, the
+  0.5-0.7% drizzle excess, the inner 60% of the curve). Phoenix models fitted to the NIRCam 2.4 to 5 micron photometry
   of the Abell 2744 stars predict their MIRI fluxes; est3 is 0.954 +- 0.005
   (F560W, 25 stars), 0.940 +- 0.009 (F770W, 24), 0.954 +- 0.033 (F1000W, 18),
   0.922 +- 0.036 (F1130W, 7) of the prediction, the same for stars above and
@@ -86,12 +88,44 @@ This file tracks future desired features, checks, and investigations.
   radius than the CRDS aperture corrections: CRDS over model encircled energy
   is 0.942, 0.954, 0.966, 0.960, 0.987, 1.003, 1.020, 1.006, 0.990 for F560W
   to F2550W (at the CRDS 60 to 80% radii), which is the size of the star
-  deficit. The model's growth curve is calibrated to observed stars (Ivo), but
-  a total also needs the light beyond the radius those stars constrain, and
-  the JWST flux calibration assumes the CRDS aperture corrections. To decide:
-  normalize `ee_psf_lo` (and the PSF stamps' absolute scale) to CRDS, or keep
-  the model and document the offset. `flux_<i>_total` carries the same factor.
+  deficit. `flux_<i>_total` carries the same factor.
   Check: `UNCOVER/sci/miri/checks/star_flux_scale.py`.
+  * Cause found for the larger part (2026-12-03): the MIRI grids are built on
+    101 native pixels (11.2 arcsec, `jwst_psf.DEFAULT_FOV_PIXELS`), and stpsf
+    adds the cruciform with a kernel built on the PSF array (arms
+    exp(-x / 25 pixels), 2.75 arcsec) and then rescales the array to its
+    former sum (`stpsf.detectors.apply_miri_scattering`). A small array
+    scatters less light and keeps all of it. F770W, light in the 4 arcsec
+    box: 0.910 (8 arcsec field), 0.896 (11.2), 0.879 (20), 0.874 (40 and
+    80); the grid files in `data/PSF` show it directly (`FOV8` 0.910,
+    `FOV30` 0.875). On a wide field stpsf matches CRDS from 1 arcsec outward
+    (0.809, 0.849 against 0.80, 0.85). `ee_psf_lo` is too high by 3.9%
+    (F560W), 2.5% (F770W), 0.6% (F1000W), nothing from F1500W on.
+    Check: `UNCOVER/sci/miri/checks/stpsf_vs_crds.py`.
+  * In the pipeline since 2026-12-03: `psf.ee_anchor = "crds"` ties the stamps
+    of every band to the CRDS encircled-energy curve with one factor (0.951
+    F560W, 0.958 F770W, 0.965 F1000W, 0.995 F444W for `run1`), and a
+    photometry pass takes `ee_psf_lo` from the map again
+    (`docs/TOTAL_CORRECTIONS.md`, item 5). The shape inside the stamp does not
+    depend on the field of view, so no refit.
+  * Still to do: redo the star test on the anchored photometry (expected
+    about 1.00 in F560W, 0.975 in F770W, 0.98 in F1000W; the F770W remainder
+    is inside the 3% cruciform uncertainty of the calibration, but open).
+    Build the F560W to F1280W grids on a wide field (40 arcsec is converged)
+    and crop, so that the cause is gone and not only its effect. Trace the
+    0.5 to 0.7% by which drizzled stamps exceed their grids in every band,
+    F444W included, and the 2 to 7% difference from the CRDS curve inside the
+    60% radius.
+
+- [ ] MIRI cruciform arms of bright sources beyond the PSF stamp (2026-12-03). A
+  source bright in MIRI (Abell 2744 24140: F770W 291 uJy) scatters light along the
+  detector rows and columns for several arcsec in F560W to F1000W. The PSF stamps
+  reach 2" from the center, so the arms beyond are not in the model, and faint
+  templates on them take their light: 23087 and 22936 (F444W 27 and 29 AB, 2.6"
+  and 3.6" from 24140 along the rows) get F770W at S/N 27 and 23. Options: a flag
+  for sources on an arm of a bright MIRI source (geometry from the exposure
+  orientations), or wider stamps for the brightest sources. Diagnostics:
+  `UNCOVER/sci/miri/objects/v1/`.
 
 - [ ] Templates of small galaxies hold less of the source than the PSF stamp
   (2026-12-03). Template total over the direct F444W total: 0.946 for stars

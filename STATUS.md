@@ -3,6 +3,44 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] PSF stamps on the scale of the CRDS encircled-energy curves,
+  `psf.ee_anchor` (2026-12-03). Derivation, numbers and limits:
+  `docs/TOTAL_CORRECTIONS.md`, item 5.
+  * Why: stpsf rescales a MIRI PSF to its former sum after adding the
+    cruciform on the PSF array, so the encircled energy of a grid depends on
+    its field of view (4" box of F770W: 0.910 on 8", 0.896 on 11.2", 0.874 on
+    40"). The grids are built on 101 native pixels, and `ee_psf_lo` was 4%
+    (F560W) and 2.5% (F770W) too high; stars were 5 to 6% below Phoenix
+    models fitted to their NIRCam photometry.
+  * What: `src/mophongo/ee_anchor.py` and `data/ee_reference.ecsv` (the CRDS
+    `jwst_miri_apcorr_0014` and `jwst_nircam_apcorr_0005` curves, origin in the
+    file header). One factor per band at the largest reference radius inside
+    the stamp, applied wherever a PSF map is built or read, recorded on the
+    map and in the table header (`EEANC`, `EESCL`, `EERAD`, `EEVAL`, `EEREF`).
+    `rerun_photometry` takes `ee_psf_lo` from the map and rewrites the totals.
+  * Tested: `tests/test_ee_anchor.py` (20 tests: the reference and its origin,
+    scale invariance, the 8" against 30" F770W grids, once only, undo, round
+    trip through disk, totals of a finished fit, no read of a stored map
+    around the anchor). Full-field F770W dry run on clones of the cluster run:
+    anchor off reproduces the old code to 3e-6; anchor on leaves `flux_1`
+    alone, divides every total by 0.95804 and raises est3 of bright sources by
+    1.0385.
+- [x] Abell 2744 `run2` = MIRI v0.2: run1's fits, photometry with
+  `psf.ee_anchor = crds` (2026-12-03), run locally
+  (`examples/uncovered/photometry_run_local.py`, `scratch/ozstar/out/run2/`,
+  README there). The code is b220d9a plus the uncommitted anchor; its diff and
+  new files are saved in `run2/code/`.
+  * Control (anchor off, F770W and F560W) reproduces run1: totals to 3e-6,
+    est3 to 1e-4 for all but 0.09% of sources. run1's repair cache recorded
+    cluster paths and was taken as stale; the repair re-ran locally with the
+    same result.
+  * Fluxes over run1 (S/N > 20): F560W 1.047, F770W 1.039, F1000W 1.031,
+    F1130W 1.030, F1280W 1.012, F1500W 1.002, F1800W 0.994, F2100W 1.000,
+    F2550W 1.003.
+  * Stars against Phoenix models fitted to NIRCam (fit 2.4 to 5 micron):
+    F560W 0.999 +- 0.007, F770W 0.986 +- 0.012, F1000W 1.025 +- 0.029
+    (run1: 0.954, 0.940, 0.954). Catalog v0.2, EAZY v3 and all checks
+    regenerated and on Drive.
 - [x] Abell 2744 `run1`: photometry pass 2, MIRI-added catalog, EAZY
   (2026-12-03). The products live outside this repository.
   * `phot` step for all nine bands on OzStar with `f98ccb9` and

@@ -139,7 +139,7 @@ python -m venv ~/.venvs/canfar
 cd mophongo/examples/ozstar
 export OZSTAR_USER=<user>
 export OZSTAR_PROJECT=<project>          # default oz030
-export OZSTAR_RUN=run3                   # default run2
+export OZSTAR_RUN=run4                   # no default: the run to make or work on
 P=~/.venvs/canfar/bin/python
 ```
 
@@ -250,6 +250,19 @@ of an hour, and reads only its own pixels off disk:
 $P ozify.py ../minerva/uds_f770w.json --r-trial 1.5 --suffix _trial
 ```
 
+**Rewrite the cluster configs after any significant config-related code
+change.** The `_ozstar.json` files are generated, untracked copies of the
+source configs, frozen at the moment `ozify.py` ran. After a change to the
+config code (a field of `RunConfig`, `FitConfig`, `PhotConfig` or `PsfConfig`
+added, renamed or given a new default; a catalog column that `fit.phot` should
+name; a new staged input), regenerate the source configs
+(`examples/make_minerva_configs.py`, `examples/make_uncover_configs.py`), then
+rewrite and push the cluster ones (`ozify.py`, `submit.py push`) before the
+next job. A campaign does the rewrite as its first step; a job started with
+`submit.py run` alone, such as a photometry pass (3.6), runs whatever config
+was pushed last. The September 2026 MINERVA configs, for example, predate the
+catalog columns of `fit.phot` and would give `ap_flux_est3` NaN.
+
 ### 3.2 Stage the inputs
 
 ```bash
@@ -316,37 +329,58 @@ stamps:
 
 The fit takes nearly all of a run. The aperture photometry that follows only
 reads what the fit left on disk (templates, fitted amplitudes and shifts, the
-residual), so a fix to the photometry code, or a change to the `fit.phot` block
-of a config, does not need a new fit. The `phot` step redoes that pass alone:
+residual), so a fix to the photometry code, a change to the `fit.phot` block
+of a config, or a new PSF scale (`psf.ee_anchor`) does not need a new fit. The
+`phot` step redoes that pass alone.
+
+Run it in a new run directory, not in the run that made the fit. The pass
+rewrites files of the run it runs in: the fit table (the old one is archived),
+the total-flux columns, and the PSF maps, which `psf.ee_anchor` rescales and
+saves. `photometry_run.sh` makes the new run directory from the old one:
+copies of what the pass rewrites, links to what it only reads.
 
 ```bash
-$P submit.py run uds_f770w --step phot --time 01:00:00   # one band
-$P submit.py run uds_f770w uds_f1280w --step phot        # or several
+./photometry_run.sh run3 run4 uds egs                    # MINERVA run3 -> run4
+export OZSTAR_RUN=run4
+$P upload_local.py ../minerva/uds_f*w.json ../minerva/egs_f*w.json   # sends what /fred lacks: the staged catalogs
+$P submit.py setup                                       # the run's clone and venv
+$P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json   # ... every band
+$P submit.py push uds_f770w egs_f770w
+$P submit.py run uds_f770w --step phot --time 01:00:00   # one band first
+$P submit.py run egs_f770w uds_f1280w --step phot        # then the rest
+$P submit.py fetch uds_f770w --psf                       # tables, logs and the rescaled maps
 ```
 
-Locally the same step is `python -m mophongo.pipeline <config>.json phot`.
+Locally the same step is `python -m mophongo.pipeline <config>.json phot`;
+`photometry_run_local.py` makes the run directory and its configs for a run
+whose outputs are on this machine (Abell 2744 run2 was made that way).
 
 What it does:
 
 - Restores the finished fit from `<name>_stamps.h5`, `<name>_templates.fits`
-  and `<name>_residual.fits`. No scene is solved.
+  and `<name>_residual.fits`. No scene is solved; the fitted amplitudes
+  (`flux`, `err`, `err_pred`), scene and astrometry flags stay as they are.
+- Reads the PSF maps of the run directory and, with `psf.ee_anchor = "crds"`
+  (the default), ties their stamps to the CRDS encircled-energy curves and
+  saves them rescaled (the factor is recorded on the map and in the table
+  header, `EESCL<i>`).
+- Rewrites the total-flux columns (`flux_<i>_total`, `err_<i>_total`): a total
+  is the fitted amplitude over the stamp sum `ee_psf_lo` of the PSF map, so it
+  follows the scale of the stamps.
 - Recomputes every aperture column (`ap_*`, `aper_*`, `stampcor`, `totcor`,
-  `cor`, `ee_psf_lo`, `totcor_cat`) with the code and config now in place.
-- Leaves the columns the fit produced untouched: `flux`, `err`, `err_pred`,
-  the `_total` columns, scene and astrometry flags.
+  `cor`, `ee_psf_lo`, `totcor_cat`, `ap_flux_est3`) with the code and config
+  now in place.
 - Versions the table instead of overwriting it. `<name>_fit_table.fits` is
   always the current one; the table it replaces is archived as
   `<name>_fit_table.v<N>.fits` (`v1` is the fit's own, `v2` the first redo,
   and so on). The header cards `TABVER`, `PHOTVER` and `PHOTCFG` give each
   table's version number, the code version and the `fit.phot` settings.
 
-Two typical uses:
-
-- **A code fix.** Commit and push it, then run the step: `submit.py run` pulls
-  the clone on `/fred` first, as for a fit.
-- **New photometry settings**, for example the catalog columns behind
-  `ap_flux_est3`: edit the `phot` block, then `ozify.py` and `submit.py push`
-  the config as in 3.1, then run the step.
+The config of the pass comes from `ozify.py` and the source config as it is
+now (3.1), so the new run gets today's `fit.phot` and catalog. Inputs that
+changed on the laptop (a staged catalog, `examples/minerva/stage_catalogs.py`)
+go up with `upload_local.py` first. A code fix needs a commit and a push:
+`submit.py run` pulls the clone on `/fred` before it submits.
 
 On a 1.5 arcmin COSMOS F770W patch (8290 sources) the step took 1 minute
 against 14 for the full run, and reproduced the fit's own aperture columns to

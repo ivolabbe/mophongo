@@ -14,8 +14,7 @@
 # filename, and make two attempts at the same release impossible to compare
 # without renaming files.
 #
-#   ./release.sh                       # into $OZSTAR_RUN (default run2)
-#   OZSTAR_RUN=run3 ./release.sh       # the next attempt
+#   OZSTAR_RUN=run4 ./release.sh       # a new attempt: OZSTAR_RUN has no default
 #   ./release.sh --skip-stage          # do not even look at what is staged
 #   ./release.sh --dry-run             # print the plan
 #
@@ -68,5 +67,6 @@ for opt in "$@"; do
     esac
 done
 
-echo "release into ${OZSTAR_RUN:-run2}: all fields, all MIRI bands, full field"
+: "${OZSTAR_RUN:?set OZSTAR_RUN to a new run directory, e.g. run4}"
+echo "release into $OZSTAR_RUN: all fields, all MIRI bands, full field"
 exec "$PYTHON" campaign.py "${args[@]}"

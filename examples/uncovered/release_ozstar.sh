@@ -9,7 +9,7 @@
 # unchanged: config rewrite, environment, PSF grids on the login node, one
 # repair job, then the band fits behind it.
 #
-#   ./release_ozstar.sh                 # full field, into $OZSTAR_RUN
+#   OZSTAR_RUN=run3 ./release_ozstar.sh # full field, into $OZSTAR_RUN (no default)
 #   ./release_ozstar.sh --trial         # the configs' own trial patch, _trial
 #   ./release_ozstar.sh --dry-run       # print the plan, contact nothing
 #   OZSTAR_RUN=run2 ./release_ozstar.sh --note "MIRI v0.3"
@@ -43,7 +43,8 @@ cd "$here/../ozstar"
 
 : "${OZSTAR_USER:?set OZSTAR_USER to your cluster username}"
 export OZSTAR_BASE=${OZSTAR_BASE:-/fred/${OZSTAR_PROJECT:-oz030}/$OZSTAR_USER/mophongo_uncover}
-export OZSTAR_RUN=${OZSTAR_RUN:-run1}
+: "${OZSTAR_RUN:?set OZSTAR_RUN to a new run directory, e.g. run3}"
+export OZSTAR_RUN
 
 trial=0
 dry=()

@@ -38,8 +38,13 @@ Environment overrides, all optional except ``OZSTAR_USER``::
     OZSTAR_HOST      login node, default nt.swin.edu.au
     OZSTAR_PROJECT   group allocation, default oz030
     OZSTAR_BASE      shared tree, default /fred/<project>/<user>/mophongo
-    OZSTAR_RUN       run directory *name*, default run2
+    OZSTAR_RUN       run directory *name*, e.g. run4; no default
     OZSTAR_STPSF     STPSF reference data, default <base>/../stpsf-data
+
+``OZSTAR_RUN`` has no default on purpose. A default names a run that already
+exists sooner or later (it was ``run2`` while MINERVA was at ``run3``), and a
+command that forgot to set it then writes into a finished run. Commands that
+do not touch a run directory (``status``, ``cancel --any-run``) work without it.
 
 ``OZSTAR_BASE`` must be under ``/fred``: a tree in ``/home`` fills the 20 GB
 quota partway through the first field.
@@ -47,11 +52,6 @@ quota partway through the first field.
 from __future__ import annotations
 
 import os
-
-#: Default run directory. Bump this (or set $OZSTAR_RUN) for a new catalog
-#: version; data/, PSF/ and bin/ are untouched by that.
-DEFAULT_RUN = "run2"
-
 
 def user() -> str:
     """Cluster username from ``$OZSTAR_USER``."""
@@ -89,8 +89,13 @@ def base_root() -> str:
 
 
 def run_name() -> str:
-    """Run directory name, e.g. ``run2``."""
-    return os.environ.get("OZSTAR_RUN", "").strip("/ ") or DEFAULT_RUN
+    """Run directory name from ``$OZSTAR_RUN``, e.g. ``run4``; there is no default."""
+    name = os.environ.get("OZSTAR_RUN", "").strip("/ ")
+    if not name:
+        raise SystemExit(
+            "set OZSTAR_RUN to the run directory, e.g. OZSTAR_RUN=run4: a new number "
+            "for a new run, the existing one only to work on that run")
+    return name
 
 
 def run_root() -> str:

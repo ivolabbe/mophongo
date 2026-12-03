@@ -3,45 +3,66 @@
 # photometry-only pass (the `phot` step) whose results must not overwrite the
 # earlier run's.
 #
-#   OZSTAR_USER=<user> ./photometry_run_ozstar.sh run1 run2
+#   OZSTAR_USER=<user> ./photometry_run.sh <earlier run> <new run> <field> [<field> ...]
 #
-# Per band, in <new run>/a2744/a2744_<band>/:
-#   copied  the fit tables (all versions), templates, scene catalog and PSF maps:
-#           what a photometry pass reads and rewrites or archives
-#   linked  the residual, the template stamps, the kernel map and repaired/:
-#           read only by the pass, and 1 to 4 GB each
-# and the field's saturation-repair cache, copied, so the pass reuses the fit's
-# repair. Refuses to touch a run directory that exists.
+#   ./photometry_run.sh run3 run4 uds egs                    # MINERVA ($OZSTAR_BASE default)
+#   OZSTAR_BASE=/fred/oz030/<user>/mophongo_uncover \
+#       ./photometry_run.sh run1 run3 a2744                  # UNCOVER Abell 2744
 #
-# Then, from ../ozstar with OZSTAR_RUN=<new run>: `submit.py setup` (the run's
-# own clone and venv), `ozify.py` and `submit.py push` for the configs, and
-# `submit.py run ... --step phot`. See README.md.
+# Why a new run directory: a pass rewrites the fit table (archiving the old
+# one as .v<N>), the total-flux columns, and with psf.ee_anchor the PSF maps
+# on disk. In the earlier run's own directory that would change a finished
+# run under its README; here the earlier run stays as it was.
+#
+# Per band directory <field>_f*w of each field, in <new run>/<field>/:
+#   copied  the fit tables (all versions), templates, scene catalog and PSF
+#           maps: what a pass reads and rewrites or archives
+#   linked  the residual, the template stamps and the kernel map: read only by
+#           the pass, and 1 to 4 GB each
+# plus the field's saturation-repair cache, copied. repaired/ is not linked:
+# a pass whose repair cache does not match re-runs the repair and writes
+# there, and must not write into the earlier run. Refuses a new run directory
+# that exists.
+#
+# Then, from this directory with OZSTAR_RUN=<new run>:
+#   python submit.py setup                       # the run's own clone and venv
+#   python ozify.py <source configs>             # configs pointing at the new run
+#   python submit.py push <names>
+#   python submit.py run <names> --step phot
+# ozify.py rewrites the configs from the source configs as they are now, so
+# fit.phot (and the catalog it names) is today's: see MANUAL.md 3.6.
 set -euo pipefail
 
-src=${1:?earlier run, e.g. run1}
-dst=${2:?new run, e.g. run2}
+src=${1:?earlier run, e.g. run3}
+dst=${2:?new run, e.g. run4}
+shift 2
+[[ $# -gt 0 ]] || { echo "name at least one field, e.g. uds" >&2; exit 1; }
 : "${OZSTAR_USER:?set OZSTAR_USER to your cluster username}"
-base=${OZSTAR_BASE:-/fred/${OZSTAR_PROJECT:-oz030}/$OZSTAR_USER/mophongo_uncover}
+base=${OZSTAR_BASE:-/fred/${OZSTAR_PROJECT:-oz030}/$OZSTAR_USER/mophongo}
 
-ssh "$OZSTAR_USER@${OZSTAR_HOST:-nt.swin.edu.au}" bash -s -- "$base" "$src" "$dst" <<'REMOTE'
+ssh "$OZSTAR_USER@${OZSTAR_HOST:-nt.swin.edu.au}" bash -s -- "$base" "$src" "$dst" "$@" <<'REMOTE'
 set -euo pipefail
-base=$1
-src=$base/$2/a2744
-dst=$base/$3/a2744
+base=$1 src=$base/$2 dst=$base/$3
+shift 3
 [[ -d $src ]] || { echo "no run at $src" >&2; exit 1; }
 [[ -e $dst ]] && { echo "$dst exists; not touching it" >&2; exit 1; }
-mkdir -p "$dst"
-cp -p "$src/a2744_repair_cache.fits" "$dst/"
-for d in "$src"/a2744_f*w; do
-    b=$(basename "$d")
-    [[ $b == *_trial ]] && continue
-    mkdir "$dst/$b"
-    cp -p "$d/${b}"_fit_table*.fits "$d/${b}_templates.fits" "$d/${b}_scene_catalog.csv" \
-          "$d/${b}"_psf_hi.{fits,geojson} "$d/${b}"_psf_lo.{fits,geojson} "$dst/$b/"
-    for f in residual.fits stamps.h5 kernel.fits kernel.geojson; do
-        ln -s "$d/${b}_$f" "$dst/$b/${b}_$f"
+for field in "$@"; do
+    [[ -d $src/$field ]] || { echo "no field $field in $src" >&2; exit 1; }
+done
+for field in "$@"; do
+    mkdir -p "$dst/$field"
+    cache=$src/$field/${field}_repair_cache.fits
+    [[ -e $cache ]] && cp -p "$cache" "$dst/$field/"
+    for d in "$src/$field/${field}"_f*w; do
+        [[ -d $d ]] || continue
+        b=$(basename "$d")
+        mkdir "$dst/$field/$b"
+        cp -p "$d/${b}"_fit_table*.fits "$d/${b}_templates.fits" "$d/${b}_scene_catalog.csv" \
+              "$d/${b}"_psf_hi.{fits,geojson} "$d/${b}"_psf_lo.{fits,geojson} "$dst/$field/$b/"
+        for f in residual.fits stamps.h5 kernel.fits kernel.geojson; do
+            ln -s "$d/${b}_$f" "$dst/$field/$b/${b}_$f"
+        done
+        echo "$field/$b: $(ls "$dst/$field/$b" | wc -l) entries"
     done
-    ln -s "$d/repaired" "$dst/$b/repaired"
-    echo "$b: $(ls "$dst/$b" | wc -l) entries"
 done
 REMOTE

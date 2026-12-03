@@ -674,13 +674,14 @@ def do_logs(args: argparse.Namespace) -> None:
 
 def do_fetch(args: argparse.Namespace) -> None:
     """Pull the small outputs down; the residual and the stamps stay on /fred."""
-    root = ozroot.run_root()
+    templates = FETCH + (PSF_FETCH if args.psf else [])
+    # the default keeps runs apart: scratch/ozstar/out/<run>/<name>
+    into = Path(args.into) if args.into else WORK / "out" / ozroot.run_name()
     for name in args.names:
-        # --into keeps the copies of different runs apart (the default has no run in it)
-        dest = (Path(args.into) if args.into else WORK / "out") / name
+        dest = into / name
         dest.mkdir(parents=True, exist_ok=True)
         got = 0
-        for template in FETCH + (PSF_FETCH if args.psf else []):
+        for template in templates:
             remote = f"{ozroot.out_dir(name)}/{template.format(name=name)}"
             proc = subprocess.run(["scp", "-q", f"{ozroot.ssh_target()}:{remote}",
                                    str(dest)], capture_output=True, text=True)
@@ -688,19 +689,38 @@ def do_fetch(args: argparse.Namespace) -> None:
                 got += 1
             else:
                 log.warning("  not on /fred: %s", Path(remote).name)
-        log.info("%s -> %s (%d/%d files)", name, dest, got, len(FETCH))
+        log.info("%s -> %s (%d/%d files)", name, dest, got, len(templates))
+
+
+def jobs_to_cancel(squeue: str, prefix: str, run_dir: str | None) -> list[str]:
+    """Job ids from ``squeue -h -o '%i %j %Z'`` lines with the name prefix.
+
+    With ``run_dir``, only jobs whose working directory is that run: every
+    job is submitted from its run directory (:func:`sbatch` does ``cd``), and
+    the name prefix alone is shared by the MINERVA and UNCOVER trees and by
+    every run of each.
+    """
+    ids = []
+    for row in squeue.splitlines():
+        parts = row.split(maxsplit=2)
+        if len(parts) < 2 or not parts[1].startswith(prefix):
+            continue
+        if run_dir is not None and (len(parts) < 3 or parts[2].rstrip("/") != run_dir.rstrip("/")):
+            continue
+        ids.append(parts[0])
+    return ids
 
 
 def do_cancel(args: argparse.Namespace) -> None:
-    """Cancel this campaign's jobs by name prefix, not the whole account."""
-    rows = ssh(f"squeue -u {ozroot.user()} -h -o '%i %j'").splitlines()
-    ids = [r.split()[0] for r in rows
-           if len(r.split()) > 1 and r.split()[1].startswith(args.match)]
+    """Cancel this run's jobs (or, with --any-run, every job with the prefix)."""
+    run_dir = None if args.any_run else ozroot.run_root()
+    ids = jobs_to_cancel(ssh(f"squeue -u {ozroot.user()} -h -o '%i %j %Z'"), args.match, run_dir)
+    where = "any run" if run_dir is None else run_dir
     if not ids:
-        log.info("nothing queued matching %s", args.match)
+        log.info("nothing queued matching %s in %s", args.match, where)
         return
     ssh(f"scancel {' '.join(ids)}")
-    log.info("cancelled %d job(s)", len(ids))
+    log.info("cancelled %d job(s) matching %s in %s", len(ids), args.match, where)
 
 
 def main() -> None:
@@ -793,13 +813,15 @@ def main() -> None:
     p = sub.add_parser("fetch", help="download the small outputs")
     p.add_argument("names", nargs="+")
     p.add_argument("--into", default=None,
-                   help="local directory for the copies (default scratch/ozstar/out)")
+                   help="local directory for the copies (default scratch/ozstar/out/<run>)")
     p.add_argument("--psf", action="store_true",
                    help="also the PSF maps (a photometry pass can rescale them)")
     p.set_defaults(func=do_fetch)
 
-    p = sub.add_parser("cancel", help="cancel this campaign's queued jobs")
-    p.add_argument("--match", default=JOB_PREFIX)
+    p = sub.add_parser("cancel", help="cancel the queued jobs of $OZSTAR_RUN")
+    p.add_argument("--match", default=JOB_PREFIX, help="job-name prefix")
+    p.add_argument("--any-run", action="store_true",
+                   help="every job with the prefix, in any run of any tree")
     p.set_defaults(func=do_cancel)
 
     args = ap.parse_args()

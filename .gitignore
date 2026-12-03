@@ -17,6 +17,9 @@ examples/*
 !examples/minerva/
 examples/minerva/*
 !examples/minerva/*.json
+# the catalog staging and the mMIRI catalog of a MINERVA campaign
+!examples/minerva/stage_catalogs.py
+!examples/minerva/make_mmiri_catalog.py
 # UNCOVER runs (Abell 2744): the per-band configs as for MINERVA, with their
 # generator, and the master scripts and notes of that campaign. Logs and run
 # output in there stay ignored.

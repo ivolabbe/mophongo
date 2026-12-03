@@ -105,6 +105,8 @@ def run_dir(tmp_path):
         "csv_hi": str(tmp_path / "hi_wcs.csv"),
         "csv_lo": str(tmp_path / "lo_wcs.csv"),
         "fit": {"extend_mode": "none"},
+        # the stamps of these maps are synthetic kernels, not JWST PSFs
+        "psf": {"ee_anchor": "none"},
     }
     (out / "tiny.json").write_text(json.dumps(cfg))
     return out

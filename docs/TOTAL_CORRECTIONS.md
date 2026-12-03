@@ -136,6 +136,94 @@ star.
   0.32" to 1.4". So a typical faint source's 0.32" catalog aperture flux is 6%
   low as well.
 
+### 5. The scale of the PSF stamps depended on the field of view of the stpsf grid (fixed 2026-12-03)
+
+The stamp sums `ee_psf_lo` and `ee_psf_hi` were taken as absolute encircled
+energies because stpsf normalizes a PSF at the entrance pupil. For MIRI below
+13 micron that does not hold. stpsf adds the detector scattering (the
+cruciform) with a kernel built on the PSF array, arms falling as
+exp(-x / 25 pixels) = 2.75", and then rescales the array to the sum it had
+before (`stpsf.detectors.apply_miri_scattering`, stpsf 2.1.0). A PSF computed
+on a small field scatters less light and keeps all of it.
+
+Light of one stpsf F770W PSF with detector effects, by field of view:
+
+| field | inside 0.46" | inside 0.98" | inside 1.61" | 4" box |
+|---|---|---|---|---|
+| 8.1" | 0.752 | 0.842 | 0.884 | 0.910 |
+| 11.2" (101 native pixels, the default of the grids) | 0.740 | 0.829 | 0.870 | 0.896 |
+| 20.1" | 0.726 | 0.813 | 0.854 | 0.879 |
+| 40" and 80" | 0.722 | 0.809 | 0.849 | 0.874 |
+| CRDS `jwst_miri_apcorr_0014` | 0.700 | 0.800 | 0.850 | |
+
+F560W is 4% high on the default field, F1000W under 1%, F1500W and redder not
+at all (no cruciform in stpsf). The ratios between radii are the same for
+every field to four decimals: the shape inside the stamp does not depend on
+the field, only the scale. The fit works with unit-sum shapes, so fitted
+amplitudes were right and every total was low by the factor.
+
+Stars showed it first: Phoenix models fitted to the NIRCam photometry of the
+catalog's stars predicted MIRI fluxes 4.6% (F560W) and 6.0% (F770W) above the
+catalog (`UNCOVER/sci/miri/checks/`, `star_flux_scale.py`, `stpsf_vs_crds.py`).
+
+**Fix: `psf.ee_anchor = "crds"` (default), `src/mophongo/ee_anchor.py`.** The
+JWST flux calibration is defined together with the encircled-energy curves of
+the CRDS aperture corrections (MIRI: Gordon et al. 2025, AJ 169, 6, section
+2.1), so the stamps are tied to those curves:
+
+- one factor per band, `EE_reference(r) / median stamp EE(r)`, at the largest
+  radius the reference tabulates inside the stamp (MIRI: the 80% radius, 0.74"
+  to 1.54"; NIRCam: 1.95" for a 4" stamp);
+- applied to the stamps where a PSF map is built or read (`build_psfs`,
+  `_read_psf_map`), so `ee_psf_lo`, `ee_psf_hi`, the filter throughput, the
+  `aperture_ee` radius and `EEBOX` all follow;
+- recorded on the map (`ee_anchor`, `ee_scale`, `ee_radius`, `ee_value`,
+  `ee_file`) and in the table header (`EEANC<i>`, `EESCL<i>`, `EERAD<i>`,
+  `EEVAL<i>`, `EEREF<i>`; band 0 is the template band). The stamp sum the grids
+  gave is `EEBOX / EESCL`;
+- a JWST band missing from the reference is an error; a band of another
+  telescope is left alone with a warning; `"none"` restores the old behavior.
+
+The reference is `src/mophongo/data/ee_reference.ecsv`, made from the CRDS
+files by `python -m mophongo.ee_anchor <miri apcorr> <nircam apcorr>`; its
+header records file names, URLs, checksums, pedigree and history.
+
+A finished fit needs no refit: `rerun_photometry` takes `ee_psf_lo` from the
+PSF map as it is now and rewrites the total-flux columns.
+
+Abell 2744 `run1` stamps (4", 80 mas; F444W 40 mas):
+
+| band | stamp sum from the grids | factor | stamp sum after |
+|---|---|---|---|
+| F444W | 0.964 | 0.995 | 0.958 |
+| F560W | 0.896 | 0.951 | 0.852 |
+| F770W | 0.904 | 0.958 | 0.866 |
+| F1000W | 0.920 | 0.965 | 0.888 |
+| F1130W | 0.920 | 0.966 | 0.889 |
+| F1280W | 0.914 | 0.984 | 0.899 |
+| F1500W | 0.905 | 0.993 | 0.898 |
+| F1800W | 0.883 | 1.002 | 0.885 |
+| F2100W | 0.872 | 0.993 | 0.866 |
+| F2550W | 0.876 | 0.991 | 0.868 |
+
+Checked on the full-field F770W run (`scratch/uncover/phot3_dryrun/`, clones
+of the cluster run): with the anchor off the new code reproduces the old
+code's table to 3e-6; with it on, `flux_1` is unchanged, `flux_1_total` is
+1 / 0.95804 of before for every source, est3 of sources above S/N 20 is
+1.0385 of before (`ee_psf_hi / ee_psf_lo` factors: 0.9947 / 0.9580), and the
+70% aperture grows from 0.82" to 0.91" across (CRDS: 0.93").
+
+Limits:
+
+- The factor depends on the anchor radius where the stamps and the reference
+  differ in shape: 0.5% in most bands, 1.5% in F560W and F770W between the 70%
+  and 85% radii. Inside the 60% radius the curves differ by 2 to 7% (core:
+  pixel size, drizzling, broadening); that does not enter.
+- The anchor absorbs, and does not explain, a 0.5 to 0.7% excess of the
+  drizzled stamps over their grids, in MIRI and in F444W alike.
+- Building the MIRI grids on a wide field (40" is converged) and cropping
+  would fix the cause; with the anchor in place it no longer changes totals.
+
 ### Checked and not a problem
 
 - **Template extension.** The templates are extended outside the segment with
@@ -145,10 +233,10 @@ star.
 - **F444W PSF model.** Absolute encircled energy 0.666, 0.753, 0.856 and 0.913
   inside radii of 0.16", 0.24", 0.41" and 0.82", stamp 0.964. CRDS APCORR:
   0.638, 0.747, 0.851, 0.908, and 0.960 at the stamp's equivalent radius.
-- **MIRI PSF model.** The F770W model holds 4 to 5% more than CRDS APCORR at
-  every radius from 0.3" to 1.0" (0.835 against 0.800 at 0.98"). That is
-  intended: the model's growth curve is calibrated to observations (Ivo,
-  2026-12-03). Do not move MIRI totals to the CRDS curve.
+- **MIRI PSF model.** Not fine after all: see item 5 above. The F770W model
+  held 4 to 5% more than CRDS APCORR at every radius from 0.3" to 1.0" (0.835
+  against 0.800 at 0.98"), which was first read as a growth curve calibrated
+  to observations. It was the scale of the stpsf grids.
 
 ### Still open
 
@@ -208,7 +296,11 @@ catalog and the template fit define "total" differently.
 
 - Code: `Pipeline._totcor_cat`, `Pipeline._add_aperture_photometry`
   (`src/mophongo/pipeline.py`), `PhotConfig.totcor_col` (`src/mophongo/fit.py`).
-- Tests: `tests/test_aperture_ee.py`, `tests/test_rerun_photometry.py`.
+- Scale of the PSF stamps: `src/mophongo/ee_anchor.py`,
+  `src/mophongo/data/ee_reference.ecsv`, `PsfConfig.ee_anchor`,
+  `_anchor_psf_map`, `Pipeline._read_psf_map`, `Pipeline._refresh_totals`.
+- Tests: `tests/test_aperture_ee.py`, `tests/test_rerun_photometry.py`,
+  `tests/test_ee_anchor.py`.
 - Real-data checks (not in the suite): `scratch/uncover/check_est3_truth.py`,
   `check_est3_totcor.py`, `inspect_templates.py`, `sim_est3_closure.py`.
 - Catalog checks, with the data: `UNCOVER/sci/miri/data/stage/catalog_checks/`

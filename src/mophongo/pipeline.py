@@ -199,6 +199,18 @@ class PsfConfig:
     # a function of the rest of the exposure list. Adding a frame to that list
     # leaves every existing grid correct and asks for at most one more.
     provenance: str = "warn"
+    # Absolute scale of the PSF stamps, whose sums are the encircled energies
+    # that turn fitted amplitudes and aperture fluxes into totals.
+    #   "crds" - one factor per band ties the stamps to the encircled-energy
+    #            curve of the CRDS aperture corrections, at the largest radius
+    #            the reference tabulates inside the stamp (see ee_anchor.py).
+    #            The JWST flux calibration is defined with those curves, and
+    #            stpsf's own scale depends on the field of view of the grid
+    #            for MIRI below 13 micron. A JWST band the reference does not
+    #            have is an error; a band of another telescope is left alone,
+    #            with a warning.
+    #   "none" - use the stamp sums as the grids give them
+    ee_anchor: str = "crds"
     # Processes used when building ePSF grids. One (detector, date) grid is an
     # independent job of tens to low hundreds of MB, so this scales with cores
     # rather than with memory. It parallelises within one pattern only: bands
@@ -758,6 +770,92 @@ def _provenance_matches(prm: PSFRegionMap, want: dict[str, Any]) -> str | None:
     return None
 
 
+def _anchor_psf_map(prm: PSFRegionMap, pattern: str, mode: str, label: str) -> bool:
+    """Put the stamps of a PSF map on the absolute scale ``psf.ee_anchor`` asks for.
+
+    The factor applied is recorded on the map (``ee_scale``), so the scale the
+    grids gave can be recovered, and a map is measured again on every load: a
+    map that is already on the reference is left as it is, one from before the
+    anchor existed is scaled, and one scaled under another setting is undone
+    first.
+
+    Args:
+        prm: Map with its stamps; changed in place.
+        pattern: STDPSF grid pattern of the band, which names instrument and filter.
+        mode: ``"crds"`` or ``"none"``.
+        label: Band label for the log.
+
+    Returns:
+        True when the stamps were changed.
+    """
+    from . import ee_anchor
+
+    if mode not in ("crds", "none"):
+        raise ValueError(f"psf.ee_anchor must be 'crds' or 'none'; got {mode!r}")
+    have = _provenance(prm, "ee_anchor")
+    have = "none" if have is None else str(have)
+    applied = float(_provenance(prm, "ee_scale")) if have != "none" else 1.0
+    target = ee_anchor.band_from_pattern(pattern) if mode == "crds" else None
+    if mode == "crds" and target is None:
+        logger.warning(
+            "%s: PSF pattern %r names no JWST band, so its stamps are not tied to an "
+            "encircled-energy reference; their sums are used as the grids give them",
+            label, pattern,
+        )
+    if target is None:
+        if have != "none":
+            prm.psfs = (np.asarray(prm.psfs, dtype=float) / applied).astype(np.float32)
+            logger.info("%s: encircled-energy anchor removed, stamps divided by %.5f", label, applied)
+        _stamp_provenance(prm, ee_anchor="none", ee_scale=1.0, ee_radius=np.nan,
+                          ee_value=np.nan, ee_file="")
+        return have != "none"
+
+    raw = np.asarray(prm.psfs, dtype=float) / applied
+    anchor = ee_anchor.measure_anchor(raw, prm.pscale, *target)
+    if (have == "crds" and np.isclose(applied, anchor.scale, rtol=1e-5, atol=0)
+            and str(_provenance(prm, "ee_file")) == anchor.reference):
+        return False
+    prm.psfs = (raw * anchor.scale).astype(np.float32)
+    _stamp_provenance(prm, ee_anchor="crds", ee_scale=anchor.scale, ee_radius=anchor.radius,
+                      ee_value=anchor.ee_ref, ee_file=anchor.reference)
+    logger.info(
+        "%s: PSF stamps tied to the %s %s encircled energy of %s, %.4f inside %.3f arcsec: "
+        "the stamps held %.4f there (scatter %.2f%% over %d stamps), factor %.4f; "
+        "largest difference at another reference radius %+.2f%% at %.3f arcsec",
+        label, anchor.instrument, anchor.band, anchor.reference, anchor.ee_ref, anchor.radius,
+        anchor.ee_stamp, 100 * anchor.scatter, anchor.n_stamps, anchor.scale,
+        100 * anchor.shape_dev, anchor.shape_radius,
+    )
+    if abs(anchor.shape_dev) > ee_anchor.SHAPE_TOLERANCE:
+        logger.warning(
+            "%s: the stamps and the reference curve differ in shape by %+.1f%% at %.3f arcsec; "
+            "the factor depends on the anchor radius by about that much",
+            label, 100 * anchor.shape_dev, anchor.shape_radius,
+        )
+    if abs(anchor.scale - 1.0) > ee_anchor.SCALE_TOLERANCE:
+        logger.warning(
+            "%s: the encircled-energy factor %.3f is far from 1; check the PSF grids", label, anchor.scale,
+        )
+    return True
+
+
+def _record_ee_anchor(cat: Table, psf: np.ndarray | PSFRegionMap | None, idx: int) -> None:
+    """Write the encircled-energy anchor of a band's PSF map into ``cat.meta`` (band ``idx``)."""
+    if not isinstance(psf, PSFRegionMap):
+        return
+    mode = _provenance(psf, "ee_anchor")
+    if mode is None:
+        return
+    cat.meta[f"EEANC{idx}"] = (str(mode), "absolute scale of the PSF stamps (psf.ee_anchor)")
+    if str(mode) == "none":
+        return
+    cat.meta[f"EESCL{idx}"] = (float(_provenance(psf, "ee_scale")), "factor applied to the PSF stamps")
+    cat.meta[f"EERAD{idx}"] = (float(_provenance(psf, "ee_radius")), "anchor radius [arcsec]")
+    cat.meta[f"EEVAL{idx}"] = (float(_provenance(psf, "ee_value")),
+                               f"reference encircled energy within EERAD{idx}")
+    cat.meta[f"EEREF{idx}"] = (str(_provenance(psf, "ee_file")), "encircled-energy reference")
+
+
 class _ModelImages(_SequenceABC):
     """Lazy ``image - residual`` per fitted band, in place of a stored list.
 
@@ -932,6 +1030,7 @@ def _record_psf_ee(
         float(throughput),
         "realized PSF encircled energy, full stamp",
     )
+    _record_ee_anchor(cat, psf, idx)
     arr = psf.psfs if isinstance(psf, PSFRegionMap) else psf
     if arr is None or not pscale or pscale <= 0.0:
         return
@@ -2005,6 +2104,41 @@ class Pipeline:
             cube = gaussian_blur_psf(cube, blur, self.dpsf_lo.driz_pscale)
         return cube
 
+    def _anchor_psf_maps(self, prm_hi: PSFRegionMap, prm_lo: PSFRegionMap, write: bool) -> None:
+        """Apply ``psf.ee_anchor`` to both maps; with ``write``, save a map whose stamps changed."""
+        cfg = self.run_config
+        for prm, pattern, path, label in (
+            (prm_hi, cfg.psf.pattern_hi, self.f_psf_hi, "hi-res band"),
+            (prm_lo, cfg.psf.pattern_lo, self.f_psf_lo, "lo-res band"),
+        ):
+            if _anchor_psf_map(prm, pattern, cfg.psf.ee_anchor, label) and write:
+                prm.to_file(path)
+                logger.info("%s: PSF map rewritten on the new scale, %s", label, path.name)
+
+    def _read_psf_map(self, band: str) -> PSFRegionMap:
+        """A band's PSF map from the run directory, on the scale ``psf.ee_anchor`` asks for.
+
+        Every read of a stored map outside :meth:`build_psfs` goes through here,
+        so that no path hands out stamps on another scale than the run's.
+
+        Args:
+            band: ``"hi"`` or ``"lo"``.
+        """
+        cfg = self.run_config
+        path, pattern = ((self.f_psf_hi, cfg.psf.pattern_hi) if band == "hi"
+                         else (self.f_psf_lo, cfg.psf.pattern_lo))
+        prm = PSFRegionMap.from_geojson(str(path))
+        if prm.psfs is not None:
+            if cfg.psf.ee_anchor != "none" and prm.pscale == 1.0:
+                # a map from before the pixel scale was stored; the anchor radius needs it
+                self._ensure_dpsfs()
+                dpsf = self.dpsf_hi if band == "hi" else self.dpsf_lo
+                prm.pscale = float(dpsf.driz_pscale)
+            if _anchor_psf_map(prm, pattern, cfg.psf.ee_anchor, f"{band}-res band"):
+                prm.to_file(path)
+                logger.info("%s-res band: PSF map rewritten on the new scale, %s", band, path.name)
+        return prm
+
     # -- step 1: per-band PSF region maps ---------------------------------
     def build_psfs(self, overwrite: bool = False) -> "Pipeline":
         """Build (or reload) per-band PSF maps with PSFs at their own centroids."""
@@ -2027,6 +2161,7 @@ class Pipeline:
                     # 1.0 pixel default; the dpsf pair knows the real grids
                     cached_hi.pscale = float(self.dpsf_hi.driz_pscale)
                     cached_lo.pscale = float(self.dpsf_lo.driz_pscale)
+                    self._anchor_psf_maps(cached_hi, cached_lo, write=True)
                     self.prm_hi, self.prm_lo = cached_hi, cached_lo
                     logger.info(
                         "loaded cached PSF maps from %s (psf_size=%.3g, blur=%.3g)",
@@ -2051,6 +2186,7 @@ class Pipeline:
                 logger.info('applied %.3f" FWHM Gaussian broadening to lo-res PSFs', blur)
             _stamp_provenance(prm_hi, **want_hi)
             _stamp_provenance(prm_lo, **want_lo)
+            self._anchor_psf_maps(prm_hi, prm_lo, write=False)
             prm_hi.to_file(self.f_psf_hi)
             prm_lo.to_file(self.f_psf_lo)
             self.prm_hi, self.prm_lo = prm_hi, prm_lo
@@ -2219,9 +2355,9 @@ class Pipeline:
         if self.prm_lo is None or self.prm_hi is None:
             with self._phase("psf maps" + _FROM_DISK):
                 if self.prm_lo is None and self.f_psf_lo.exists():
-                    self.prm_lo = PSFRegionMap.from_geojson(str(self.f_psf_lo))
+                    self.prm_lo = self._read_psf_map("lo")
                 if self.prm_hi is None and self.f_psf_hi.exists():
-                    self.prm_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))
+                    self.prm_hi = self._read_psf_map("hi")
         if self.prm_kern is None:
             self.build_kernels()
 
@@ -3731,7 +3867,7 @@ class Pipeline:
             and getattr(self, "run_config", None) is not None
             and self.f_psf_hi.exists()
         ):
-            psf_hi = self.prm_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))
+            psf_hi = self.prm_hi = self._read_psf_map("hi")
         psf_lo = psfs[ifilt] if len(psfs) > ifilt else None
         return psf_hi, psf_lo
 
@@ -4211,6 +4347,70 @@ class Pipeline:
         logger.info("post-run state restored from %s", self.out_dir)
         return self
 
+    def _refresh_totals(
+        self,
+        cat: Table,
+        templates: list[Template],
+        psf: PSFRegionMap,
+        idx: int,
+        throughput: float,
+    ) -> None:
+        """Take ``ee_psf_lo`` from the PSF map as it is now and rewrite the total-flux columns.
+
+        A restored template carries the ``ee_psf_lo`` of the fit. The PSF map is
+        the authority: every template gets the stamp sum at its source position
+        again, looked up as :meth:`Templates.convolve_templates` did, and the
+        totals are summed per source as in :meth:`_update_catalog_with_fluxes`.
+        Without a change of the map this reproduces the columns of the fit.
+
+        Args:
+            cat: Fit table, changed in place.
+            templates: Fitted templates with their amplitudes and errors.
+            psf: PSF map of the fitted band.
+            idx: Fitted image index.
+            throughput: Filter-mean stamp sum, written as ``throughput_<idx>``.
+        """
+        hi_by_id = {}
+        if getattr(self, "tmpls", None) is not None:
+            hi_by_id = {int(t.id): t for t in self.tmpls.templates}
+        row_of = {int(i): k for k, i in enumerate(cat["id"])}
+        flux_total: defaultdict[int, float] = defaultdict(float)
+        var_total: defaultdict[int, float] = defaultdict(float)
+        var_pred_total: defaultdict[int, float] = defaultdict(float)
+        change = []
+        for tmpl in templates:
+            # the position the fit used: the source on the grid of the template image
+            ref, w = hi_by_id.get(int(tmpl.id)), self.wcs[0] if self.wcs is not None else None
+            if ref is None or w is None:
+                ref, w = tmpl, (self.wcs[idx] if self.wcs is not None else None)
+            ra = dec = None
+            if w is not None:
+                ra, dec = (float(v) for v in w.wcs_pix2world(*ref.position_original, 0))
+            ee = psf.get_ee_box(ra, dec)
+            old = float(getattr(tmpl, "ee_psf_lo", np.nan))
+            if np.isfinite(old) and old > 0:
+                change.append(ee / old)
+            tmpl.ee_psf_lo = ee
+            pid = tmpl.id_parent if getattr(tmpl, "parent_id", None) is not None else tmpl.id
+            flux_total[pid] += tmpl.flux / ee
+            var_total[pid] += (tmpl.err / ee) ** 2
+            var_pred_total[pid] += (getattr(tmpl, "err_pred", np.nan) / ee) ** 2
+        for pid, total in flux_total.items():
+            row = row_of.get(int(pid))
+            if row is None:
+                continue
+            cat[f"flux_{idx}_total"][row] = total
+            cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
+            cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
+            cat[f"throughput_{idx}"][row] = throughput
+        if change:
+            change = np.asarray(change)
+            logger.info(
+                "ee_psf_lo taken from the PSF map for %d templates: median %.5f times the value "
+                "of the fit (range %.5f to %.5f); total-flux columns rewritten",
+                change.size, float(np.median(change)), float(change.min()), float(change.max()),
+            )
+
     def rerun_photometry(self, ifilt: int = 1) -> "Pipeline":
         """Redo the aperture photometry of a finished run without refitting.
 
@@ -4221,10 +4421,13 @@ class Pipeline:
         variance), runs :meth:`_add_aperture_photometry` again, and rewrites
         ``<name>_fit_table.fits``.
 
-        Only the aperture columns and ``totcor_cat`` are replaced. The columns
-        the fit itself produced (``flux``, ``err``, ``err_pred``, the totals,
-        scene and astrometry flags) are kept as written, and the ``SCENES``
-        extension is carried over.
+        Only the aperture columns, ``totcor_cat`` and the total-flux columns
+        are replaced. The totals are the fitted amplitudes over ``ee_psf_lo``,
+        and that is taken from the PSF map as it is now: the scale of the
+        stamps can change after a fit (``psf.ee_anchor``), the amplitudes
+        cannot. The other columns the fit produced (``flux``, ``err``,
+        ``err_pred``, scene and astrometry flags) are kept as written, and the
+        ``SCENES`` extension is carried over.
 
         Tables are versioned, never overwritten. ``<name>_fit_table.fits`` is
         always the current one; the table a pass replaces is archived beside it
@@ -4265,6 +4468,17 @@ class Pipeline:
             psf,
             None if self.psf_throughputs is None else self.psf_throughputs[ifilt],
         )
+        if isinstance(psf, PSFRegionMap):
+            self._refresh_totals(cat, templates, psf, ifilt, throughput)
+        _record_psf_ee(
+            cat,
+            psf,
+            getattr(self, "native_pscales", {}).get(ifilt)
+            or self._pixel_scale_arcsec(self.wcs[ifilt] if self.wcs is not None else None),
+            ifilt,
+            throughput,
+        )
+        _record_ee_anchor(cat, self.psfs[0] if self.psfs is not None else None, 0)
         with self._phase("aperture photometry"):
             self._add_aperture_photometry(
                 cat,
@@ -6063,6 +6277,7 @@ class Pipeline:
                 ifilt,
                 throughput,
             )
+            _record_ee_anchor(cat, psfs[0] if psfs is not None else None, 0)
 
 
             # `aper_<i>` is written per source by _add_aperture_photometry,

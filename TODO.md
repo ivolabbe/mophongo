@@ -25,9 +25,10 @@ This file tracks future desired features, checks, and investigations.
   * Local runs share one `examples/minerva/repair_cache.fits` across the three
     fields (`repair_cache_path` default `..`), the collision `ozify.py` avoids
     with `<field>_repair_cache.fits`.
-  * `ozroot.DEFAULT_RUN` is `run2` while the docs and the last release use
-    `run3`; `jobs/run.slurm` and `release.sh` still quote 16 cores, 64 GB and
-    72 GB where `submit.py` requests 32 and 96.
+  * Fixed 2026-12-04: `ozroot.DEFAULT_RUN` was `run2` while the last
+    release used `run3`; `OZSTAR_RUN` now has no default.
+  * `jobs/run.slurm` and `release.sh` still quote 16 cores, 64 GB and 72 GB
+    where `submit.py` requests 32 and 96.
 
 - [ ] Read the WCS offset between the hi-res and lo-res mosaics instead of
   requiring one nested pair of grids (2026-11-25; CODE_REVIEW P1-11 is the
@@ -44,7 +45,9 @@ This file tracks future desired features, checks, and investigations.
   the MINERVA runs use 2.2.0. The UNCOVER tree is pinned by a constraints file
   taken from MINERVA run3's venv; MINERVA's own next run directory will hit
   the same wall unless `bin/constraints.txt` exists there too, or the stpsf
-  data are updated, or `pyproject.toml` caps stpsf.
+  data are updated, or `pyproject.toml` caps stpsf. Since 2026-12-04
+  `pyproject.toml` caps stpsf below 2.3; the constraints file is still to be
+  copied and tracked (item "Carry the Abell 2744 route over to MINERVA").
 
 - [ ] `reconstruct_wcs_from_hdrtab`: when no public exposure shares a frame's
   detector, filter and subarray, borrow the SIP terms from another filter of
@@ -75,11 +78,40 @@ This file tracks future desired features, checks, and investigations.
   `STATUS.md`), named in `phot.totcor_col`. Still to do: drop that column and
   point the configs back at `tot_cor` once the catalog is remade with centered
   apertures. Checks: `UNCOVER/sci/miri/data/stage/catalog_checks/`.
+  MINERVA (2026-12-04): UDS v1.2.1 and EGS v1.3.1 have the same offset (562
+  and 336 stars reproduced exactly at x + 1, y + 1; 22% of a star's light on
+  their 0.2" apertures); COSMOS v1.0.1 is centered but its aperture fluxes
+  are 0.90 of the `n3.0` mosaic's, cause unknown. `docs/TOTAL_CORRECTIONS.md`
+  section 4, `scratch/minerva_catalog_checks/`.
+
+- [ ] Carry the Abell 2744 route over to MINERVA (review of 2026-12-04;
+  done so far in STATUS.md). The fit toolkit is survey-neutral, the 17 band
+  pairs nest, the catalogs are staged (UDS, EGS), the configs name the staged
+  columns, the mMIRI builder and the photometry-run scripts take any field.
+  Left, all on the cluster:
+  * Copy `/fred/.../mophongo_uncover/bin/constraints.txt` into the MINERVA
+    tree's `bin/` (and track it, e.g. `examples/ozstar/jobs/constraints.txt`
+    pushed with the job scripts). stpsf is capped below 2.3 in
+    `pyproject.toml` since 2026-12-04; the other ~30 packages still drift.
+  * run3 -> run4: `photometry_run.sh run3 run4 uds egs`, `upload_local.py`
+    for the staged catalogs, `ozify.py`, `submit.py push`, then
+    `submit.py run uds_f770w --step phot` alone first: the run3 tables were
+    written by `f8fac40` (August) and a pass on them with today's code has
+    not been tried. Then the other 10 bands, `fetch --psf`, and
+    `examples/minerva/make_mmiri_catalog.py` per field.
+  * COSMOS: run3 fitted the v1.0.1 catalog (`gsarrouh`), which is centered
+    but 0.90 of its mosaic in aperture flux and 0.75 to 0.80 of aperpy v1.3
+    in point-source totals (STATUS.md). Either understand v1.0.1 or refit
+    COSMOS on v1.3 (new ids and segmap, so a full run, not a pass).
+  * EAZY and the star, galaxy and growth-curve checks
+    (`UNCOVER/sci/miri/eazy`, `checks/`) still read the UNCOVER catalog; for
+    MINERVA they need the catalog path and field as arguments once mMIRI
+    catalogs exist. The star test is the one that matters (absolute scale).
 
 - [x] MIRI totals against NIRCam: 4 to 6% low in F560W and F770W on stars
   (2026-12-03; fixed by `psf.ee_anchor`, run2: stars at 0.986 to 1.025 of
-  the models, see STATUS.md; open: commit the anchor, wide-FOV grids, the
-  0.5-0.7% drizzle excess, the inner 60% of the curve). Phoenix models fitted to the NIRCam 2.4 to 5 micron photometry
+  the models, see STATUS.md; anchor committed in `3eea537`; open: wide-FOV
+  grids, the 0.5-0.7% drizzle excess, the inner 60% of the curve). Phoenix models fitted to the NIRCam 2.4 to 5 micron photometry
   of the Abell 2744 stars predict their MIRI fluxes; est3 is 0.954 +- 0.005
   (F560W, 25 stars), 0.940 +- 0.009 (F770W, 24), 0.954 +- 0.033 (F1000W, 18),
   0.922 +- 0.036 (F1130W, 7) of the prediction, the same for stars above and

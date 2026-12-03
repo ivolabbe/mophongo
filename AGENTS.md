@@ -162,6 +162,15 @@ into B.
 - Use standard PSF diagnostic helpers, especially
   `PSF.optimize_matching_kernel_regularization(..., diagnostic_path=...)`,
   instead of reinventing PSF diagnostic figures.
+- The cluster configs (`examples/ozstar/*_ozstar.json`,
+  `examples/canfar/*`) are generated, untracked snapshots. After a
+  significant config-related code change (a `RunConfig`, `FitConfig`,
+  `PhotConfig` or `PsfConfig` field added, renamed or given a new default; a
+  catalog column `fit.phot` should name; a new staged input), regenerate the
+  source configs (`examples/make_minerva_configs.py`,
+  `examples/make_uncover_configs.py`) and say that the cluster configs need
+  `ozify.py` and `submit.py push` before the next job
+  (`examples/ozstar/MANUAL.md` 3.1).
 
 ## Testing And Verification
 

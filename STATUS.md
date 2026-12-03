@@ -3,6 +3,49 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] The Abell 2744 route carried over to MINERVA (2026-12-04). Review of
+  the OzStar toolkit and the UNCOVER scripts; TODO.md "Carry the Abell 2744
+  route over to MINERVA" lists what is left (all of it needs the cluster).
+  * Catalog columns in mophongo, `src/mophongo/catalog_prep.py`:
+    `add_kron_fill` and `add_totcor_centered`, moved from UNCOVER
+    `stage_uncover.py` (which now calls them; its staged columns come out
+    identical for all 74020 sources). `examples/minerva/stage_catalogs.py`
+    writes the staged UDS and EGS catalogs to `MINERVA/data/stage/catalogs/`
+    and `make_minerva_configs.py` points the configs at them with
+    `totcor_col = tot_cor_cen` and the filled Kron columns. Centering ratio
+    of the 0.2" aperture, which 76% (UDS) and 83% (EGS) of the sources use:
+    0.878 and 0.885.
+  * The premise check of `add_totcor_centered` now asks for the median and
+    for at least half the sources with S/N >= 10 to be exact to 0.2%, not all
+    of them: MINERVA reproduces exactly for 82% (UDS) and 79% (EGS); the rest
+    have another segment's light in the aperture, and their catalog fluxes
+    are below a plain sum by an amount that is not the neighbors' segments
+    either. UNCOVER: 100%. COSMOS v1.0.1: 8%, refused, not staged.
+  * COSMOS v1.0 / v1.0.1 (author `gsarrouh`, the catalog run3 fitted with)
+    is centered, its aperture fluxes are 0.90 of the `n3.0` mosaic, and its
+    point-source totals are 0.75 (F444W) to 0.80 (F115W to F356W) of the
+    aperpy v1.3 catalog (galaxies 0.98); v1.0.1 differs from v1.0 in 110
+    photometry columns. v1.3 has the one-pixel offset and matches the mosaic
+    exactly.
+  * mMIRI in mophongo, `src/mophongo/value_added.py`: the columns, flags,
+    weights and header of the MIRI value-added catalog, from UNCOVER
+    `make_miri_catalog.py` (which now calls it; v0.1 and v0.2 rebuild
+    identically with the weight maps they were made with).
+    `examples/minerva/make_mmiri_catalog.py` builds it on the NIRCam SUPER
+    catalog of a field, or on the `_wMIRI` one with Asada's MIRI columns
+    renamed `f_aper_`, `e_aper_`, `w_aper_`. Tested end to end on a run3 UDS
+    table with stand-in columns; the run3 tables themselves lack
+    `ap_err_est3_1` and need a photometry pass.
+  * Photometry-only runs: `examples/ozstar/photometry_run.sh` (any tree and
+    field; moved from `examples/uncovered/photometry_run_ozstar.sh`, no longer
+    links `repaired/`) and `examples/ozstar/photometry_run_local.py` (any
+    band runs, `--config-dir`; reproduces the run2 config). `MANUAL.md` 3.6
+    rewritten: the pass runs in a new run directory and rewrites the totals
+    and the PSF maps; 3.1 says when the cluster configs must be rewritten.
+  * Toolkit: `OZSTAR_RUN` has no default (`ozroot.run_name` refuses);
+    `submit.py fetch` goes to `scratch/ozstar/out/<run>/<name>`;
+    `submit.py cancel` takes only the jobs whose working directory is the
+    run (`--any-run` for all); stpsf capped below 2.3 in `pyproject.toml`.
 - [x] PSF stamps on the scale of the CRDS encircled-energy curves,
   `psf.ee_anchor` (2026-12-03). Derivation, numbers and limits:
   `docs/TOTAL_CORRECTIONS.md`, item 5.
@@ -27,7 +70,8 @@ This file records completed implementations, validation runs, and the current wo
     1.0385.
 - [x] Abell 2744 `run2` = MIRI v0.2: run1's fits, photometry with
   `psf.ee_anchor = crds` (2026-12-03), run locally
-  (`examples/uncovered/photometry_run_local.py`, `scratch/ozstar/out/run2/`,
+  (`examples/uncovered/photometry_run_local.py`, now
+  `examples/ozstar/photometry_run_local.py`; `scratch/ozstar/out/run2/`,
   README there). The code is b220d9a plus the uncommitted anchor; its diff and
   new files are saved in `run2/code/`.
   * Control (anchor off, F770W and F560W) reproduces run1: totals to 3e-6,

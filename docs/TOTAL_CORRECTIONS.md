@@ -136,6 +136,22 @@ star.
   0.32" to 1.4". So a typical faint source's 0.32" catalog aperture flux is 6%
   low as well.
 
+The MINERVA SUPER catalogs, same test on their F444W mosaics (2026-12-04,
+`scratch/minerva_catalog_checks/`):
+
+| catalog | stars | smallest star-to-star scatter | mosaic over catalog, 0.2" aperture at catalog (x, y) |
+|---|---|---|---|
+| UDS `n3.0_m3.1_v1.2.1` | 562 | 0.000% at (x + 1, y + 1), ratio 0.9987 | 1.223 (scatter 5.1%) |
+| EGS `n2.0_m2.1_v1.3.1` | 336 | 0.000% at (x + 1, y + 1), ratio 0.9995 | 1.220 (scatter 4.5%) |
+| COSMOS `n3.0_m3.0_v1.0.1` | 775 | 0.71% at (x, y), ratio 1.109 | 1.109 (scatter 0.7%) |
+
+UDS and EGS carry the same offset, and on their 0.2" apertures it costs 22%
+of a star's light. COSMOS v1.0.1 is centered, but its catalog aperture fluxes
+are 0.90 of the sums on the `n3.0` mosaic and are not reproduced exactly, so
+it was measured on another image or with another convention; it also has no
+`flag_artifact` column. The `tot_cor_cen` workaround applies to UDS and EGS
+as it is (its premise check would refuse COSMOS).
+
 ### 5. The scale of the PSF stamps depended on the field of view of the stpsf grid (fixed 2026-12-03)
 
 The stamp sums `ee_psf_lo` and `ee_psf_hi` were taken as absolute encircled

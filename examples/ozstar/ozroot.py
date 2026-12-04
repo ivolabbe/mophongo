@@ -38,7 +38,7 @@ Environment overrides, all optional except ``OZSTAR_USER``::
     OZSTAR_HOST      login node, default nt.swin.edu.au
     OZSTAR_PROJECT   group allocation, default oz030
     OZSTAR_BASE      shared tree, default /fred/<project>/<user>/mophongo
-    OZSTAR_RUN       run directory *name*, e.g. run4; no default
+    OZSTAR_RUN       run directory *name*, e.g. run3; no default
     OZSTAR_STPSF     STPSF reference data, default <base>/../stpsf-data
 
 ``OZSTAR_RUN`` has no default on purpose. A default names a run that already
@@ -89,12 +89,13 @@ def base_root() -> str:
 
 
 def run_name() -> str:
-    """Run directory name from ``$OZSTAR_RUN``, e.g. ``run4``; there is no default."""
+    """Run directory name from ``$OZSTAR_RUN``, e.g. ``run3``; there is no default."""
     name = os.environ.get("OZSTAR_RUN", "").strip("/ ")
     if not name:
         raise SystemExit(
-            "set OZSTAR_RUN to the run directory, e.g. OZSTAR_RUN=run4: a new number "
-            "for a new run, the existing one only to work on that run")
+            "set OZSTAR_RUN to the run directory, e.g. OZSTAR_RUN=run3: a new number "
+            "only for a new fit, the fit's own run for anything else (a photometry "
+            "pass included)")
     return name
 
 

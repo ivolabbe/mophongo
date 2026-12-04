@@ -139,7 +139,7 @@ python -m venv ~/.venvs/canfar
 cd mophongo/examples/ozstar
 export OZSTAR_USER=<user>
 export OZSTAR_PROJECT=<project>          # default oz030
-export OZSTAR_RUN=run4                   # no default: the run to make or work on
+export OZSTAR_RUN=run3                   # no default: the run to work on (a new number only for a new fit)
 P=~/.venvs/canfar/bin/python
 ```
 
@@ -333,27 +333,27 @@ residual), so a fix to the photometry code, a change to the `fit.phot` block
 of a config, or a new PSF scale (`psf.ee_anchor`) does not need a new fit. The
 `phot` step redoes that pass alone.
 
-Run it in a new run directory, not in the run that made the fit. The pass
-rewrites files of the run it runs in: the fit table (the old one is archived),
-the total-flux columns, and the PSF maps, which `psf.ee_anchor` rescales and
-saves. `photometry_run.sh` makes the new run directory from the old one:
-copies of what the pass rewrites, links to what it only reads.
+**A photometry pass stays in the run that made the fit.** A new run directory
+is for a new fit only; every photometry pass over a fit runs in that fit's own
+run, and its tables are versioned there (below). So the MINERVA passes go into
+run3:
 
 ```bash
-./photometry_run.sh run3 run4 uds egs                    # MINERVA run3 -> run4
-export OZSTAR_RUN=run4
+export OZSTAR_RUN=run3
 $P upload_local.py ../minerva/uds_f*w.json ../minerva/egs_f*w.json   # sends what /fred lacks: the staged catalogs
-$P submit.py setup                                       # the run's clone and venv
-$P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json   # ... every band
+$P submit.py setup                                       # the run's clone to origin/main, new dependencies into its venv
+$P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json   # ... every band (3.1)
 $P submit.py push uds_f770w egs_f770w
 $P submit.py run uds_f770w --step phot --time 01:00:00   # one band first
 $P submit.py run egs_f770w uds_f1280w --step phot        # then the rest
 $P submit.py fetch uds_f770w --psf                       # tables, logs and the rescaled maps
 ```
 
-Locally the same step is `python -m mophongo.pipeline <config>.json phot`;
-`photometry_run_local.py` makes the run directory and its configs for a run
-whose outputs are on this machine (Abell 2744 run2 was made that way).
+`setup` moves the run's clone to the current code and installs what that
+code needs into the run's venv (pinned by `bin/constraints.txt` where it
+exists). The fit itself is not redone; each table records the code of its
+pass (`PHOTVER`), and the clone's reflog keeps the commit of the fit. Locally the same step is
+`python -m mophongo.pipeline <config>.json phot`.
 
 What it does:
 
@@ -362,8 +362,9 @@ What it does:
   (`flux`, `err`, `err_pred`), scene and astrometry flags stay as they are.
 - Reads the PSF maps of the run directory and, with `psf.ee_anchor = "crds"`
   (the default), ties their stamps to the CRDS encircled-energy curves and
-  saves them rescaled (the factor is recorded on the map and in the table
-  header, `EESCL<i>`).
+  saves them rescaled in place. The factor is recorded on the map and in the
+  table header (`EESCL<i>`), so the grids' own scale stays recoverable, and a
+  pass with `psf.ee_anchor = "none"` undoes it.
 - Rewrites the total-flux columns (`flux_<i>_total`, `err_<i>_total`): a total
   is the fitted amplitude over the stamp sum `ee_psf_lo` of the PSF map, so it
   follows the scale of the stamps.

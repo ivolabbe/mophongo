@@ -23,10 +23,16 @@ This file records completed implementations, validation runs, and the current wo
     either. UNCOVER: 100%. COSMOS v1.0.1: 8%, refused, not staged.
   * COSMOS v1.0 / v1.0.1 (author `gsarrouh`, the catalog run3 fitted with)
     is centered, its aperture fluxes are 0.90 of the `n3.0` mosaic, and its
-    point-source totals are 0.75 (F444W) to 0.80 (F115W to F356W) of the
-    aperpy v1.3 catalog (galaxies 0.98); v1.0.1 differs from v1.0 in 110
-    photometry columns. v1.3 has the one-pixel offset and matches the mosaic
-    exactly.
+    F444W star totals are 0.76 of a direct total (r = 0.6" over the CRDS
+    encircled energy; 398 stars). v1.0.1 has v1.0's NIRCam photometry
+    (median ratio 1.0000 in every band) plus Asada's MIRI columns. The aperpy
+    COSMOS v1.3 (Cutler and Robbins, 1 July 2026; 381216 sources against
+    294126) has the one-pixel offset, matches the mosaic exactly and gives
+    1.018, like UDS v1.2 (1.016) and EGS v1.3 (1.035).
+    `scratch/minerva_catalog_checks/cosmos_catalogs.py`. run3 took v1.0.1
+    because `make_minerva_configs.py` pins COSMOS to `n3.0_v1.0` (the release
+    with a MIRI-added catalog); v1.3 came in a July delivery and is not in
+    the MINERVA Drive "Catalogs / All Versions" of COSMOS.
   * mMIRI in mophongo, `src/mophongo/value_added.py`: the columns, flags,
     weights and header of the MIRI value-added catalog, from UNCOVER
     `make_miri_catalog.py` (which now calls it; v0.1 and v0.2 rebuild
@@ -36,12 +42,12 @@ This file records completed implementations, validation runs, and the current wo
     renamed `f_aper_`, `e_aper_`, `w_aper_`. Tested end to end on a run3 UDS
     table with stand-in columns; the run3 tables themselves lack
     `ap_err_est3_1` and need a photometry pass.
-  * Photometry-only runs: `examples/ozstar/photometry_run.sh` (any tree and
-    field; moved from `examples/uncovered/photometry_run_ozstar.sh`, no longer
-    links `repaired/`) and `examples/ozstar/photometry_run_local.py` (any
-    band runs, `--config-dir`; reproduces the run2 config). `MANUAL.md` 3.6
-    rewritten: the pass runs in a new run directory and rewrites the totals
-    and the PSF maps; 3.1 says when the cluster configs must be rewritten.
+  * A photometry pass stays in the run that made the fit; a new run is for
+    a new fit only (Ivo, 2026-12-04). The scripts that made photometry-only
+    run directories (`photometry_run.sh`, `photometry_run_local.py`, which
+    made Abell 2744 run2) are removed. `MANUAL.md` 3.6: the pass in place,
+    with what it rewrites (table versioned, totals, PSF maps rescaled with
+    the factor recorded); 3.1: when the cluster configs must be rewritten.
   * Toolkit: `OZSTAR_RUN` has no default (`ozroot.run_name` refuses);
     `submit.py fetch` goes to `scratch/ozstar/out/<run>/<name>`;
     `submit.py cancel` takes only the jobs whose working directory is the

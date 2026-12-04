@@ -8,13 +8,13 @@ mMIRI catalogs (``mophongo.value_added``; flag bits there). Where the field has 
 ``_wMIRI`` catalog (Y. Asada's MIRI aperture photometry added), that is the base and its
 MIRI columns are kept as ``f_aper_<band>``, ``e_aper_<band>``, ``w_aper_<band>``.
 
-    python make_mmiri_catalog.py uds --tables <run dir> --version v0.1 --run run4 --out <dir>
+    python make_mmiri_catalog.py uds --tables <run dir> --version v0.1 --run run3 --out <dir>
 
 ``--tables`` holds ``<field>_<band>/<field>_<band>_fit_table.fits`` (``submit.py fetch``);
 every band found there is added. The weight maps and the grids come from the band
 configs in this directory. The fit tables need ``ap_flux_est3_1`` and ``ap_err_est3_1``,
-which run3 (August 2026) lacks: they come with a photometry pass (``../ozstar/MANUAL.md``
-3.6). Run with the mophongo environment.
+which the run3 tables of August 2026 lack: a photometry pass in run3 writes them
+(``../ozstar/MANUAL.md`` 3.6). Run with the mophongo environment.
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def main() -> None:
     ap.add_argument("field", choices=[r.field for r in mmc.RELEASES])
     ap.add_argument("--tables", type=Path, required=True, help="directory of <field>_<band>/ fit tables")
     ap.add_argument("--version", required=True, help="mMIRI version, e.g. v0.1")
-    ap.add_argument("--run", required=True, help="mophongo run the tables come from, e.g. run4")
+    ap.add_argument("--run", required=True, help="mophongo run the tables come from, e.g. run3")
     ap.add_argument("--out", type=Path, required=True, help="output directory")
     args = ap.parse_args()
     rel = next(r for r in mmc.RELEASES if r.field == args.field)

@@ -80,29 +80,34 @@ This file tracks future desired features, checks, and investigations.
   apertures. Checks: `UNCOVER/sci/miri/data/stage/catalog_checks/`.
   MINERVA (2026-12-04): UDS v1.2.1 and EGS v1.3.1 have the same offset (562
   and 336 stars reproduced exactly at x + 1, y + 1; 22% of a star's light on
-  their 0.2" apertures); COSMOS v1.0.1 is centered but its aperture fluxes
-  are 0.90 of the `n3.0` mosaic's, cause unknown. `docs/TOTAL_CORRECTIONS.md`
-  section 4, `scratch/minerva_catalog_checks/`.
+  their 0.2" apertures), and so has COSMOS v1.3; COSMOS v1.0.1 (another
+  pipeline run, author `gsarrouh`) is centered, but its aperture fluxes are 0.90 of the
+  `n3.0` mosaic's and its star totals 0.76 of direct ones.
+  `docs/TOTAL_CORRECTIONS.md` section 4, `scratch/minerva_catalog_checks/`.
 
 - [ ] Carry the Abell 2744 route over to MINERVA (review of 2026-12-04;
   done so far in STATUS.md). The fit toolkit is survey-neutral, the 17 band
   pairs nest, the catalogs are staged (UDS, EGS), the configs name the staged
-  columns, the mMIRI builder and the photometry-run scripts take any field.
-  Left, all on the cluster:
+  columns, the mMIRI builder takes any field. Left, all on the cluster:
   * Copy `/fred/.../mophongo_uncover/bin/constraints.txt` into the MINERVA
     tree's `bin/` (and track it, e.g. `examples/ozstar/jobs/constraints.txt`
     pushed with the job scripts). stpsf is capped below 2.3 in
     `pyproject.toml` since 2026-12-04; the other ~30 packages still drift.
-  * run3 -> run4: `photometry_run.sh run3 run4 uds egs`, `upload_local.py`
-    for the staged catalogs, `ozify.py`, `submit.py push`, then
+  * UDS and EGS: a photometry pass in run3 itself (MANUAL.md 3.6):
+    `upload_local.py` for the staged catalogs, `submit.py setup` (run3's
+    clone to today's code), `ozify.py`, `submit.py push`, then
     `submit.py run uds_f770w --step phot` alone first: the run3 tables were
     written by `f8fac40` (August) and a pass on them with today's code has
     not been tried. Then the other 10 bands, `fetch --psf`, and
     `examples/minerva/make_mmiri_catalog.py` per field.
-  * COSMOS: run3 fitted the v1.0.1 catalog (`gsarrouh`), which is centered
-    but 0.90 of its mosaic in aperture flux and 0.75 to 0.80 of aperpy v1.3
-    in point-source totals (STATUS.md). Either understand v1.0.1 or refit
-    COSMOS on v1.3 (new ids and segmap, so a full run, not a pass).
+  * COSMOS: run3 fitted v1.0.1 (`gsarrouh`), whose F444W star totals are
+    0.76 of a direct total; the aperpy v1.3 catalog gives 1.018 (STATUS.md).
+    Refit COSMOS on v1.3 (new ids and segmap: a new run), after asking the
+    catalog team whether v1.3 is the release to use (it is not in the Drive
+    "All Versions" folder, and has no MIRI-added version).
+  * UDS: Sam Cutler put a new unversioned SUPER catalog and segmap in the
+    Drive folder `UDS/Catalogs/All Versions/test` (28-29 November 2026).
+    When it becomes a release, UDS needs a new fit on it.
   * EAZY and the star, galaxy and growth-curve checks
     (`UNCOVER/sci/miri/eazy`, `checks/`) still read the UNCOVER catalog; for
     MINERVA they need the catalog path and field as arguments once mMIRI

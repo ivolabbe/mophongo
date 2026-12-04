@@ -144,13 +144,18 @@ The MINERVA SUPER catalogs, same test on their F444W mosaics (2026-12-04,
 | UDS `n3.0_m3.1_v1.2.1` | 562 | 0.000% at (x + 1, y + 1), ratio 0.9987 | 1.223 (scatter 5.1%) |
 | EGS `n2.0_m2.1_v1.3.1` | 336 | 0.000% at (x + 1, y + 1), ratio 0.9995 | 1.220 (scatter 4.5%) |
 | COSMOS `n3.0_m3.0_v1.0.1` | 775 | 0.71% at (x, y), ratio 1.109 | 1.109 (scatter 0.7%) |
+| COSMOS `n3.0_v1.3` | 746 | 0.000% at (x + 1, y + 1), ratio 0.9990 | |
 
 UDS and EGS carry the same offset, and on their 0.2" apertures it costs 22%
-of a star's light. COSMOS v1.0.1 is centered, but its catalog aperture fluxes
-are 0.90 of the sums on the `n3.0` mosaic and are not reproduced exactly, so
-it was measured on another image or with another convention; it also has no
-`flag_artifact` column. The `tot_cor_cen` workaround applies to UDS and EGS
-as it is (its premise check would refuse COSMOS).
+of a star's light. COSMOS v1.0.1 (author `gsarrouh`) is centered, but its
+catalog aperture fluxes are 0.90 of the sums on the `n3.0` mosaic and are not
+reproduced exactly, so it was measured on another image or with another
+convention; it also has no `flag_artifact` column. Its F444W star totals are
+0.76 of a direct total (mosaic flux within 0.6" over the CRDS encircled
+energy, 398 stars), where the aperpy catalogs give 1.018 (COSMOS v1.3), 1.016
+(UDS v1.2) and 1.035 (EGS v1.3). COSMOS v1.3 (aperpy, July 2026) has the
+offset like the others. The `tot_cor_cen` workaround applies to UDS, EGS and
+COSMOS v1.3 as it is; its premise check refuses COSMOS v1.0.1.
 
 ### 5. The scale of the PSF stamps depended on the field of view of the stpsf grid (fixed 2026-12-03)
 

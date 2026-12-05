@@ -87,6 +87,12 @@ fetch_one() {
         echo "FAILED   $dst: not on arc; upload it with upload_local.py" >&2
         return 1
     fi
+    # A `fred:` source was staged on the cluster itself (Abell 2744 MIRI v0.3:
+    # UNCOVER/sci/miri/data/stage/ozstar_v0.3); there is nothing to fetch it from.
+    if [[ $src == fred:* ]]; then
+        echo "FAILED   $dst: staged on /fred only, and not in $D; rerun its staging job" >&2
+        return 1
+    fi
     tmp="$D/.$dst.$$"
     for attempt in 1 2 3; do
         if [[ $src == *.gz ]]; then

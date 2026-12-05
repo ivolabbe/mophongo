@@ -1,7 +1,8 @@
 """Non-negative flux solving.
 
 `FitConfig.fit_method` picks between "lls" (keep negatives), "clip" (clamp the
-unconstrained solution) and "nnls" (solve under the constraint). Clipping is not
+unconstrained solution), "nnls" (solve under the constraint) and "floor" (solve
+under x >= -floor_sigma * err_pred, the default). Clipping is not
 the constrained optimum -- pinning one template at zero changes what its
 neighbours should be -- and these tests pin that difference, and check the FNNLS
 path against `scipy.optimize.nnls` on the equivalent dense problem.
@@ -154,8 +155,10 @@ def test_errors_are_the_unconstrained_ones_and_bound_flags_say_so():
     assert bound[2]["at_bound"].any()
 
 
-def test_nnls_is_the_default():
-    assert FitConfig().fit_method == "nnls"
+def test_floor_at_one_and_a_half_sigma_is_the_default():
+    cfg = FitConfig()
+    assert cfg.fit_method == "floor"
+    assert cfg.floor_sigma == 1.5
 
 
 def test_unknown_fit_method_raises():
@@ -297,3 +300,132 @@ def test_shifts_are_never_constrained_in_the_joint_system():
         x2, np.linalg.solve(D.T @ D, D.T @ (D @ np.abs(truth))), atol=1e-8
     )
     assert passive2.all()
+
+
+# --- "floor": x >= -floor_sigma * err_pred -----------------------------------
+
+
+def _floor_bounds(M: np.ndarray, k: float, n_free: int = 0) -> tuple:
+    """Lower bounds -k / sqrt(A_ii) on the fluxes, none on trailing free columns."""
+    na = M.shape[1] - n_free
+    lb = np.concatenate([-k / np.sqrt(np.sum(M[:, :na] ** 2, axis=0)),
+                         np.full(n_free, -np.inf)])
+    return lb, np.full(M.shape[1], np.inf)
+
+
+@pytest.mark.parametrize("k", [0.5, 2.0])
+def test_floor_matches_bounded_least_squares(k):
+    """The shifted-NNLS route must be the bounded least-squares optimum."""
+    from scipy.optimize import lsq_linear
+
+    rng = np.random.default_rng(201)
+    for _ in range(10):
+        M = np.abs(rng.standard_normal((80, 6))) + 0.3 * rng.standard_normal((80, 6))
+        d = M @ np.array([4.0, -3.0, 0.0, -0.2, 2.0, -5.0]) + rng.standard_normal(80)
+        A, b = _normal(M, d)
+
+        x, _err, info = SceneFitter.solve_flux(A, b, FitConfig(fit_method="floor",
+                                                               floor_sigma=k))
+        want = lsq_linear(M, d, bounds=_floor_bounds(M, k), method="bvls").x
+
+        np.testing.assert_allclose(x, want, atol=1e-7)
+        lb = _floor_bounds(M, k)[0]
+        assert np.all(x >= lb - 1e-9)
+        np.testing.assert_allclose(x[info["at_bound"]], lb[info["at_bound"]], rtol=1e-9)
+
+
+def test_floor_zero_is_nnls():
+    rng = np.random.default_rng(202)
+    M = rng.standard_normal((60, 5))
+    d = M @ np.array([3.0, -1.0, 2.0, -0.5, 1.0])
+    A, b = _normal(M, d)
+
+    nn = SceneFitter.solve_flux(A, b, FitConfig(fit_method="nnls"))[0]
+    fl = SceneFitter.solve_flux(A, b, FitConfig(fit_method="floor", floor_sigma=0.0))[0]
+
+    np.testing.assert_allclose(fl, nn, atol=1e-12)
+
+
+def test_floor_reduces_the_mean_of_absent_templates_to_the_truncated_gaussian():
+    """Golden numbers: an absent, isolated template has whitened flux N(0, 1).
+
+    NNLS keeps its positive half: mean phi(0) = 0.399. A floor at -k keeps
+    max(x, -k): mean phi(k) - k (1 - Phi(k)) = 0.0085 at k = 2. That mean is
+    what subtracting the template takes out of every aperture it overlaps.
+    """
+    rng = np.random.default_rng(203)
+    n, draws = 400, 50
+    A = sp.identity(n, format="csr")
+    cfgs = {"nnls": FitConfig(fit_method="nnls"),
+            "floor": FitConfig(fit_method="floor", floor_sigma=2.0)}
+    got = {m: [] for m in cfgs}
+    for _ in range(draws):
+        b = rng.standard_normal(n)
+        for m, cfg in cfgs.items():
+            got[m].append(SceneFitter.solve_flux(A, b, cfg)[0])
+
+    assert np.mean(got["nnls"]) == pytest.approx(0.3989, abs=0.015)
+    assert np.mean(got["floor"]) == pytest.approx(0.0085, abs=0.02)
+    assert np.min(got["floor"]) == pytest.approx(-2.0, abs=1e-12)
+
+
+def test_floor_removes_the_neighbour_bias_of_residual_photometry():
+    """The MIRI non-detection case: an absent source next to an absent neighbour.
+
+    The aperture sum of (residual + own model) at the target is the data minus
+    the neighbour's model. NNLS subtracts the neighbour's positive noise only,
+    so that sum is biased low; the floor takes the bias down to the noise.
+    """
+    x = np.linspace(-8, 8, 321)
+    t_target = np.exp(-0.5 * ((x + 1.0) / 1.0) ** 2)
+    t_neigh = np.exp(-0.5 * ((x - 1.0) / 1.0) ** 2)
+    M = np.column_stack([t_target / t_target.sum(), t_neigh / t_neigh.sum()])
+    ap = np.abs(x + 1.0) < 1.5
+    rng = np.random.default_rng(204)
+
+    cfgs = {"nnls": FitConfig(fit_method="nnls"),
+            "floor": FitConfig(fit_method="floor", floor_sigma=2.0),
+            "lls": FitConfig(fit_method="lls")}
+    sums = {m: [] for m in cfgs}
+    for _ in range(3000):
+        d = rng.standard_normal(x.size)
+        A, b = _normal(M, d)
+        for m, cfg in cfgs.items():
+            f = SceneFitter.solve_flux(A, b, cfg)[0]
+            sums[m].append(np.sum((d - f[1] * M[:, 1])[ap]))
+    # in units of the blank-sky noise of the aperture; at this seed
+    # nnls -0.108, floor +0.004, lls +0.008, each +-0.019
+    sigma = np.sqrt(ap.sum())
+    bias = {m: np.mean(s) / sigma for m, s in sums.items()}
+    se = {m: np.std(s) / sigma / np.sqrt(len(s)) for m, s in sums.items()}
+
+    assert bias["nnls"] < -4 * se["nnls"], "fixture must show the NNLS bias"
+    assert abs(bias["floor"]) < 2 * se["floor"]
+    assert abs(bias["floor"]) < abs(bias["nnls"]) / 5
+
+
+def test_floor_on_the_joint_path_bounds_fluxes_and_leaves_shifts_free():
+    from scipy.optimize import lsq_linear
+
+    rng = np.random.default_rng(205)
+    na, nb, m, k = 6, 2, 200, 1.5
+    M = np.abs(rng.standard_normal((m, na)))
+    S = rng.standard_normal((m, nb))
+    D = np.column_stack([M, S])
+    truth = np.concatenate([[5.0, -4.0, 8.0, -0.1, 6.0, -3.0], [-2.0, 1.0]])
+    d = D @ truth + rng.standard_normal(m)
+
+    cfg = FitConfig(fit_method="floor", floor_sigma=k)
+    x, _err, beta, _cov, info = SceneFitter._solve_flux_and_shifts(
+        sp.csr_matrix(M.T @ M), M.T @ d, sp.csr_matrix(M.T @ S),
+        sp.csr_matrix(S.T @ S), S.T @ d, cfg, errors=False)
+    want = lsq_linear(D, d, bounds=_floor_bounds(D, k, n_free=nb), method="bvls").x
+
+    np.testing.assert_allclose(x, want[:na], atol=1e-7)
+    np.testing.assert_allclose(beta, want[na:], atol=1e-7)
+    assert info["at_bound"].any(), "fixture must pin a flux at the floor"
+
+
+def test_floor_sigma_must_be_non_negative():
+    with pytest.raises(ValueError, match="floor_sigma"):
+        FitConfig(fit_method="floor", floor_sigma=-1.0)

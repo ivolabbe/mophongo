@@ -306,17 +306,28 @@ direct sparse factorization (`scipy.sparse.linalg.spsolve`), not conjugate
 gradients, so `info` reports the solver rather than an iteration count.
 
 `FitConfig.fit_method` then decides what happens to negative fluxes. `"lls"`
-keeps them. `"clip"` clamps them to zero after the unconstrained solve — a
+keeps them. `"clip"` clamps them to zero after the unconstrained solve: a
 post-hoc clamp, which pins a template at zero but leaves its neighbours
 holding flux they took only because the negative one was there. `"nnls"`
 re-solves under the constraint, so the survivors are refitted; that is the
-whole point of the constraint in a blend. Whichever runs, the unconstrained
-fluxes are returned in `info["flux_uncon"]` and `info["at_bound"]` marks the
-components sitting on the bound — their `err` is the unconstrained
-`sqrt(diag(A^-1))`, which is not a symmetric 1σ interval for a parameter at a
-constraint. On the joint flux+shift path `"nnls"` falls back to clipping and
-says so in `info["nnls_unavailable"]`: imposing the constraint on the flux
-half of a coupled system is a different problem. {func}`mophongo.scene_fitter.build_normal` is the module-level,
+whole point of the constraint in a blend. `"floor"`, the default since
+2026-12-05, re-solves under `x >= -floor_sigma * err_pred` instead of `x >= 0`
+(default `floor_sigma = 1.5`).
+NNLS keeps the positive noise of a truly absent template and pins the negative
+half at zero, so its mean flux is `0.40 err_pred`, and subtracting it pulls the
+residual photometry of every source it overlaps low, by more the more
+neighbours share the aperture. The floor cuts that mean to
+`err_pred * (phi(k) - k (1 - Phi(k)))` (0.083, 0.029, 0.0085 at `k` = 1, 1.5,
+2), while still
+stopping the runaway of a degenerate blend that `"lls"` allows. Whitening
+makes every `err_pred` equal to 1, so the floor is NNLS on `x_w + k`, the same
+routine with the right-hand side shifted by `k A_w 1`. Whichever runs, the
+unconstrained fluxes are returned in `info["flux_uncon"]` and
+`info["at_bound"]` marks the components sitting on the bound (zero or the
+floor); their `err` is the unconstrained `sqrt(diag(A^-1))`, which is not a
+symmetric 1σ interval for a parameter at a constraint. On the joint
+flux+shift path `"nnls"` and `"floor"` constrain the fluxes only; the shift
+coefficients stay free. {func}`mophongo.scene_fitter.build_normal` is the module-level,
 stateless clone of `SparseFitter.build_normal_tree` that assembles
 `(ATA, ATb, rtree)` for a template list.
 
@@ -528,8 +539,8 @@ page.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `fit_method` | `str` | `"clip"` | How the flux block is solved: `"lls"` keeps negative fluxes, `"clip"` clamps them to zero after an unconstrained solve, `"nnls"` re-solves under the constraint ({meth}`mophongo.scene_fitter.SceneFitter.fnnls`). The unconstrained fluxes come back in `info["flux_uncon"]` whichever runs. |
-| `positivity` | `bool` | `True` | Deprecated alias. `False` selects `fit_method="lls"` when `fit_method` is left at its default. |
+| `fit_method` | `str` | `"floor"` | How the flux block is solved: `"lls"` keeps negative fluxes, `"clip"` clamps them to zero after an unconstrained solve, `"nnls"` re-solves under the constraint ({meth}`mophongo.scene_fitter.SceneFitter.fnnls`), `"floor"` re-solves under `x >= -floor_sigma * err_pred`. The unconstrained fluxes come back in `info["flux_uncon"]` whichever runs. |
+| `floor_sigma` | `float` | `1.5` | Lower bound of `"floor"`, in units of each flux's covariance-free error `err_pred`; ignored by the other methods. |
 | `reg_flux` | `float \| None` | `None` | Ridge added to the flux block diagonal. `None` = adaptive (`1e-6` times the matrix scale), `0.0` = genuinely unregularized, positive = that value. JSON configs write `null` for the default. |
 | `bad_value` | `float` | `np.nan` | Fill value for missing catalog entries. |
 | `fit_astrometry_niter` | `int` | `5` | Maximum astrometry solve/apply passes per band; `0` disables shift fitting. |

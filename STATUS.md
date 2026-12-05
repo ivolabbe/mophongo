@@ -3,6 +3,60 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] `fit_method = "floor"`, now the default: fluxes bounded below at
+  `-floor_sigma * err_pred` (default 1.5) instead of at zero (2026-12-05). Prompted by the MINERVA-UDS
+  MIRI non-detections (F444W > 28): their residual aperture fluxes sit below
+  zero by 0.1-0.6 sigma, more with more catalog neighbors in the aperture.
+  NNLS keeps the positive noise of an absent neighbor and pins its negative
+  half, mean `0.40 err_pred`, and subtracting it takes that out of every
+  aperture it overlaps. A floor at -k leaves `phi(k) - k (1 - Phi(k))`:
+  0.083 at k = 1, 0.0085 at k = 2. In whitened variables every `err_pred` is
+  1, so the floor is NNLS on `x_w + k` with the right-hand side shifted by
+  `k A_w 1`, flux-only and joint paths alike (shifts stay free); checked
+  against `scipy.optimize.lsq_linear` (bvls) in `tests/test_nnls.py`.
+  * Toys (`scratch/floor_toy/`, gitignored; Gaussian PSF, FWHM 3 px, white
+    noise; mean aperture flux of absent targets / blank-sky noise).
+    `mini_scenes.py`: one absent target with m absent neighbors inside an
+    aperture of r = 1 FWHM, 2000 draws each. NNLS -0.16, -0.27, -0.40, -0.46
+    for m = 1-4 (wren's UDS curve); floor k=2 0.00 +- 0.03 at every m, scatter
+    1.15-1.49 against lls 1.56-5.1; the same with neighbors kept 0.5 FWHM
+    off the target and with 25% of the light in wide wings. Real neighbors
+    (S/N 10) flip NNLS to +0.10 ... +0.38: when noise pins the target at zero,
+    the neighbor that compensated for its negative flux is re-solved lower.
+    The floor removes both (|bias| <= 0.07). `floor_toy.py` (full scenes,
+    r_ap 0.83 FWHM, one other source per aperture on average), all sources
+    absent: NNLS -0.08, -0.27, -0.36, -0.42 for 0, 1, 2, 3+ neighbors inside
+    the aperture; floor +0.03, -0.03, -0.02, -0.03; lls unbiased, 3.9x
+    scatter. With 20% of the sources real (S/N 3-95) the two NNLS biases
+    cancel (-0.06, -0.10, -0.07, -0.02) and the floor sits at +0.02, +0.02,
+    +0.09, +0.14: in clumps that dense (about 3x the catalogs per MIRI beam)
+    a member's covariance error is many times `err_pred`. MIRI non-detections
+    mostly have non-detected neighbors, so the negative branch dominates, and
+    least in F770W, where more neighbors are detected. Real-data A/B still to
+    be run.
+  * k = 1 against k = 2 (same draws; logs `scratch/floor_toy/*k1*.log`).
+    Absent neighbors, m = 1-4: k=1 -0.02 to -0.11 (a fifth of the NNLS bias),
+    scatter 0.98-1.09; k=2 -0.07 to +0.02, scatter 1.04-1.49 (NNLS 0.82-0.95).
+    Real S/N-10 neighbors: k=1 +0.03 to +0.17, k=2 0.00 to +0.07. Full scene,
+    all absent: k=1 -0.07 at 1-3+ neighbors, scatter 1.05; k=2 -0.03, 1.27.
+    k=1 keeps the scatter near the blank-sky noise and leaves a bias about a
+    tenth of it; k=2 removes the bias and pays up to 1.5x scatter in tight
+    blends. k = 1.5 (`*k15*.log`; isolated-neighbor mean 0.029 sigma, against
+    0.083 and 0.0085): absent neighbors -0.05 to 0.00, scatter 1.01-1.29;
+    real S/N-10 neighbors +0.01 to +0.11; full scene all absent -0.03 to
+    -0.05, scatter 1.16. Half the bias k=1 leaves, about half the extra
+    scatter k=2 adds. The +0.09, +0.14 of the dense mixed scene at 2 and 3+
+    neighbors is the same for every k.
+  * `fnnls` warm start: when the drop-the-negatives rounds settle on a
+    feasible point short of the KKT test, the exact Lawson-Hanson loop now
+    continues from it instead of restarting at x = 0. Same answers, toy NNLS
+    8x faster (11.9 s to 1.5 s), floor 65 s to 1.9 s.
+  * Default since 2026-12-05 (Ivo): `fit_method = "floor"`, `floor_sigma = 1.5`.
+    Runs that need the old behavior set `"fit_method": "nnls"` (the two
+    MINERVA COSMOS F770W example configs already name it). `docs/fitting.md` updated (it still listed
+    `"clip"` as the default, the removed `positivity` alias and an NNLS
+    fallback to clipping on the joint path).
+
 - [x] The Abell 2744 route carried over to MINERVA (2026-12-04). Review of
   the OzStar toolkit and the UNCOVER scripts; TODO.md "Carry the Abell 2744
   route over to MINERVA" lists what is left (all of it needs the cluster).

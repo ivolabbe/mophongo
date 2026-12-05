@@ -317,9 +317,11 @@ class SceneFitter:
         # from scratch. In practice the active set settles in two or three
         # rounds even when a fifth of the scene is pinned.
         guess_passive = np.ones(n, dtype=bool)
+        settled = False
         for _ in range(10):
             shrunk = free | (guess > tol)
             if np.array_equal(shrunk, guess_passive):
+                settled = True
                 break
             guess_passive = shrunk
             guess = _solve_passive(guess_passive)
@@ -327,11 +329,20 @@ class SceneFitter:
             if _optimal(guess, guess_passive):
                 return guess, guess_passive
 
-        # Unconstrained components start in the passive set and never leave, so
-        # the first solve already carries them.
-        passive = free.copy()
-        x = _solve_passive(passive) if passive.any() else np.zeros(n)
-        x[~passive] = 0.0
+        if settled:
+            # The rounds settled on a feasible point that is the exact solve on
+            # its passive set, short of optimal only because some pinned
+            # components want back in: a valid Lawson-Hanson state, so the exact
+            # loop continues from it instead of re-admitting the whole passive
+            # set one component at a time from x = 0.
+            passive = guess_passive.copy()
+            x = guess.copy()
+        else:
+            # Unconstrained components start in the passive set and never
+            # leave, so the first solve already carries them.
+            passive = free.copy()
+            x = _solve_passive(passive) if passive.any() else np.zeros(n)
+            x[~passive] = 0.0
 
         for _ in range(max_iter):
             w = b - A_d @ x  # -gradient of 0.5 x'Ax - b'x
@@ -384,7 +395,11 @@ class SceneFitter:
 
         ``config.fit_method`` then decides what happens to negatives:
         ``"lls"`` keeps them, ``"clip"`` clamps them to zero, ``"nnls"``
-        re-solves under the constraint (:meth:`fnnls`). The unconstrained
+        re-solves under the constraint (:meth:`fnnls`), ``"floor"`` re-solves
+        under ``x >= -k / d`` with ``k = config.floor_sigma``. Whitening makes
+        every covariance-free error ``1/d`` equal to 1, so that bound is
+        ``x_w >= -k``, and NNLS on ``y = x_w + k`` (right-hand side
+        ``b_w + k A_w 1``) solves it with the same routine. The unconstrained
         fluxes are returned whichever runs, in ``info["flux_uncon"]``: a
         clipped or pinned zero is not recoverable from the constrained answer,
         and faint-source statistics need the negative half of the noise
@@ -404,11 +419,13 @@ class SceneFitter:
         info: dict = {"solver": "spsolve", "flux_uncon": x.copy()}
 
         method = str(cfg.fit_method).lower()
-        if method == "nnls":
+        if method in ("nnls", "floor"):
             # solved whitened, like the unconstrained path: the constraint
-            # x >= 0 is preserved by the positive diagonal scaling
-            x_w, passive = SceneFitter.fnnls(A_w, b_w)
-            x = x_w / d
+            # x >= 0 is preserved by the positive diagonal scaling, and the
+            # floor shifts it to x_w >= -k (k = 0 is NNLS)
+            k = float(cfg.floor_sigma) if method == "floor" else 0.0
+            y, passive = SceneFitter.fnnls(A_w, b_w + k * (A_w @ np.ones(d.size)))
+            x = (y - k) / d
             info["solver"] = "fnnls"
             info["at_bound"] = ~passive
         elif method == "clip":
@@ -460,14 +477,19 @@ class SceneFitter:
 
         solver = "spsolve"
         at_bound = None
-        if str(cfg.fit_method).lower() == "nnls":
+        method = str(cfg.fit_method).lower()
+        if method in ("nnls", "floor"):
             # Same active set as the flux-only path, with the shift
             # coefficients held free: a shift has no sign to respect, only the
             # fluxes do. Solving the coupled system this way keeps the shifts
             # consistent with whichever fluxes survive, which is the whole
-            # reason the two blocks are solved together.
+            # reason the two blocks are solved together. The floor shifts the
+            # whitened fluxes alone, as in solve_flux.
             free = np.concatenate([np.zeros(na, bool), np.ones(nb, bool)])
-            sol, passive = SceneFitter.fnnls(K, rhs, free=free)
+            k = float(cfg.floor_sigma) if method == "floor" else 0.0
+            shift = np.concatenate([np.full(na, k), np.zeros(nb)])
+            sol, passive = SceneFitter.fnnls(K, rhs + K @ shift, free=free)
+            sol = sol - shift
             at_bound = ~passive[:na]
             solver = "fnnls"
 

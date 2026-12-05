@@ -114,11 +114,13 @@ class PhotConfig:
 class FitConfig:
     """Configuration for template fitting: solver, astrometry and apertures."""
 
-    # How the flux block is solved. One switch, three values:
+    # How the flux block is solved. One switch, four values:
     #
     #   "lls"   unconstrained linear least squares; negative fluxes are kept
     #   "clip"  "lls" then clamp negatives to zero (what every run to date did)
     #   "nnls"  non-negative least squares, solved under the constraint
+    #   "floor" least squares with every flux held at or above -floor_sigma
+    #           times its covariance-free error (NNLS on the shifted fluxes)
     #
     # "clip" and "nnls" are not two spellings of one thing. Clipping pins a
     # template at zero and leaves its neighbours holding flux they took only
@@ -131,9 +133,22 @@ class FitConfig:
     # estimates rely on. The unconstrained fluxes come back in
     # `info["flux_uncon"]` whichever mode runs, so nothing is lost.
     #
-    # "nnls" is the default: of the three it is the only one that is both
-    # feasible and self-consistent. "clip" is kept for reproducing earlier runs.
-    fit_method: str = "nnls"
+    # "floor" is the default (2026-12-05; "nnls" before): feasible and
+    # self-consistent like "nnls", without its faint-end bias (below). "clip"
+    # is kept for reproducing earlier runs.
+    fit_method: str = "floor"
+    # Lower bound of the "floor" solve, in units of each flux's covariance-free
+    # error 1/sqrt(A_ii); ignored by the other methods ("nnls" is floor 0).
+    # NNLS pins a truly absent template whenever noise pulls it negative and
+    # keeps it when noise pulls it positive, so its mean flux is 0.40 sigma
+    # and subtracting it biases the residual photometry of every source it
+    # overlaps low (more so the more neighbours share an aperture). A floor at
+    # -k sigma leaves a mean of sigma * (phi(k) - k * (1 - Phi(k))): 0.083 at
+    # k = 1, 0.029 at k = 1.5, 0.0085 at k = 2, and still stops the +-runaway
+    # of a degenerate blend, which "lls" lets grow without limit. 1.5: in toy
+    # scenes it leaves a tenth of the NNLS bias at 1.0-1.3x the blank-sky
+    # scatter (k = 2: a twentieth, up to 1.5x; STATUS.md 2026-12-05).
+    floor_sigma: float = 1.5
     # Flux-block ridge. None (default) = adaptive, 1e-6 x the median positive
     # diagonal of the normal matrix; 0.0 = genuinely unregularized; > 0 = that
     # explicit value. JSON configs write null for the adaptive default.
@@ -309,11 +324,13 @@ class FitConfig:
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
 
     def __post_init__(self):
-        if self.fit_method not in ("lls", "clip", "nnls"):
+        if self.fit_method not in ("lls", "clip", "nnls", "floor"):
             raise ValueError(
-                f"fit_method must be 'lls', 'clip' or 'nnls', got "
+                f"fit_method must be 'lls', 'clip', 'nnls' or 'floor', got "
                 f"{self.fit_method!r}"
             )
+        if not (np.isfinite(self.floor_sigma) and self.floor_sigma >= 0):
+            raise ValueError(f"floor_sigma must be finite and >= 0, got {self.floor_sigma!r}")
 
         # Coerce a JSON `phot` object into a PhotConfig, as RunConfig does for
         # `psf`. Unknown keys raise rather than being ignored: a misspelled

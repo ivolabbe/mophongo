@@ -90,6 +90,19 @@ def test_miri_weight_is_the_rms_map_never_drz_wht(ml):
     assert len(lines) == len({line.split("\t")[1] for line in lines}) == 8
 
 
+def test_newer_nircam_only_catalog_beats_older_one_with_miri(ml):
+    """COSMOS: n3.0_v1.3 (aperpy, July 2026) is newer than n3.0_m3.0_v1.0.1; v1.2.1 still beats v1.2."""
+    cosmos = [f.replace("uds/", "cosmos/").replace("MINERVA-UDS", "MINERVA-COSMOS") for f in FILES]
+    cosmos += ["cosmos/catalogs/n3.0_v1.4/ACS+WEBB_chi-mean/MINERVA-COSMOS_n3.0_v1.4_ACS+WEBB_Kf444w_SUPER_CATALOG.fits",
+               "cosmos/catalogs/n3.0_v1.4/ACS+WEBB_chi-mean/ancillary/MINERVA-COSMOS_n3.0_v1.4_ACS+WEBB_SEGMAP.fits.gz"]
+    rel = ml.scan_field("cosmos", tree_lister(cosmos))
+    assert rel["versions"]["catalog"] == "n3.0_v1.4" and rel["versions"]["segmap"] == "n3.0_v1.4"
+    assert rel["inputs"]["catalog"]["name"] == "MINERVA-COSMOS_n3.0_v1.4_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"
+    assert ml.catalog_key("n3.0_m3.1_v1.2.1") > ml.catalog_key("n3.0_v1.2")
+    assert ml.catalog_key("n3.0_v1.3") > ml.catalog_key("n3.0_m3.0_v1.0.1")
+    assert ml.catalog_key("n3.0_m3.2_v1.3.0") > ml.catalog_key("n3.0_v1.3")
+
+
 def test_write_and_missing_segmap_catalog(ml, tmp_path):
     ml.write({"uds": ml.scan_field("uds", tree_lister(FILES))}, tmp_path)
     assert (tmp_path / "minerva_latest.json").is_file()

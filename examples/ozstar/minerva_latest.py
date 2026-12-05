@@ -15,9 +15,15 @@ or by hand on the login node::
 
 What it picks, per field:
 
-* **catalog**: the newest ``catalogs/n*_m*_v*`` directory, i.e. the SUPER
-  catalog with MIRI columns, and in it the ACS+WEBB ``*SUPER_CATALOG_wMIRI.fits``;
-* **segmap**: from the NIRCam-only catalog that SUPER catalog was built on,
+* **catalog**: the ACS+WEBB SUPER catalog of the newest NIRCam catalog
+  version, whether a release with MIRI columns (``catalogs/n*_m*_v*``,
+  ``*SUPER_CATALOG_wMIRI.fits``) or a NIRCam-only one (``catalogs/n*_v*``,
+  ``*SUPER_CATALOG.fits``). Versions compare by the NIRCam mosaic and the
+  catalog number: ``n3.0_m3.1_v1.2.1`` (v1.2 plus MIRI columns) beats
+  ``n3.0_v1.2``, and ``n3.0_v1.3`` beats ``n3.0_m3.0_v1.0.1`` (COSMOS: the
+  aperpy v1.3 of July 2026 against the v1.0.1 whose star totals are 0.76 of a
+  direct total). mophongo needs the NIRCam columns, not MIRI ones;
+* **segmap**: from the NIRCam-only catalog that catalog was built on,
   ``catalogs/n<N>_v<X.Y>`` (``n3.0_m3.1_v1.2.1`` -> ``n3.0_v1.2``): its labels
   are the catalog's ids;
 * **F444W** template, weight and frame table: from the NIRCam mosaic version
@@ -72,6 +78,7 @@ F444W = {
     "csv_hi": ("grizli", re.compile(r"-f444w-clear_wcs\.csv$")),
 }
 SUPER_CATALOG = re.compile(r"_ACS\+WEBB_.*SUPER_CATALOG_wMIRI\.fits$")
+SUPER_CATALOG_NIRCAM = re.compile(r"_ACS\+WEBB_.*SUPER_CATALOG\.fits$")
 SEGMAP = re.compile(r"_ACS\+WEBB_SEGMAP\.fits(\.gz)?$")
 MIRI_SCI = re.compile(r"-80mas-(f\d+w)_drz_sci_extrabkg\.fits(\.gz)?$")
 
@@ -80,6 +87,13 @@ def staged_name(name: str) -> str:
     """The basename a file is staged as: no ``.gz``, and ``f770w`` in a MIRI frame table."""
     name = re.sub(r"\.gz$", "", name)
     return re.sub(r"_(f\d+)_wcs\.csv$", r"_\1w_wcs.csv", name)
+
+
+def catalog_key(version: str) -> tuple:
+    """Order catalogs by NIRCam version, then catalog number, a MIRI-added release first on a tie."""
+    parts = dict((p[0], p[1:]) for p in version.split("_"))
+    num = tuple(int(x) for x in parts["v"].split("."))
+    return (tuple(int(x) for x in parts["n"].split(".")), num[:2], "m" in parts, num[2:])
 
 
 def newest(names: list[str], shape: tuple[str, ...]) -> str | None:
@@ -115,10 +129,11 @@ def scan_field(field: str, lister: Lister) -> dict:
     """Versions and inputs of the newest release of one field."""
     root = f"{ARC}/{field}"
     catalogs = [n for n, d in lister(f"{root}/catalogs").items() if d]
-    cat = newest(catalogs, ("n", "m", "v"))
-    if cat is None:
-        raise SystemExit(f"{field}: no catalogs/n*_m*_v* directory on arc")
-    n_ver, _m_cat, v_cat = cat.split("_")
+    versions = [n for n in catalogs if re.fullmatch(r"n[\d.]+(_m[\d.]+)?_v[\d.]+", n)]
+    if not versions:
+        raise SystemExit(f"{field}: no catalogs/n*_v* or n*_m*_v* directory on arc")
+    cat = max(versions, key=catalog_key)
+    n_ver, v_cat = cat.split("_")[0], cat.split("_")[-1]
     seg = f"{n_ver}_{'.'.join(v_cat.split('.')[:2])}"          # v1.2.1 -> v1.2
     if seg not in catalogs:
         raise SystemExit(f"{field}: SUPER catalog {cat} has no NIRCam catalog {seg} for its segmap")
@@ -129,8 +144,8 @@ def scan_field(field: str, lister: Lister) -> dict:
     nircam = f"{root}/mosaics/nircam/{n_ver}"
     inputs = {key: one(lister, f"{nircam}/{sub}", pattern, f"{field} {key}")
               for key, (sub, pattern) in F444W.items()}
-    inputs["catalog"] = one(lister, f"{root}/catalogs/{cat}/{DETECTION}", SUPER_CATALOG,
-                            f"{field} SUPER catalog")
+    inputs["catalog"] = one(lister, f"{root}/catalogs/{cat}/{DETECTION}",
+                            SUPER_CATALOG if "_m" in cat else SUPER_CATALOG_NIRCAM, f"{field} SUPER catalog")
     inputs["segmap"] = one(lister, f"{root}/catalogs/{seg}/{DETECTION}/ancillary", SEGMAP,
                            f"{field} segmap")
 

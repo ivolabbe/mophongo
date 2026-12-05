@@ -19,7 +19,8 @@
   "catalog": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/n7.2/uncover_v7.2_abell2744clu_f444w_bcgs_models_cat_row1.fits",
   "csv_hi": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/n7.2/abell2744clu-grizli-v7.2-f444w-clear_wcs.csv",
   "sci_lo": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/m0.2/abell2744clu-uncovered-v0.2-80mas-f2100w_drz_sci.fits",
-  "wht_lo": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/m0.2/abell2744clu-uncovered-v0.2-80mas-f2100w_bcgfit_drz_wht.fits",
+  "wht_lo": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/m0.2/abell2744clu-uncovered-v0.2-80mas-f2100w_bcgfit_ivar.fits",
+  "wht_lo_kind": "ivar",
   "csv_lo": "/Users/ivo/Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/m0.2/abell2744clu-uncovered-v0.2-80mas-f2100w_wcs.csv",
   "filter_lo": "f2100w",
   "trial": {
@@ -52,10 +53,10 @@
     "phot": {
       "aperture_ee": 0.7,
       "aperture_catalog": null,
+      "totcor_col": null,
       "kron_flux_col": null,
       "aper_flux_col": null,
-      "kron_radius_col": null,
-      "totcor_col": null
+      "kron_radius_col": null
     },
     "extend_mode": "none"
   },

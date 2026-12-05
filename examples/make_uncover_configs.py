@@ -13,7 +13,13 @@ What is specific to this field:
   UNCOVER photometry release, on the 40 mas grizli v7.2 grid;
 * the segmentation map and SUPER catalog are the LW-detection ones;
 * the MIRI mosaics are the UNCOVERed reductions, split into grizli-style
-  ``_drz_sci`` / ``_drz_wht`` files by ``UNCOVER/sci/miri/data/stage``;
+  ``_drz_sci`` / ``_err`` (ERR) / ``_ivar`` (1/ERR**2) files by
+  ``UNCOVER/sci/miri/data/stage``. The standard fits weight with the ERR map,
+  read as 1/ERR**2 (``"wht_lo_kind": "rms"``), never with the WHT extension,
+  which is 1/VAR_RNOISE, read noise only (run1/run2 used it: their errors are
+  off by up to 1.75x between programs, ``UNCOVER/sci/miri/noise_calib/v2``).
+  The bCG fits keep an inverse variance, ``_bcgfit_ivar`` (1/ERR**2, zero
+  outside the models);
 * the MIRI mosaics still hold the bCGs the template lacks, so each band gets a
   second config, ``a2744_<band>_bcgfit.json``, that fits the F444W bCG models
   (one piece per modeled galaxy) to the mosaic. The staging step ``bcgsub``
@@ -60,7 +66,7 @@ R_TRIAL_ARCMIN = 0.5
 
 #: Config keys this generator sets. Everything else is the template's.
 OWN_KEYS = ("name", "out_dir", "sci_hi", "wht_hi", "segmap", "catalog",
-            "csv_hi", "sci_lo", "wht_lo", "csv_lo", "filter_lo", "trial")
+            "csv_hi", "sci_lo", "wht_lo", "wht_lo_kind", "csv_lo", "filter_lo", "trial")
 
 
 #: Detection-catalog columns named by the ``phot`` block. The block comes from
@@ -125,6 +131,7 @@ def bcgfit_config(standard: dict, rel: Release, band: str, models: Path,
         catalog=str(pieces),
         sci_lo=str(sci_lo),
         wht_lo=str(wht_lo),
+        wht_lo_kind="ivar",                    # the masked 1/ERR**2 of the staging step 'bcgs'
         trial={"center": [hdr["BCGRA"], hdr["BCGDEC"]],
                "radius": hdr["BCGRAD"], "margin": hdr["BCGMARG"]},
         repair_saturated=False,
@@ -178,16 +185,16 @@ def band_configs(rel: Release, radius: float,
             continue
         band = sci_lo.name.split("-80mas-")[1].split("_")[0]  # e.g. "f770w"
         stem = sci_lo.name.removesuffix("_drz_sci.fits")
-        wht_lo = sci_lo.with_name(f"{stem}_drz_wht.fits")
+        err_lo = sci_lo.with_name(f"{stem}_err.fits")
         csv_lo = sci_lo.with_name(f"{stem}_wcs.csv")
-        if not wht_lo.exists() or not csv_lo.exists():
-            log.warning("  %s: missing weight or wcs csv, skipped", band)
+        if not err_lo.exists() or not csv_lo.exists():
+            log.warning("  %s: missing ERR map or wcs csv, skipped (staging step 'miri')", band)
             continue
         log.info("  %s", band)
         if band not in DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC:
             log.warning("  %s has no default PSF broadening: psf.blur_fwhm "
                         "'default' means none for this band", band)
-        patch = center or (deepest_patch(wht_lo, radius) if radius > 0 else None)
+        patch = center or (deepest_patch(err_lo, radius) if radius > 0 else None)
 
         cfg = copy.deepcopy(settings)
         cfg["psf"]["dir"] = str(PSF_DIR)
@@ -202,7 +209,8 @@ def band_configs(rel: Release, radius: float,
             "catalog": str(catalog),
             "csv_hi": str(csv_hi),
             "sci_lo": str(sci_lo),
-            "wht_lo": str(wht_lo),
+            "wht_lo": str(err_lo),
+            "wht_lo_kind": "rms",
             "csv_lo": str(csv_lo),
             "filter_lo": band,
             "trial": (
@@ -212,7 +220,7 @@ def band_configs(rel: Release, radius: float,
             ),
         }
         standard = {**own, **cfg}
-        wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_drz_wht.fits")
+        wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_ivar.fits")
         if all(bcgs) and wht_bcgfit.exists():
             configs.append(bcgfit_config(standard, rel, band, *bcgs, wht_bcgfit, sci_lo))
             sci_sub = sci_lo.with_name(f"{stem}_bcgsub_drz_sci.fits")

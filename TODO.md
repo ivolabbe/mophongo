@@ -211,7 +211,7 @@ This file tracks future desired features, checks, and investigations.
   over the owner's open connection is a question for HPC support before the
   toolkit is driven that way.
 
-- [ ] Calibrate the inverse variance per depth tier (2026-11-25).
+- [x] Calibrate the inverse variance per depth tier (2026-11-25; fixed 2026-12-05, refits pending).
   `get_bg_and_ivar` applies one global scale to the weight map, so the errors
   inherit the map's spatial contrast, and in the MIRI mosaics that contrast
   does not match the noise. COSMOS F770W: the weights of programs 1727 and
@@ -227,6 +227,35 @@ This file tracks future desired features, checks, and investigations.
   weights are read-noise-only is a guess and should be checked with the
   mosaic authors. Reproduce with `scratch/err_calib_check/pull_trend.py`
   (needs a residual image) and `table_pull.py` (fit tables only).
+  **Cause confirmed (2026-12-05):** every MINERVA `_drz_wht` has header
+  `RESWHT = ivm`, i.e. 1/VAR_RNOISE (read noise only), the same weight as
+  the A2744 WHT extension. The mosaics ship a noise map that is right,
+  `m<ver>/rms_maps/*_drz_rms_extrabkg.fits`: rms = c / sqrt(wht) with one
+  constant c per region. Measured over regions, sci x sqrt(wht) differs by
+  up to 4x (COSMOS F770W: robust pixel scatter 428 against 1708-1854), while
+  sci / rms scatters 1.03-1.15 in every region of COSMOS F770W and F1000W,
+  EGS F560W, F770W and F1500W, and UDS F770W. Spread of wht x rms² (5-95%,
+  in sigma): COSMOS F770W 4.4x, EGS F560W 3.8x, EGS F1500W 2.9x, COSMOS
+  F1000W 2.1x, EGS F1800W 1.9x, EGS F770W 1.8x, UDS 1.1-1.3x, the rest
+  1.0-1.3x. Fix: weight = 1/rms² (staged as `_ivar`, as for A2744) and a
+  refit; `err` comes from the fit. Scripts: `scratch/err_calib_check/`
+  `minerva_wht_rms.py`, `minerva_rms_check.py`, `minerva_pull.py` (run3
+  flux_1 / err_1 of F444W > 28.5 sources per region; `flux_1` is
+  non-negative, 39-49% exactly zero, so that pull reads about 0.27 where the
+  errors are right, as on A2744 run2).
+  **Fix (2026-12-05):** `RunConfig.wht_lo_kind = "rms"` reads `wht_lo` as a
+  1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`, `_read_weight`).
+  The MINERVA configs weight with the release rms maps, the Abell 2744 ones
+  with the staged ERR maps (`_err.fits`). Both need refits: MINERVA a new
+  OzStar run, Abell 2744 a new run (MIRI v0.3 of the catalog); the A2744 bCG
+  fits too, which used the read-noise WHT.
+- [ ] Stage the MINERVA catalogs on OzStar (2026-12-05). `--latest` configs
+  (`ozstar/minerva_latest.py`) find every input on arc except the staged
+  catalogs (`minerva/stage_catalogs.py`: `tot_cor_cen`, filled Kron
+  columns), which are made on the laptop and uploaded with `upload_local.py`
+  (UDS 0.5 GB, EGS 0.8 GB, over a home 4G link). Make them on OzStar from the
+  staged release catalog and F444W mosaic instead (a short job after `latest
+  --get`), and have the generator name the staged copy in `<base>/data`.
 
 - [ ] Follow-ups to the `phot` step (2026-11-25). Time it and measure its
   peak memory on a full field, then set a smaller default request for it in

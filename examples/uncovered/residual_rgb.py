@@ -30,7 +30,7 @@ log = logging.getLogger("rgb")
 
 DATA = Path.home() / "Astro/PROJECTS/UNCOVER/sci/miri/data/A2744/m0.2"
 SCI = "abell2744clu-uncovered-v0.2-80mas-{band}_bcgsub_drz_sci.fits"
-WHT = "abell2744clu-uncovered-v0.2-80mas-{band}_drz_wht.fits"
+WHT = "abell2744clu-uncovered-v0.2-80mas-{band}_ivar.fits"
 BIN = 2          # residual pixels per MIRI pixel, along one axis
 CLIP = 6.0       # sigma mapped to black and white
 SMALL = 4        # extra binning of the overview

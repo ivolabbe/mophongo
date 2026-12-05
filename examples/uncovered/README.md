@@ -50,8 +50,8 @@ Staged by `UNCOVER/sci/miri/data/stage/stage_uncover.py` (see its README) into
 | Its frame table | DJA | `n7.2/abell2744clu-grizli-v7.2-f444w-clear_wcs.csv` |
 | Segmentation map | v5.4.1, LW detection | `v5.4.1/UNCOVER_v5.4.1_LW_SEGMAP_row1.fits` |
 | Catalog | v5.4.1, LW SUPER | `v5.4.1/UNCOVER_v5.4.1_LW_SUPER_CATALOG_row1.fits` |
-| MIRI band | UNCOVERed v0.2, bCGs subtracted here | `m0.2/abell2744clu-uncovered-v0.2-80mas-<band>_bcgsub_drz_sci.fits`, `..._drz_wht.fits`, `..._wcs.csv` |
-| bCG models, for the bCG fit | UNCOVER v7.2 | `n7.2/uncover_v7.2_abell2744clu_f444w_bcgs_models{,_seg,_cat}_row1.fits`, `m0.2/..._bcgfit_drz_wht.fits` |
+| MIRI band | UNCOVERed v0.2, bCGs subtracted here | `m0.2/abell2744clu-uncovered-v0.2-80mas-<band>_bcgsub_drz_sci.fits`, `..._err.fits` (ERR, read as 1/ERR², `"wht_lo_kind": "rms"`), `..._wcs.csv` |
+| bCG models, for the bCG fit | UNCOVER v7.2 | `n7.2/uncover_v7.2_abell2744clu_f444w_bcgs_models{,_seg,_cat}_row1.fits`, `m0.2/..._bcgfit_ivar.fits` |
 
 The MIRI mosaics are delivered in the STScI resample layout and are split into
 grizli-style files at staging. Their frame tables come from
@@ -255,7 +255,7 @@ whose uplink is slow (0.4 MB/s when this was set up).
    that would have taken two hours from here.
 2. `../ozstar/upload_local.py` sends the rest, which is on no public server:
    the segmentation map and catalog (private Drive, v5.4.1) and per band the
-   bCG-subtracted MIRI image, its weight and frame table (about 140 MB
+   bCG-subtracted MIRI image, its ERR map and frame table (about 140 MB
    compressed). It writes the staging manifests that let `ozify.py` rewrite
    the configs without reading CANFAR.
 
@@ -297,8 +297,16 @@ Before a launch, commit and push what the fits need: the cluster runs
   left to the background filter (`bg_filter_sigma`, 64 pixels of the 40 mas
   grid). Neither the subtraction's uncertainty nor the Poisson noise of the bCG
   light is in the flux errors.
-- **Weights.** The MIRI weight map is 1 / VAR_RNOISE, read noise only, as in
-  MINERVA. Its scale is calibrated on the pixels by `get_bg_and_ivar`.
+- **Weights.** Since 2026-12-05 the standard configs weight MIRI with the ERR
+  map, read as 1/ERR² (`_err.fits`, `"wht_lo_kind": "rms"`); `get_bg_and_ivar`
+  still calibrates its scale on the pixels. The bCG fits use the same 1/ERR²,
+  zeroed outside the models (`_bcgfit_ivar.fits`, kind `ivar`). run1 and run2
+  (MIRI catalogs v0.1 and v0.2) were fitted with the WHT extension, 1/VAR_RNOISE,
+  read noise only, as were the bCG fits behind the current `_bcgsub` mosaics.
+  Its ratio to 1/ERR² changes with each program's readout, and one scale could
+  not follow it: the v0.2 F770W errors are about 10% too large over most of the
+  field and 1.25-1.75x too small in program 4530's footprint
+  (`UNCOVER/sci/miri/noise_calib/v2`). The next run refits with the ERR maps.
 - **F1130W and F2550W** have no default PSF broadening, so
   `psf.blur_fwhm: "default"` applies none in those two bands.
 - **Frame tables.** 16 of the 105 F770W exposures (program 7078) are not yet

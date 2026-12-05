@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `RunConfig.wht_lo_kind` (`"ivar"` default, or `"rms"`): read `wht_lo` as a
+  1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`). MIRI mosaics are now
+  weighted with their full noise maps, never the jwst resample WHT extension
+  (1/VAR_RNOISE, read noise only), with which the errors were off by up to 4x
+  between programs.
+- MINERVA and Abell 2744 configs: `wht_lo` is the release rms map (MINERVA
+  `rms_maps/*_drz_rms_extrabkg.fits`) or the staged ERR map (Abell 2744
+  `_err.fits`), `wht_lo_kind = "rms"`; trial patches are chosen on 1/rms**2.
+- OzStar: `minerva_latest.py` and `submit.py latest [--get]` find the newest
+  MINERVA release on arc from the OzStar login node and stage it with datamover
+  jobs; `make_minerva_configs.py --latest` builds configs from the scan.
+
 ## 0.1.0 (2026-08-20)
 
 183 commits since `v0.0.3` (2025-09-02); 225 files, +124k/-22k lines.

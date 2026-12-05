@@ -229,6 +229,41 @@ new run directory with a note saying why. On OzStar it also means re-staging:
 `/fred` holds a copy of each input, so a new release is new files rather than an
 in-place update.
 
+### The newest release, scanned and staged from OzStar
+
+```bash
+$P submit.py latest                       # scan arc on the login node
+$P submit.py latest --get                 # ... and stage it: one datamover job per field
+python ../make_minerva_configs.py --latest minerva_latest.json   # configs from the scan
+$P campaign.py --skip stage ...           # the usual campaign on them
+```
+
+`latest` runs `minerva_latest.py` on the login node from the run's clone with
+the transfer venv (vos and the standard library), so the release is chosen on
+the machine the data land on: nothing passes through the laptop but the scan's
+manifests. Per field it takes the newest SUPER catalog with MIRI columns
+(`catalogs/n*_m*_v*`), the segmap of the NIRCam catalog it was built on, the
+F444W mosaic of that NIRCam version (the segmap lives on its grid, so not
+simply the newest NIRCam), and the newest MIRI reduction. For each MIRI band it
+takes the `_drz_sci_extrabkg` mosaic, the `rms_maps/..._drz_rms_extrabkg` noise
+map and the frame table. Never `_drz_wht`, which is 1/VAR_RNOISE, read noise
+only: the configs weight with the rms map (`"wht_lo_kind": "rms"`). A band
+without an rms map is left out and reported.
+
+It writes `minerva_latest.json` and `minerva_latest_<field>_stage.tsv` into
+`<run>/config` and copies them here. `--get` hands the manifests to the
+unchanged `stage.sh`, which copies only what `<base>/data` lacks. The
+generator's `--latest` writes configs whose paths follow the staged layout;
+`ozify.py` maps them to `<base>/data` and finds every arc source in these
+manifests, so it lists nothing on arc either. It needs the CADC certificate on
+OzStar (`submit.py cert`) and a set-up run (`submit.py setup`).
+
+Not covered yet: the staged catalogs (`minerva/stage_catalogs.py`: `tot_cor_cen`
+and the filled Kron columns) are made on the laptop and uploaded with
+`upload_local.py` (UDS 0.5 GB, EGS 0.8 GB). For a new catalog version they
+should be made on OzStar from the staged F444W mosaic instead; until then the
+generator falls back to the release catalog and says so.
+
 ## A survey whose inputs are not on CANFAR
 
 Everything above assumes the inputs can be copied from `arc:`. Abell 2744

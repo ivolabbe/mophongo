@@ -6,8 +6,9 @@
 # and SUPER catalog (its staged copy from minerva/stage_catalogs.py when there
 # is one), one 80 mas MIRI band fitted.
 #
-# trial.center is the deepest fully covered 3.0 arcmin patch of the MIRI
-# weight map. Set "trial" to null for a full-field run.
+# MIRI weight: the release rms map, read as 1/rms**2 (wht_lo_kind "rms"); the
+# _drz_wht is read noise only. trial.center is the deepest fully covered 3.0
+# arcmin patch of that map. Set "trial" to null for a full-field run.
 #
 # Run from examples/minerva/:  python -m mophongo.pipeline egs_f770w.json
 {
@@ -19,7 +20,8 @@
   "catalog": "/Users/ivo/Astro/PROJECTS/MINERVA/data/stage/catalogs/MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI_mophongo.fits",
   "csv_hi": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/n2.0/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_wcs.csv",
   "sci_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/egs-sbkgsub-v2.1-80mas-f770w_drz_sci_extrabkg.fits",
-  "wht_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/egs-sbkgsub-v2.1-80mas-f770w_drz_wht.fits",
+  "wht_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f770w_drz_rms_extrabkg.fits",
+  "wht_lo_kind": "rms",
   "csv_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/egs-m2.1_f770w_wcs.csv",
   "filter_lo": "f770w",
   "psf": {

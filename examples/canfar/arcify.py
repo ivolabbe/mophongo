@@ -35,8 +35,13 @@ import logging
 import re
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from vos import Client
+# vos is imported where a client is made, not here: the version helpers below
+# are pure and are also used by ../ozstar/minerva_latest.py and its tests,
+# which must import without the CADC tools installed.
+if TYPE_CHECKING:
+    from vos import Client
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("arcify")
@@ -119,7 +124,9 @@ def roots_for(local_path: str) -> list[str]:
         return [f"{ARC}/{field}/mosaics/nircam/{version}/grizli",
                 f"{ARC}/{field}/mosaics/nircam/{version}/bkgsub"]
     if re.fullmatch(r"m[\d.]+", version):
-        return [f"{ARC}/{field}/mosaics/miri/{version}"]
+        # rms_maps/ holds the noise maps the configs weight with (wht_lo_kind = "rms")
+        return [f"{ARC}/{field}/mosaics/miri/{version}",
+                f"{ARC}/{field}/mosaics/miri/{version}/rms_maps"]
     return [f"{ARC}/{field}/catalogs/{version}",
             f"{ARC}/{field}/catalogs/{version}/ACS+WEBB_chi-mean",
             f"{ARC}/{field}/catalogs/{version}/ACS+WEBB_chi-mean/ancillary"]
@@ -212,6 +219,8 @@ def check_release_versions(cfg_paths: list[Path]) -> list[tuple[str, str, str, s
     cert = Path.home() / ".ssl/cadcproxy.pem"
     if not cert.exists():
         raise SystemExit(f"no CADC certificate at {cert}; run remote/canfar-cert.sh first")
+    from vos import Client
+
     client = Client(vospace_certfile=str(cert))
 
     latest: dict[tuple[str, str], list[str]] = {}
@@ -499,6 +508,8 @@ def main() -> None:
                     roots.append(root)
         log.info("%d of %d input(s) not placed here; indexing %d arc subtrees:",
                  len(unresolved), len(wanted), len(roots))
+        from vos import Client
+
         index = arc_index(Client(vospace_certfile=str(cert)), roots)
         # arc_index warns per subtree and carries on, because one missing
         # subtree is not fatal. Every subtree failing is a different thing -

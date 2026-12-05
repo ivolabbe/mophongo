@@ -7,10 +7,29 @@ low-resolution image to fit. Everything that can be read off the staged files
 is read off them -- the trial-patch centre from the weight map -- so the
 generator does not carry hand-copied numbers.
 
+The MIRI weight is the release's rms map (``m<ver>/rms_maps/*_drz_rms_extrabkg.fits``)
+read as 1/rms**2 (``"wht_lo_kind": "rms"``), never the ``_drz_wht`` next to the
+mosaic: that is jwst resample's 1/VAR_RNOISE (header ``RESWHT = ivm``, read
+noise only), whose ratio to the real inverse variance changes with each
+program's sky-to-read-noise ratio. With it the errors of COSMOS F770W were off
+by 4x between programs (mophongo TODO, "Calibrate the inverse variance per
+depth tier"). The rms maps follow the measured pixel noise in every region
+(sci / rms scatters 1.03-1.15). A band without an rms map gets no config.
+
 Usage (from ``examples/``)::
 
     python make_minerva_configs.py            # all staged field/band pairs
     python make_minerva_configs.py uds egs    # selected fields
+    python make_minerva_configs.py --latest ozstar/minerva_latest.json   # the release scanned on arc
+
+``--latest`` takes the release ``ozstar/submit.py latest`` found on arc from
+OzStar (``ozstar/minerva_latest.py``) instead of the hard-coded ``RELEASES``.
+The data need not be on this machine: paths follow the staged layout
+(``<DATA>/<FIELD>/<version>/<file>``), ``ozify.py`` maps them to
+``<base>/data`` and finds their arc sources in the scan's manifests. Without
+the local rms map there is no trial centre (``"trial": null``, a full-field
+run, which is what a release is); without a staged catalog the release
+catalog is used and est3 rebuilds its correction (``minerva/stage_catalogs.py``).
 
 Outputs go to ``examples/minerva/<field>_<band>.json``.
 """
@@ -19,7 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +46,8 @@ from astropy.io import fits
 from astropy.nddata import block_reduce
 from astropy.wcs import WCS
 from scipy.ndimage import uniform_filter
+
+from mophongo.pipeline import ivar_from_rms
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("configs")
@@ -155,8 +176,15 @@ def _find_release(root: Path, prefer: str, pattern: str, what: str,
 COVERAGE_STEPS = (0.999, 0.95, 0.9, 0.75, 0.5, 0.3, 0.2)
 
 
-def deepest_patch(wht_path: Path, radius_arcmin: float) -> tuple[float, float] | None:
-    """Return ``(ra, dec)`` of the deepest well-covered patch of a weight map.
+def read_ivar(rms_path: Path) -> tuple[np.ndarray, WCS]:
+    """Inverse variance 1/rms**2 of a MIRI rms map, and its WCS."""
+    with fits.open(rms_path, memmap=True) as hdul:
+        hdu = hdul[0] if hdul[0].data is not None else hdul[1]
+        return ivar_from_rms(hdu.data), WCS(hdu.header)
+
+
+def deepest_patch(rms_path: Path, radius_arcmin: float) -> tuple[float, float] | None:
+    """Return ``(ra, dec)`` of the deepest well-covered patch of an rms map (depth = 1/rms**2).
 
     The weight map is block-averaged to about 2 arcsec per pixel, smoothed with
     a box the size of the trial patch, and the peak is taken over positions
@@ -166,10 +194,7 @@ def deepest_patch(wht_path: Path, radius_arcmin: float) -> tuple[float, float] |
     None when the band has no usable patch at all, which the caller turns into
     a full-field run rather than a silently bogus centre.
     """
-    with fits.open(wht_path, memmap=True) as hdul:
-        hdu = hdul[0] if hdul[0].data is not None else hdul[1]
-        wht = np.nan_to_num(hdu.data.astype(np.float32))
-        wcs = WCS(hdu.header)
+    wht, wcs = read_ivar(rms_path)
     scale = abs(wcs.pixel_scale_matrix[1, 1]) * 3600.0  # arcsec/pixel
     binf = max(1, int(round(2.0 / scale)))
     small = block_reduce(wht, binf, func=np.mean)
@@ -199,7 +224,7 @@ def deepest_patch(wht_path: Path, radius_arcmin: float) -> tuple[float, float] |
     return float(ra), float(dec)
 
 
-def common_patch(wht_paths: list[Path], radius_arcmin: float) -> tuple[float, float] | None:
+def common_patch(rms_paths: list[Path], radius_arcmin: float) -> tuple[float, float] | None:
     """Return ``(ra, dec)`` of the best patch covered by *every* band.
 
     Per-band centres put each band on its own deepest spot, which is fine in
@@ -213,14 +238,12 @@ def common_patch(wht_paths: list[Path], radius_arcmin: float) -> tuple[float, fl
     single deep band drags around. Returns None if the bands share no pixels.
     """
     masks, depths, wcs, binf, scale = [], [], None, 1, 1.0
-    for path in wht_paths:
-        with fits.open(path, memmap=True) as hdul:
-            hdu = hdul[0] if hdul[0].data is not None else hdul[1]
-            wht = np.nan_to_num(hdu.data.astype(np.float32))
-            if wcs is None:
-                wcs = WCS(hdu.header)
-                scale = abs(wcs.pixel_scale_matrix[1, 1]) * 3600.0
-                binf = max(1, int(round(2.0 / scale)))
+    for path in rms_paths:
+        wht, path_wcs = read_ivar(path)
+        if wcs is None:
+            wcs = path_wcs
+            scale = abs(wcs.pixel_scale_matrix[1, 1]) * 3600.0
+            binf = max(1, int(round(2.0 / scale)))
         small = block_reduce(wht, binf, func=np.mean)
         masks.append(small > 0)
         nonzero = small[small > 0]
@@ -242,13 +265,27 @@ def common_patch(wht_paths: list[Path], radius_arcmin: float) -> tuple[float, fl
     log.info(
         "  common centre %.5f %.5f  (%.1f%% of the box covered by all %d bands; "
         "the field's all-band overlap is %.2f%% of the mosaic)",
-        ra, dec, 100 * coverage[iy, ix], len(wht_paths), 100 * overlap.mean(),
+        ra, dec, 100 * coverage[iy, ix], len(rms_paths), 100 * overlap.mean(),
     )
     return float(ra), float(dec)
 
 
-def band_configs(rel: Release) -> list[dict]:
-    """Build one config dict per staged MIRI band of ``rel``."""
+@dataclass
+class FieldFiles:
+    """One field's inputs: F444W image, weight and frame table, segmap, catalog, and per MIRI
+    band its mosaic, rms map and frame table. Paths need not exist on this machine
+    (``--latest``): ozify maps them to OzStar by basename."""
+
+    sci_hi: Path
+    wht_hi: Path
+    csv_hi: Path
+    segmap: Path
+    catalog: Path
+    bands: dict[str, tuple[Path, Path, Path]] = field(default_factory=dict)  # band -> sci, rms, csv
+
+
+def local_files(rel: Release) -> FieldFiles | None:
+    """The inputs of ``rel`` found in the staged tree under ``DATA``; None if incomplete."""
     root = DATA / rel.local
     log.info("=== %s", rel.local)
 
@@ -265,7 +302,48 @@ def band_configs(rel: Release) -> list[dict]:
                             "SUPER catalog", exclude=".eazypy.")
     if not all([sci_hi, wht_hi, csv_hi, segmap, catalog]):
         log.warning("  %s incomplete, skipped", rel.local)
-        return []
+        return None
+    miri_dir = root / rel.miri
+    if not miri_dir.exists():
+        log.warning("  no MIRI directory %s", miri_dir)
+        return None
+    files = FieldFiles(sci_hi, wht_hi, csv_hi, segmap, catalog)
+    for sci_lo in sorted(miri_dir.glob("*_drz_sci_extrabkg.fits")):
+        band = sci_lo.name.split("-80mas-")[1].split("_")[0]  # e.g. "f770w"
+        rms_lo = miri_dir / "rms_maps" / sci_lo.name.replace("_drz_sci_extrabkg", "_drz_rms_extrabkg")
+        csv_lo = _one(sorted(miri_dir.glob(f"*_{band}_wcs.csv")), f"{band} wcs csv")
+        if not rms_lo.exists():
+            log.warning("  %s: no rms map %s, skipped (never the _drz_wht)", band, rms_lo.name)
+            continue
+        if csv_lo is None:
+            log.warning("  %s: missing wcs csv, skipped", band)
+            continue
+        files.bands[band] = (sci_lo, rms_lo, csv_lo)
+    return files
+
+
+def latest_files(rel: Release, entry: dict) -> FieldFiles:
+    """The inputs of one field of a ``minerva_latest.json`` scan, placed in the staged layout."""
+    root = DATA / rel.local
+    log.info("=== %s (scanned on arc)", rel.local)
+    ver, inp = entry["versions"], entry["inputs"]
+    miri = root / ver["miri"]
+    return FieldFiles(
+        sci_hi=root / ver["nircam"] / inp["sci_hi"]["name"],
+        wht_hi=root / ver["nircam"] / inp["wht_hi"]["name"],
+        csv_hi=root / ver["nircam"] / inp["csv_hi"]["name"],
+        segmap=root / ver["segmap"] / inp["segmap"]["name"],
+        catalog=root / ver["catalog"] / inp["catalog"]["name"],
+        bands={band: (miri / b["sci_lo"]["name"], miri / "rms_maps" / b["wht_lo"]["name"],
+                      miri / b["csv_lo"]["name"])
+               for band, b in entry["bands"].items()},
+    )
+
+
+def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
+    """Build one config dict per MIRI band of ``files``."""
+    sci_hi, wht_hi, csv_hi, segmap, catalog = (files.sci_hi, files.wht_hi, files.csv_hi,
+                                               files.segmap, files.catalog)
     staged = staged_catalog(catalog)
     if staged.exists():
         catalog, phot_cols = staged, PHOT_STAGED
@@ -275,32 +353,23 @@ def band_configs(rel: Release) -> list[dict]:
         log.warning("  catalog: release %s, not staged (minerva/stage_catalogs.py); "
                     "est3 rebuilds its correction", catalog.name)
 
-    miri_dir = root / rel.miri
-    if not miri_dir.exists():
-        log.warning("  no MIRI directory %s", miri_dir)
-        return []
-
     # One centre for the whole field when asked for, so every band measures the
     # same sources. Only worth it where the bands overlap poorly enough that
-    # per-band centres would land in disjoint places.
+    # per-band centres would land in disjoint places. Trial centres need the rms
+    # maps on this machine; without them the run is full field.
+    have_rms = all(rms.exists() for _, rms, _ in files.bands.values())
     shared = None
-    if rel.common_center:
-        wht_all = [
-            sci.with_name(sci.name.replace("_drz_sci_extrabkg", "_drz_wht"))
-            for sci in sorted(miri_dir.glob("*_drz_sci_extrabkg.fits"))
-        ]
-        shared = common_patch([w for w in wht_all if w.exists()], R_TRIAL_ARCMIN)
+    if rel.common_center and files.bands and have_rms:
+        shared = common_patch([rms for _, rms, _ in files.bands.values()], R_TRIAL_ARCMIN)
 
     configs = []
-    for sci_lo in sorted(miri_dir.glob("*_drz_sci_extrabkg.fits")):
-        band = sci_lo.name.split("-80mas-")[1].split("_")[0]  # e.g. "f770w"
-        wht_lo = sci_lo.with_name(sci_lo.name.replace("_drz_sci_extrabkg", "_drz_wht"))
-        csv_lo = _one(sorted((root / rel.miri).glob(f"*_{band}_wcs.csv")), f"{band} wcs csv")
-        if not wht_lo.exists() or csv_lo is None:
-            log.warning("  %s: missing weight or wcs csv, skipped", band)
-            continue
+    for band, (sci_lo, rms_lo, csv_lo) in sorted(files.bands.items()):
         log.info("  %s", band)
-        patch = shared or deepest_patch(wht_lo, R_TRIAL_ARCMIN)
+        if rms_lo.exists():
+            patch = shared or deepest_patch(rms_lo, R_TRIAL_ARCMIN)
+        else:
+            patch = None
+            log.info("  %s: rms map not on this machine: no trial centre (full field)", band)
         configs.append(
             {
                 "name": f"{rel.field}_{band}",
@@ -311,7 +380,9 @@ def band_configs(rel: Release) -> list[dict]:
                 "catalog": str(catalog),
                 "csv_hi": str(csv_hi),
                 "sci_lo": str(sci_lo),
-                "wht_lo": str(wht_lo),
+                # the release rms map, read as 1/rms**2; never _drz_wht (see the module docstring)
+                "wht_lo": str(rms_lo),
+                "wht_lo_kind": "rms",
                 "csv_lo": str(csv_lo),
                 "filter_lo": band,
                 "psf": {
@@ -412,21 +483,41 @@ HEADER = """\
 # and SUPER catalog (its staged copy from minerva/stage_catalogs.py when there
 # is one), one 80 mas MIRI band fitted.
 #
-# trial.center is the deepest fully covered {r} arcmin patch of the MIRI
-# weight map. Set "trial" to null for a full-field run.
+# MIRI weight: the release rms map, read as 1/rms**2 (wht_lo_kind "rms"); the
+# _drz_wht is read noise only. trial.center is the deepest fully covered {r}
+# arcmin patch of that map. Set "trial" to null for a full-field run.
 #
 # Run from examples/minerva/:  python -m mophongo.pipeline {name}.json
 """
 
 
 def main(argv: list[str]) -> None:
+    latest = None
+    if "--latest" in argv:
+        i = argv.index("--latest")
+        scan_path = Path(argv[i + 1])
+        latest = json.loads(scan_path.read_text())
+        argv = argv[:i] + argv[i + 2:]
+        log.info("release scanned on arc %s (%s)", latest["scanned"], scan_path)
     want = [a for a in argv if a in {r.field for r in RELEASES}]
     OUT.mkdir(exist_ok=True)
     written = 0
     for rel in RELEASES:
         if want and rel.field not in want:
             continue
-        for cfg in band_configs(rel):
+        if latest is not None:
+            if rel.field not in latest["fields"]:
+                log.warning("=== %s not in the scan, skipped", rel.local)
+                continue
+            ver = latest["fields"][rel.field]["versions"]
+            rel = replace(rel, nircam=ver["nircam"], miri=ver["miri"],
+                          seg_dir=ver["segmap"], cat_dir=ver["catalog"])
+            files = latest_files(rel, latest["fields"][rel.field])
+        else:
+            files = local_files(rel)
+            if files is None:
+                continue
+        for cfg in band_configs(rel, files):
             path = OUT / f"{cfg['name']}.json"
             head = HEADER.format(
                 local=rel.local,

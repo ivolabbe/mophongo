@@ -16,6 +16,7 @@ staged release run without touching CANFAR, or a CADC certificate, at all.
     python submit.py sync                    # git pull, leaving the venv alone
     python submit.py push  uds_f770w ...     # upload job scripts and configs
     python submit.py psf   uds_f770w ...     # build ePSF grids on the login node
+    python submit.py latest [--get]          # newest MINERVA release on arc, scanned from OzStar
     python submit.py stage uds_f770w ...     # datamover job: arc -> /fred/data
     python submit.py run   uds_f770w ...     # one SLURM job per config
     python submit.py status                  # the queue
@@ -497,6 +498,47 @@ def stage(names: list[str], after: str | None = None,
             for field, bands in fields_needing_stage(names).items()}
 
 
+#: What ``minerva_latest.py`` writes into the run's config directory.
+LATEST_JSON = "minerva_latest.json"
+LATEST_FIELDS = ("uds", "cosmos", "egs")
+
+
+def latest(fields: list[str], get: bool = False, ref: str = "main",
+           walltime: str = "24:00:00") -> dict[str, str]:
+    """Scan arc for the newest MINERVA release from OzStar; with ``get``, stage it there.
+
+    The scan runs on the login node, from this run's clone and with the
+    transfer venv, so the release is chosen on the machine the data land on and
+    nothing passes through the laptop (``minerva_latest.py`` says what it
+    picks; MIRI is weighted with the rms maps, never ``_drz_wht``). It needs
+    the CADC certificate on OzStar (``cert``) and a set-up run (``setup``).
+
+    The JSON and the per-field manifests are written to ``<run>/config`` and
+    copied here, where ``make_minerva_configs.py --latest`` builds configs from
+    them and ``ozify.py`` finds every input's arc source without listing arc.
+    ``get`` then submits one datamover job per field through ``stage.sh``,
+    which copies only what ``<base>/data`` does not hold yet. Returns
+    field -> job id.
+    """
+    sync_src(ref)
+    cfgdir = ozroot.config_dir()
+    script = f"{ozroot.src_dir()}/examples/ozstar/minerva_latest.py"
+    code = ssh_stream(f"{shlex.quote(ozroot.vos_dir())}/bin/python {shlex.quote(script)} "
+                      f"--out {shlex.quote(cfgdir)} --fields {' '.join(fields)}")
+    if code != 0:
+        raise SystemExit(f"scan failed ({code})")
+    for name in [LATEST_JSON, *(f"minerva_latest_{f}_stage.tsv" for f in fields)]:
+        (HERE / name).write_text(ssh(f"cat {shlex.quote(f'{cfgdir}/{name}')}"))
+        log.info("copied %s", name)
+    if not get:
+        return {}
+    push([])                                   # stage.sh in bin/ must be current
+    return {field: sbatch("stage.sh", f"{JOB_PREFIX}-stage-{field}",
+                          {"CFGS": f"minerva_latest_{field}"},
+                          extra=[f"--partition={STAGE_PARTITION}", f"--time={walltime}"])
+            for field in fields}
+
+
 def run(names: list[str], after: str | None = None, cores: int = DEFAULT_CORES,
         mem: int | None = None, walltime: str = "24:00:00", sync: bool = True,
         step: str = "all", ref: str = "main",
@@ -618,6 +660,12 @@ def do_seed(args: argparse.Namespace) -> None:
 
 def do_stage(args: argparse.Namespace) -> None:
     stage(args.names, args.after, args.time)
+
+
+def do_latest(args: argparse.Namespace) -> None:
+    jobs = latest(args.fields, get=args.get, ref=args.ref, walltime=args.time)
+    for field, jobid in jobs.items():
+        log.info("stage %-8s job %s", field, jobid)
 
 
 def do_run(args: argparse.Namespace) -> None:
@@ -757,6 +805,14 @@ def main() -> None:
     p = sub.add_parser("seed", help="link cached PSF/kernel maps between runs")
     p.add_argument("pairs", nargs="+", metavar="SRC:DST")
     p.set_defaults(func=do_seed)
+
+    p = sub.add_parser("latest", help="scan arc from OzStar for the newest MINERVA release")
+    p.add_argument("--fields", nargs="+", choices=LATEST_FIELDS, default=list(LATEST_FIELDS))
+    p.add_argument("--get", action="store_true",
+                   help="then copy it to /fred: one datamover job per field")
+    p.add_argument("--ref", default="main", help="git ref of the clone that runs the scan")
+    p.add_argument("--time", default="24:00:00", help="walltime of the staging jobs")
+    p.set_defaults(func=do_latest)
 
     p = sub.add_parser("stage", help="copy a field's inputs from arc to /fred")
     p.add_argument("names", nargs="+")

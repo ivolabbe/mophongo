@@ -568,7 +568,7 @@ to a run that was fitted without them:
 ```json
 "fit": {
   "phot": {
-    "aperture_ee": 0.7,
+    "aperture_ee": 0.5,
     "aperture_catalog": "use_aper",
     "kron_flux_col": "fauto_KRON",
     "aper_flux_col": "faper_KRON",
@@ -698,7 +698,7 @@ Apertures — all of these live in the `phot` block of `fit`, e.g.
   all bands, an array of length `len(images) - 1` gives one per band, and
   `None` hands the sizing to `aperture_ee`. An explicit diameter always wins,
   so a run tied to an external catalog's aperture is never resized.
-- `aperture_ee` (*float | None*, default `0.70`) — aperture size as a
+- `aperture_ee` (*float | None*, default `0.50`) — aperture size as a
   fraction of the band's encircled energy, used when `aperture_diam` is
   `None`: the diameter enclosing that fraction of the band's model PSF. Where
   the stamp never reaches the requested fraction, the run warns and falls back

@@ -63,9 +63,10 @@ def test_ee_070_is_near_the_snr_optimum_for_a_gaussian():
     """EE=0.70 lands at ~1.35x FWHM in diameter.
 
     For a background-limited point source SNR ~ EE(r)/r, which for a Gaussian
-    peaks at r = 1.585 sigma -- 1.35 x FWHM in diameter, enclosing ~71%. The
-    default is chosen to sit there, so pin it against the analytic optimum
-    rather than against a recorded number. The tolerance is a pixel shell:
+    peaks at r = 1.585 sigma -- 1.35 x FWHM in diameter, enclosing ~71%, so pin
+    the EE sizing against that analytic optimum rather than against a recorded
+    number. (0.70 was the default until 2026-12-05; the MIRI PSF, with its
+    heavier wings, peaks at 0.50, which is the default now.) The tolerance is a pixel shell:
     `stamp_encircled_energy` returns the first radius-sorted pixel reaching the
     fraction, so it lands just outside the continuous radius.
     """
@@ -121,7 +122,7 @@ def test_falls_back_to_fwhm_when_the_stamp_never_reaches_the_fraction():
 
 
 def test_aperture_ee_is_the_default():
-    assert FitConfig().phot.aperture_ee == 0.70
+    assert FitConfig().phot.aperture_ee == 0.50   # the MIRI SNR optimum (FitConfig)
     assert FitConfig().phot.aperture_diam is None
 
 

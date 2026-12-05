@@ -280,7 +280,7 @@ costs SNR — roughly 40% against an aperture at the background-limited optimum,
 which for a Gaussian is 1.35 x FWHM in diameter and encloses ~71%. They are the
 right choice when the point is comparability with the IDL catalog, and the
 wrong one when the point is depth. For the latter, leave `aperture_diam` unset
-and let `phot.aperture_ee` (default 0.70) size the aperture from the band's
+and let `phot.aperture_ee` (default 0.50, the MIRI SNR optimum) size the aperture from the band's
 model PSF; `aper_<i>` then records what it picked. See {doc}`outputs` for how
 the aperture enters the flux estimator, and why fixed encircled energy is what
 makes a colour aperture-correction-free.

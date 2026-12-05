@@ -137,7 +137,7 @@ Aperture photometry on the model-plus-residual image is always attempted; the
 aperture radius comes from `FitConfig.phot.aperture_diam` (a fixed diameter in
 `phot.units`, or one value per band as an array). Left at `None`, the default,
 the aperture is instead sized by encircled energy through
-`FitConfig.phot.aperture_ee`, default `0.70`: the diameter enclosing that
+`FitConfig.phot.aperture_ee`, default `0.50` (0.70 until 2026-12-05): the diameter enclosing that
 fraction of the band's *model* PSF, meaning the drizzled stamp after the
 Gaussian diffusion blur, which is the PSF the matching kernel was built
 against. Sizing by EE is what keeps a colour free of aperture corrections to

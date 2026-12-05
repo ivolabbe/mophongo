@@ -47,7 +47,7 @@ def test_values_are_the_current_defaults(tmp_path):
 
     assert cfg.fit["astrom_model"] == default.astrom_model == "poly"
     assert cfg.fit["astrom_robust"] is default.astrom_robust is True
-    assert cfg.fit["phot"]["aperture_ee"] == default.phot.aperture_ee == 0.70
+    assert cfg.fit["phot"]["aperture_ee"] == default.phot.aperture_ee == 0.50
 
 
 def test_required_fields_are_placeholders_not_empty(tmp_path):

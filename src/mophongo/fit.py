@@ -56,11 +56,17 @@ class PhotConfig:
     # angular diameter cannot do that, because the PSF width runs with
     # wavelength.
     #
-    # 0.70 is also close to the SNR optimum. For a background-limited point
-    # source SNR ~ EE(r)/r, which for a Gaussian peaks at r = 1.585 sigma,
-    # i.e. 1.35 x FWHM in diameter, enclosing ~71%. Larger apertures buy
-    # insensitivity to the PSF wings at a real cost in SNR; smaller ones give
-    # that back and lean harder on the wing model.
+    # 0.50 is the SNR optimum for MIRI. For a background-limited point source
+    # SNR ~ EE(r)/r. For a Gaussian that peaks at 71% (1.35 x FWHM in
+    # diameter), but the MIRI PSF puts much more light in its wings: on the
+    # CRDS curves (jwst_miri_apcorr_0014) EE(r)/r peaks at EE = 0.50 from
+    # F1000W to F2550W (1.2-1.4 x FWHM) and at 0.40 in F560W and F770W, where
+    # 0.50 is within 2.4% of the peak. 0.70 needs 2.2-3.0 x FWHM and loses
+    # 26-33% in SNR (0.6 mag of F770W depth, measured with random empty
+    # apertures in Abell 2744); it was the default until 2026-12-05. Smaller
+    # apertures lean harder on the wing model: the correction to total is 2.0
+    # at 0.50 against 1.43 at 0.70. Extended sources are measured in the
+    # catalog aperture where that is larger (`aperture_catalog`).
     #
     # The fraction is *absolute*: it is a fraction of the source's total flux,
     # not of what the PSF stamp happens to hold. Deliberately so -- a stamp-
@@ -71,7 +77,7 @@ class PhotConfig:
     #
     # `aperture_diam` wins where both are set, so an explicit diameter (a run
     # tied to an external catalog's aperture, say) is never silently resized.
-    aperture_ee: float | None = 0.70
+    aperture_ee: float | None = 0.50
     # Catalog aperture: a diameter, or the name of a table column holding one
     aperture_catalog: float | str | None = None
     units: str = "arcsec"  # "arcsec" or "pix", for both apertures above

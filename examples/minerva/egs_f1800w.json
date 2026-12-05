@@ -51,7 +51,7 @@
     "scene_max_size": 1000,
     "scene_max_merge_radius": 1000,
     "phot": {
-      "aperture_ee": 0.7,
+      "aperture_ee": 0.5,
       "aperture_catalog": "use_aper",
       "totcor_col": "tot_cor_cen",
       "kron_flux_col": "fauto_filled",

@@ -2140,7 +2140,9 @@ from typing import Any as _Any
 
 import pandas as _pd
 
-_RECON_STEM_RE = re.compile(r"(jw\d{11}_\d{5}_\d{5}_[a-z]+\d*)")
+# jw<program 5><observation 3><visit 3>_<visit group 2><parallel sequence 1><activity 2>_<exposure 5>_<detector>.
+# The activity is base 36 (``0210h`` = group 02, sequence 1, activity 0h), so it may hold a letter.
+_RECON_STEM_RE = re.compile(r"(jw\d{11}_\d{3}[0-9a-z]{2}_\d{5}_[a-z]+\d*)")
 _RECON_MOSAIC_SUFFIX_RE = re.compile(r"_dr[cz]_sci(_extrabkg)?\.fits$")
 
 RECON_COLS: tuple[str, ...] = (

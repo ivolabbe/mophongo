@@ -121,3 +121,13 @@ def test_no_fetch_writes_linear_wcs(tmp_path):
     )
     assert (tmp_path / "mosaic_wcs.csv").exists()
     assert df["a_order"].isna().all() and set(df["ctype1"]) == {"RA---TAN"}
+
+
+@pytest.mark.parametrize("name, stem", [
+    ("jw01111001001_02101_00001_mirimage_cal.fits", "jw01111001001_02101_00001_mirimage"),
+    # base-36 activity id, SMILES intermediate name (UNCOVERed MIRI v0.2/v0.3, PID 6123 F2550W)
+    ("jw06123005001_0210h_00002_mirimage_masked_sbkgsub_tweak_a3001_crf.fits", "jw06123005001_0210h_00002_mirimage"),
+    ("jw02561001002_06101_00001_nrcalong_cal.fits", "jw02561001002_06101_00001_nrcalong"),
+])
+def test_canonical_stem_accepts_base36_activity(name, stem):
+    assert utils.canonical_stem(name) == stem

@@ -771,3 +771,54 @@ def test_cached_kernel_map_from_the_old_drizzled_path_is_rebuilt(tmp_path, caplo
         with pytest.raises(AttributeError):
             pipe.build_kernels(method="window")
     assert "being rebuilt" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# wht_lo_kind: inverse variance or rms noise map
+# ---------------------------------------------------------------------------
+def test_wht_lo_kind_default_and_validation(tmp_path):
+    """Default is an inverse variance; "rms" is accepted; anything else raises."""
+    assert RunConfig.from_json(_write_config(tmp_path)).wht_lo_kind == "ivar"
+    cfg = RunConfig.from_json(_write_config(tmp_path, {"wht_lo_kind": "rms"}))
+    assert cfg.wht_lo_kind == "rms"
+    out = tmp_path / "echo.json"
+    cfg.to_json(out)
+    assert RunConfig.from_json(out).wht_lo_kind == "rms"
+    with pytest.raises(ValueError, match="wht_lo_kind"):
+        RunConfig.from_json(_write_config(tmp_path, {"wht_lo_kind": "err"}))
+
+
+def test_ivar_from_rms_values():
+    """1/rms**2 where rms is finite and positive, 0 (no coverage) elsewhere, float32."""
+    import numpy as np
+
+    from mophongo.pipeline import ivar_from_rms
+
+    rms = np.array([[0.5, 2.0, 0.0], [np.nan, -1.0, np.inf]])
+    ivar = ivar_from_rms(rms)
+    assert ivar.dtype == np.float32
+    np.testing.assert_allclose(ivar, [[4.0, 0.25, 0.0], [0.0, 0.0, 0.0]])
+
+
+def test_read_weight_rms_matches_ivar_file(tmp_path):
+    """Reading an rms map with kind="rms" gives the inverse variance read from its 1/rms**2 file,
+    in the full frame and inside a trial box (zero outside the box)."""
+    import numpy as np
+    from astropy.io import fits
+
+    from mophongo.pipeline import _read_weight
+
+    rng = np.random.default_rng(3)
+    rms = rng.uniform(0.5, 3.0, (40, 50)).astype(np.float32)
+    rms[:5] = 0.0                      # uncovered strip, as in a mosaic
+    rms[10, 10] = np.nan
+    ivar = np.where(np.isfinite(rms) & (rms > 0), 1.0 / np.where(rms > 0, rms, 1.0) ** 2, 0.0)
+    fits.writeto(tmp_path / "rms.fits", rms)
+    fits.writeto(tmp_path / "ivar.fits", np.nan_to_num(ivar).astype(np.float32))
+    for box in (None, (8, 30, 12, 44)):
+        got = _read_weight(tmp_path / "rms.fits", box, "rms")
+        want = _read_weight(tmp_path / "ivar.fits", box, "ivar")
+        np.testing.assert_allclose(got, want, rtol=1e-6)
+    assert _read_weight(tmp_path / "rms.fits", (8, 30, 12, 44), "rms")[0, 0] == 0.0
+    with pytest.raises(ValueError, match="weight kind"):
+        _read_weight(tmp_path / "rms.fits", None, "wht")

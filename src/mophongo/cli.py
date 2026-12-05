@@ -436,7 +436,7 @@ _CONFIG_PLACEHOLDERS: dict[str, str] = {
     "segmap": "<segmentation map .fits>",
     "catalog": "<detection catalog .fits>",
     "sci_lo": "<low-resolution science mosaic to fit .fits>",
-    "wht_lo": "<low-resolution weight (inverse variance) map .fits>",
+    "wht_lo": "<low-resolution noise map .fits: inverse variance, or rms with wht_lo_kind=\"rms\">",
     "csv_hi": "<high-resolution exposure wcs .csv>",
     "csv_lo": "<low-resolution exposure wcs .csv>",
 }

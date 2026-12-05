@@ -297,7 +297,8 @@ Required fields:
   matched literally; see "Running with an external input catalog" in
   {doc}`catalog` for the optional and configuration-named columns.
 - `sci_lo` (*str*) — low-resolution science mosaic to fit.
-- `wht_lo` (*str*) — low-resolution weight (inverse-variance) map.
+- `wht_lo` (*str*) — low-resolution noise map: an inverse variance, or a
+  1-sigma rms map with `wht_lo_kind = "rms"`.
 - `csv_hi`, `csv_lo` (*str*) — per-frame WCS csv of the hi-res and lo-res
   mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and
@@ -305,6 +306,17 @@ Required fields:
 
 Optional fields:
 
+- `wht_lo_kind` (*str*, default `"ivar"`) — what the pixels of `wht_lo` are.
+  `"ivar"`: an inverse variance, or any map proportional to one. `"rms"`: a
+  1-sigma noise map in the science units, read as 1/rms**2 (weight 0 where rms
+  is not finite or not positive). For MIRI mosaics use `"rms"` with the
+  mosaic's full noise map (ERR of the STScI pipeline, the MINERVA
+  `rms_maps/*_drz_rms_extrabkg.fits`), never the WHT extension: jwst resample's
+  WHT is 1/VAR_RNOISE, read noise only (header `RESWHT = ivm`), and its ratio to
+  the real inverse variance changes with each program's sky-to-read-noise
+  ratio. `get_bg_and_ivar` rescales the map by one number, which cannot
+  follow that: on such a map the errors were off by up to 4x between programs
+  (MINERVA COSMOS F770W; Abell 2744 F770W in program 4530).
 - `wht_hi` (*str | None*, default `None`) — detection-band weight map, the
   counterpart of `wht_lo` and what turns the detection image into a
   calibrated inverse variance. `None` derives it from `sci_hi` by the

@@ -249,7 +249,7 @@ class RunConfig:
     segmap: str  # segmentation map on the hi-res grid (labels = catalog ids)
     catalog: str  # source catalog with id, x, y (hi-res pixels), ra, dec
     sci_lo: str  # low-resolution science mosaic to fit
-    wht_lo: str  # low-resolution weight map
+    wht_lo: str  # low-resolution noise map: inverse variance or rms, see wht_lo_kind
     csv_hi: str  # per-frame WCS csv of the hi-res mosaic
     csv_lo: str  # per-frame WCS csv of the lo-res mosaic
     # High-resolution weight map: the detection-band counterpart of wht_lo, and
@@ -260,6 +260,16 @@ class RunConfig:
     # mosaic itself. None means "derive from sci_hi by the standard
     # '_sci' -> '_wht' naming" (see :meth:`Pipeline.resolve_wht_hi`).
     wht_hi: str | None = None
+    # What the pixels of wht_lo are. "ivar": an inverse variance (or any map
+    # proportional to one). "rms": a 1-sigma noise map in the science units,
+    # read as 1/rms**2 (weight 0 where rms is not finite or not positive).
+    # MIRI mosaics need "rms" with their full noise map: the WHT extension
+    # of jwst resample is 1/VAR_RNOISE (read noise only, header RESWHT =
+    # ivm), whose ratio to the real inverse variance changes with each
+    # program's sky-to-read-noise ratio, and get_bg_and_ivar's single scale
+    # cannot follow that (errors off by up to 4x between programs; MINERVA
+    # COSMOS F770W, Abell 2744 F770W program 4530).
+    wht_lo_kind: str = "ivar"
     # --- PSFs -------------------------------------------------------------
     # Lo-res filter name, e.g. "f770w" (blur lookup, plot labels). Fallback
     # only: `Pipeline._filter_lo` reads the FILTER card of `sci_lo` first,
@@ -346,7 +356,11 @@ class RunConfig:
     save_stamps: bool = True
 
     def __post_init__(self) -> None:
-        """Coerce a JSON ``psf`` object into a :class:`PsfConfig`."""
+        """Coerce a JSON ``psf`` object into a :class:`PsfConfig`; check ``wht_lo_kind``."""
+        if self.wht_lo_kind not in WEIGHT_KINDS:
+            raise ValueError(
+                f"wht_lo_kind must be one of {WEIGHT_KINDS}, not {self.wht_lo_kind!r}"
+            )
         if isinstance(self.psf, dict):
             known = {f.name for f in fields(PsfConfig)}
             unknown = set(self.psf) - known
@@ -583,6 +597,37 @@ def _read_image(path: str | Path, box: tuple[int, int, int, int] | None = None):
         full = np.zeros(shape, dtype=sub.dtype)
         full[y0:y1, x0:x1] = sub
         return full
+
+
+#: The pixel conventions ``RunConfig.wht_lo_kind`` accepts.
+WEIGHT_KINDS = ("ivar", "rms")
+
+
+def ivar_from_rms(rms: np.ndarray) -> np.ndarray:
+    """Inverse variance 1/rms**2 of a 1-sigma noise map, 0 where rms is not finite or not positive.
+
+    Returns float32, the dtype the weight maps are read in. Zero is "no data"
+    for every consumer of the weight (footprint filter, fit, errors), so an
+    uncovered pixel, which noise maps mark with 0 or NaN, stays uncovered.
+    """
+    rms = np.asarray(rms, dtype=np.float32)
+    good = np.isfinite(rms) & (rms > 0)
+    out = np.zeros(rms.shape, dtype=np.float32)
+    np.divide(1.0, np.square(rms, where=good), out=out, where=good)
+    return out
+
+
+def _read_weight(path: str | Path, box: tuple[int, int, int, int] | None = None,
+                 kind: str = "ivar") -> np.ndarray:
+    """Read a weight map as an inverse variance; ``kind="rms"`` converts a noise map.
+
+    See ``RunConfig.wht_lo_kind``. Outside ``box`` the array is zero either
+    way, which reads as no coverage.
+    """
+    if kind not in WEIGHT_KINDS:
+        raise ValueError(f"weight kind must be one of {WEIGHT_KINDS}, not {kind!r}")
+    data = _read_image(path, box)
+    return ivar_from_rms(data) if kind == "rms" else data
 
 
 def _apply_repair_patches(
@@ -2691,7 +2736,7 @@ class Pipeline:
         with self._phase("read inputs"):
             tmpl_hi = _read_image(cfg.sci_hi, box_hi)
             sci_lo = _read_image(cfg.sci_lo, box_lo)
-            wht_lo = _read_image(cfg.wht_lo, box_lo)
+            wht_lo = _read_weight(cfg.wht_lo, box_lo, cfg.wht_lo_kind)
             # Normalise the label dtype once, here at the boundary: releases differ
             # (MINERVA COSMOS ships float64 where UDS and EGS ship int32) and every
             # downstream SegmentationImage would otherwise have to defend itself.
@@ -2831,7 +2876,8 @@ class Pipeline:
             bg, ivar = self._bg_and_ivar_boxed(
                 sci_lo, wht_lo, box_lo,
                 bg_filter_sigma=cfg.bg_filter_sigma,
-                label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}",
+                label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}"
+                      f"{' (1/rms^2)' if cfg.wht_lo_kind == 'rms' else ''}",
             )
             # Background subtraction and the non-finite guard, over the trial box
             # only. Whole-array arithmetic here would touch every page and fault

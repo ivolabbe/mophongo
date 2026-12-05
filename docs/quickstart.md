@@ -155,7 +155,8 @@ full-field run — looks like:
 
   # low-resolution fit side
   "sci_lo": "data/mosaic-80mas-f770w_drz_sci.fits",
-  "wht_lo": "data/mosaic-80mas-f770w_drz_wht.fits",
+  "wht_lo": "data/mosaic-80mas-f770w_drz_rms.fits",   # 1-sigma noise map...
+  "wht_lo_kind": "rms",                                 # ...read as 1/rms**2
   "csv_lo": "data/mosaic-80mas-f770w_wcs.csv",
 
   # MJD-tagged ePSF grids; psf.size in arcsec

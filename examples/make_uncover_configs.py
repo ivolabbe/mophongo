@@ -18,8 +18,8 @@ What is specific to this field:
   read as 1/ERR**2 (``"wht_lo_kind": "rms"``), never with the WHT extension,
   which is 1/VAR_RNOISE, read noise only (run1/run2 used it: their errors are
   off by up to 1.75x between programs, ``UNCOVER/sci/miri/noise_calib/v2``).
-  The bCG fits keep an inverse variance, ``_bcgfit_ivar`` (1/ERR**2, zero
-  outside the models);
+  The bCG fits use the same ERR map, zero outside the models
+  (``_bcgfit_err``, also read as 1/ERR**2);
 * the MIRI mosaics still hold the bCGs the template lacks, so each band gets a
   second config, ``a2744_<band>_bcgfit.json``, that fits the F444W bCG models
   (one piece per modeled galaxy) to the mosaic. The staging step ``bcgsub``
@@ -104,9 +104,18 @@ class Release:
     nircam: str  # NIRCam mosaic version directory, e.g. "n7.2"
     miri: str  # MIRI mosaic version directory, e.g. "m0.2"
     catalog: str  # catalog release directory, e.g. "v5.4.1"
+    #: name suffix of the staged F444W-grid files: v0.2 nests in the F444W grid
+    #: cropped by one row (``_row1``), v0.3 in the uncropped grid (no suffix)
+    hi_suffix: str = "_row1"
 
 
-RELEASES = [Release("a2744", "A2744", "n7.2", "m0.2", "v5.4.1")]
+#: By MIRI release. v0.3 lives on OzStar only (``UNCOVER/sci/miri/data/stage/
+#: ozstar_v0.3``): generate its configs there, ``--release 0.3 --data
+#: <B>/uncover --out <dir>``, and ozify them with ``<B>/data`` as the data dir.
+RELEASES = {
+    "0.2": Release("a2744", "A2744", "n7.2", "m0.2", "v5.4.1", "_row1"),
+    "0.3": Release("a2744", "A2744", "n7.2", "m0.3", "v5.4.1", ""),
+}
 
 
 def bcgfit_config(standard: dict, rel: Release, band: str, models: Path,
@@ -131,7 +140,7 @@ def bcgfit_config(standard: dict, rel: Release, band: str, models: Path,
         catalog=str(pieces),
         sci_lo=str(sci_lo),
         wht_lo=str(wht_lo),
-        wht_lo_kind="ivar",                    # the masked 1/ERR**2 of the staging step 'bcgs'
+        wht_lo_kind="rms",                     # the ERR map, zero outside the models (staging step 'bcgs')
         trial={"center": [hdr["BCGRA"], hdr["BCGDEC"]],
                "radius": hdr["BCGRAD"], "margin": hdr["BCGMARG"]},
         repair_saturated=False,
@@ -151,6 +160,20 @@ def template_settings() -> dict:
     return cfg
 
 
+def _find_hi(root: Path, pattern: str, rel: Release, what: str) -> Path | None:
+    """``_find`` for a file on the F444W grid, in the release's cropped or uncropped spelling."""
+    if not root.exists():
+        log.warning("  no directory %s", root)
+        return None
+    hits = sorted(root.rglob(pattern.format(sfx=rel.hi_suffix)))
+    if not rel.hi_suffix:                      # the uncropped name must not pick up a _row1 file
+        hits = [h for h in hits if "_row1" not in h.name]
+    if not hits:
+        log.warning("  missing %s", what)
+        return None
+    return hits[0]
+
+
 def band_configs(rel: Release, radius: float,
                  center: tuple[float, float] | None, suffix: str = "") -> list[dict]:
     """Build one config dict per staged MIRI band of ``rel``.
@@ -161,18 +184,22 @@ def band_configs(rel: Release, radius: float,
     from mophongo.mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
 
     root = DATA / rel.local
-    log.info("=== %s", rel.local)
-    sci_hi = _find(root / rel.nircam, "*_f444w_bcgs_sci_*_row1.fits", "F444W bcgs sci")
-    wht_hi = _find(root / rel.nircam, "*_f444w_bcgs_wht_*_row1.fits", "F444W wht")
+    log.info("=== %s (MIRI %s)", rel.local, rel.miri)
+    sci_hi = _find_hi(root / rel.nircam, "*_f444w_bcgs_sci_*matched{sfx}.fits", rel, "F444W bcgs sci")
+    wht_hi = _find_hi(root / rel.nircam, "*_f444w_bcgs_wht_*matched{sfx}.fits", rel, "F444W wht")
     csv_hi = _find(root / rel.nircam, "*-f444w-clear_wcs.csv", "F444W wcs csv")
-    segmap = _find(root / rel.catalog, "*_LW_SEGMAP*.fits", "LW segmap")
-    catalog = _find(root / rel.catalog, "*_LW_SUPER_CATALOG*.fits", "LW SUPER catalog")
-    if not all([sci_hi, wht_hi, csv_hi, segmap, catalog]):
+    segmap = _find_hi(root / rel.catalog, "*_LW_SEGMAP{sfx}.fits", rel, "LW segmap")
+    catalog = _find_hi(root / rel.catalog, "*_LW_SUPER_CATALOG{sfx}.fits", rel, "LW SUPER catalog")
+    if not all([sci_hi, wht_hi, csv_hi, segmap]):
         log.warning("  %s incomplete, skipped; run the staging script", rel.local)
         return []
+    if catalog is None:
+        # the bCG fits need no catalog (their sources are the model pieces);
+        # the standard fits wait for it (v0.3: the catalog with centered apertures)
+        log.warning("  no staged SUPER catalog: bCG-fit configs only")
 
     # the bCG models the template had subtracted, split per galaxy
-    bcgs = [next((root / rel.nircam).glob(f"*_bcgs_models{kind}_row1.fits"), None)
+    bcgs = [_find_hi(root / rel.nircam, f"*_bcgs_models{kind}{{sfx}}.fits", rel, f"bCG models{kind}")
             for kind in ("", "_seg", "_cat")]
     if not all(bcgs):
         log.warning("  no staged bCG models: the standard configs fit the MIRI "
@@ -206,7 +233,7 @@ def band_configs(rel: Release, radius: float,
             "sci_hi": str(sci_hi),
             "wht_hi": str(wht_hi),
             "segmap": str(segmap),
-            "catalog": str(catalog),
+            "catalog": str(catalog) if catalog else "",
             "csv_hi": str(csv_hi),
             "sci_lo": str(sci_lo),
             "wht_lo": str(err_lo),
@@ -220,7 +247,7 @@ def band_configs(rel: Release, radius: float,
             ),
         }
         standard = {**own, **cfg}
-        wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_ivar.fits")
+        wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_err.fits")
         if all(bcgs) and wht_bcgfit.exists():
             configs.append(bcgfit_config(standard, rel, band, *bcgs, wht_bcgfit, sci_lo))
             sci_sub = sci_lo.with_name(f"{stem}_bcgsub_drz_sci.fits")
@@ -230,9 +257,10 @@ def band_configs(rel: Release, radius: float,
                             "staging step 'bcgsub' first", band, sci_sub.name,
                             rel.field, band)
         elif all(bcgs):
-            log.warning("  %s: no bCG-fit weight map (staging step 'bcgs'); the "
+            log.warning("  %s: no bCG-fit ERR map (staging step 'bcgs'); the "
                         "config fits the mosaic as delivered", band)
-        configs.append(standard)
+        if catalog:
+            configs.append(standard)
     return configs
 
 
@@ -268,6 +296,7 @@ HEADER_BCGFIT = """\
 
 
 def main() -> None:
+    global DATA, OUT
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--radius", type=float, default=R_TRIAL_ARCMIN,
@@ -278,11 +307,16 @@ def main() -> None:
     ap.add_argument("--suffix", default="",
                     help="append to the run names, e.g. _offcore, to write a "
                          "variant beside the standard configs")
+    ap.add_argument("--release", choices=sorted(RELEASES), default="0.2", help="MIRI release")
+    ap.add_argument("--data", type=Path, default=DATA,
+                    help="staging root holding A2744/<version>/ (default: the laptop's)")
+    ap.add_argument("--out", type=Path, default=OUT, help="where the configs go")
     args = ap.parse_args()
 
-    OUT.mkdir(exist_ok=True)
+    DATA, OUT = args.data, args.out
+    OUT.mkdir(parents=True, exist_ok=True)
     written = 0
-    for rel in RELEASES:
+    for rel in [RELEASES[args.release]]:
         center = tuple(args.center) if args.center else None
         for cfg in band_configs(rel, args.radius, center, args.suffix):
             path = OUT / f"{cfg['name']}.json"
@@ -300,7 +334,7 @@ def main() -> None:
             tmp.write_text(head + json.dumps(cfg, indent=2) + "\n")
             tmp.replace(path)
             written += 1
-            log.info("  wrote %s", path.relative_to(OUT.parent))
+            log.info("  wrote %s", path.name)
     log.info("%d configs in %s", written, OUT)
 
 

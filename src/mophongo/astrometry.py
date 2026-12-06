@@ -184,6 +184,12 @@ def fit_polynomial_field(
             for x, y in pos
         ]
     )
+    nt = n_terms(order)
+    if len(pos) < nt or np.linalg.matrix_rank(phi * np.sqrt(w)[:, None]) < nt:
+        raise ValueError(
+            f"{len(pos)} shift measurement(s) cannot constrain an order-{order} "
+            f"Chebyshev field ({nt} terms); lower the order or add sources"
+        )
     W = np.diag(w)
     coeff_x = np.linalg.solve(phi.T @ W @ phi, phi.T @ (w * dx))
     coeff_y = np.linalg.solve(phi.T @ W @ phi, phi.T @ (w * dy))

@@ -255,3 +255,44 @@ def test_add_flux_priors_targets_the_selected_templates(idx, mu, sigma, diag_inc
     fitter.add_flux_priors(idx, mu, sigma)
     np.testing.assert_allclose(fitter.ata.diagonal() - d0, diag_inc, atol=1e-9)
     np.testing.assert_allclose(np.asarray(fitter.atb, float) - b0, atb_inc, atol=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# F115: fit_polynomial_field refuses a field its sources cannot constrain
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "pos, order",
+    [
+        # three sources cannot fix the six terms of an order-2 field
+        (np.array([[40.0, 40.0], [100.0, 60.0], [70.0, 110.0]]), 2),
+        # four sources on a line cannot fix the y gradient of an order-1 field
+        (np.array([[20.0, 75.0], [50.0, 75.0], [80.0, 75.0], [110.0, 75.0]]), 1),
+    ],
+)
+def test_fit_polynomial_field_rejects_underdetermined_field(pos, order):
+    """F115: an under-determined fit raises a ValueError naming the number of
+    terms, instead of LinAlgError ('Singular matrix') or a silently wrong
+    field."""
+    from mophongo.astrometry import fit_polynomial_field
+
+    n = len(pos)
+    with pytest.raises(ValueError, match="terms") as exc:
+        fit_polynomial_field(
+            pos, np.full(n, -0.3), np.full(n, 0.4), np.ones(n), order=order, shape=(151, 151)
+        )
+    assert not isinstance(exc.value, np.linalg.LinAlgError)
+
+
+def test_fit_polynomial_field_determined_fit_recovers_constant_shift():
+    """F115: a fit the sources do constrain still returns the field."""
+    from mophongo.astrometry import fit_polynomial_field
+
+    pos = np.array([[40.0, 40.0], [100.0, 60.0], [70.0, 110.0]])
+    predict = fit_polynomial_field(
+        pos, np.full(3, -0.3), np.full(3, 0.4), np.ones(3), order=1, shape=(151, 151)
+    )
+    dx, dy = predict(np.array([[75.0, 75.0], [10.0, 140.0]]))
+    np.testing.assert_allclose(dx, -0.3, atol=1e-12)
+    np.testing.assert_allclose(dy, 0.4, atol=1e-12)

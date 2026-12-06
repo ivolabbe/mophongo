@@ -471,6 +471,32 @@ def psf_centroid_info(psf: np.ndarray, prefix: str) -> dict[str, float]:
     }
 
 
+def _overlay_plane_per_region(overlay_keys: Iterable[int], n_regions: int, label: str) -> np.ndarray:
+    """Index of the first overlay region inside each of ``n_regions`` band regions.
+
+    Args:
+        overlay_keys: The band's region key (``psf_key_1`` or ``psf_key_2``)
+            of every overlay region, in overlay order.
+        n_regions: Number of regions of the band map (keys ``0..n-1``).
+        label: Band map name for the error message.
+
+    Raises:
+        ValueError: If a band region overlaps no region of the other band, so
+            no PSF was evaluated inside it.
+    """
+    keys = np.asarray(list(overlay_keys), dtype=int)
+    index = []
+    for key in range(int(n_regions)):
+        rows = np.flatnonzero(keys == key)
+        if rows.size == 0:
+            raise ValueError(
+                f"PSF region {key} of {label!r} overlaps no region of the other band; "
+                "no PSF was evaluated inside it"
+            )
+        index.append(int(rows[0]))
+    return np.asarray(index, dtype=int)
+
+
 def build_wiener_psf_maps(
     mock: Any,
     paths: dict[str, dict[str, Any]],
@@ -669,8 +695,15 @@ def build_wiener_psf_maps(
             }
         )
 
-    source_map.psfs = np.asarray(source_shapes)
-    target_map.psfs = np.asarray(target_shapes)
+    # The PSFs above are evaluated per overlay region; source_map and
+    # target_map index their own regions, so each gets the plane of an
+    # overlay region inside it.
+    source_map.psfs = np.asarray(source_shapes)[
+        _overlay_plane_per_region(kernel_map.regions["psf_key_1"], len(source_map.regions), source_map.name)
+    ]
+    target_map.psfs = np.asarray(target_shapes)[
+        _overlay_plane_per_region(kernel_map.regions["psf_key_2"], len(target_map.regions), target_map.name)
+    ]
     kernel_map.psfs = np.asarray(kernels)
     source_map.to_file(out_dir / f"prm_{source_filter}_psf.geojson")
     target_map.to_file(out_dir / f"prm_{target_filter}_psf.geojson")

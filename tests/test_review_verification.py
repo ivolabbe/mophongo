@@ -184,8 +184,42 @@ def _rms_width(p: np.ndarray) -> float:
     return float(np.sqrt((p * (xx - p.shape[1] // 2) ** 2).sum() / p.sum()))
 
 
+@pytest.fixture(scope="module")
+def crossed_psf_maps(tmp_path_factory):
+    """Two source detectors side by side (A: sigma 1.5, B: sigma 2.5) and two
+    target pointings stacked in Dec (south: sigma 3.0, north: sigma 4.0), each
+    spanning both detectors, so the overlay has four regions."""
+    out = tmp_path_factory.mktemp("wiener")
+    src = _FakeDPSF(
+        {"A": box(RA0 - _S, DEC0 - _S, RA0, DEC0 + _S), "B": box(RA0, DEC0 - _S, RA0 + _S, DEC0 + _S)},
+        lambda ra, dec: 1.5 if ra < RA0 else 2.5,
+    )
+    tgt = _FakeDPSF(
+        {"T1": box(RA0 - _S, DEC0 - _S, RA0 + _S, DEC0), "T2": box(RA0 - _S, DEC0, RA0 + _S, DEC0 + _S)},
+        lambda ra, dec: 3.0 if dec < DEC0 else 4.0,
+    )
+    mock = SimpleNamespace(blur_filter_psf=lambda name, psf, pscale=None: psf)
+    paths = {"f444w": {"pscale": 0.04}, "f770w": {"pscale": 0.08}}
+    return ver.build_wiener_psf_maps(
+        mock, paths, {"f444w": src, "f770w": tgt}, out, psf_dir=out,
+        reg_grid=[1e-4, 1e-3], psf_size_arcsec=1.64,
+    )
 
 
+def test_band_psf_maps_hold_the_psf_of_their_own_regions(crossed_psf_maps):
+    """F015: source_map and target_map get one PSF plane per own region, and
+    get_psf returns the PSF evaluated inside that region."""
+    maps = crossed_psf_maps
+    assert len(maps.kernel_map.regions) == 4
+    for prm in (maps.source_map, maps.target_map):
+        assert len(prm.psfs) == len(prm.regions), (prm.name, len(prm.psfs), len(prm.regions))
+    for ra, true_sigma in ((RA0 - _S / 2, 1.5), (RA0 + _S / 2, 2.5)):
+        for dec in (DEC0 - _S / 2, DEC0 + _S / 2):
+            got = _rms_width(maps.source_map.get_psf(ra, dec))
+            assert got == pytest.approx(true_sigma, rel=0.02), (ra, dec, got)
+    for dec, true_sigma in ((DEC0 - _S / 2, 3.0), (DEC0 + _S / 2, 4.0)):
+        got = _rms_width(maps.target_map.get_psf(RA0 + _S / 2, dec))
+        assert got == pytest.approx(true_sigma, rel=0.02), (dec, got)
 
 
 

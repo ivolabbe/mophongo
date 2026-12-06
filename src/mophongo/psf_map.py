@@ -473,6 +473,12 @@ class PSFRegionMap:
                     })
         else:
             raise TypeError("overlay_with: 'other' must be a PSFRegionMap or a shapely Polygon.")
+        if not overlays:
+            other_name = other.name if isinstance(other, PSFRegionMap) else "the polygon"
+            raise ValueError(
+                f"overlay_with: {self.name!r} and {other_name!r} do not overlap; check "
+                "that the footprints (or the hi-res and lo-res mosaics) cover the same sky"
+            )
 
         # Build GeoDataFrame. Carry the source CRS: these polygons are the sky
         # footprints of the map they came from, and a frame built without one

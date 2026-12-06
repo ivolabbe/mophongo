@@ -425,3 +425,40 @@ def test_push_uploads_config_written_for_this_run(tmp_path: Path,
 
 
 # ---------------------------------------------------------------- campaign.py
+
+def test_run_readme_keeps_earlier_launches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           oz: types.SimpleNamespace, cluster: dict) -> None:
+    """F213: a run launched in two parts keeps both launches' bands and commits in its README."""
+    monkeypatch.setenv("OZSTAR_RUN", "run5")
+    remote: dict[str, str] = {}
+
+    def ssh(command: str, check: bool = True) -> str:
+        return remote.get(shlex.split(command)[1], "") if command.startswith("cat ") else ""
+
+    def upload(paths: list[Path], dest: str) -> None:
+        for p in paths:
+            remote[f"{dest}/{Path(p).name}"] = Path(p).read_text()
+
+    monkeypatch.setattr(oz.submit, "ssh", ssh)
+    monkeypatch.setattr(oz.submit, "upload", upload)
+    monkeypatch.setattr(oz.submit, "WORK", tmp_path / "work")
+
+    def launch(stamp: str, commit: str, names: list[str], note: str) -> None:
+        monkeypatch.setattr(oz.campaign, "LAUNCH", stamp, raising=False)
+        monkeypatch.setattr(oz.campaign, "readme_commit", lambda ref, probe=True: commit)
+        cfgs = []
+        for name in names:
+            cfg = tmp_path / f"{name}.json"
+            cfg.write_text(json.dumps({"name": name}))
+            cfgs.append(cfg)
+        # written before setup and again after sync_src, as main() does
+        oz.campaign.write_run_readme(names, cfgs, note, dry=False)
+        oz.campaign.write_run_readme(names, cfgs, note, dry=False)
+
+    launch("2026-12-01 10:00:00 UTC", "aaaaaaa", ["uds_f770w", "uds_f1000w"], "UDS release fit")
+    launch("2026-12-08 09:00:00 UTC", "bbbbbbb", ["cosmos_f770w"], "")
+    text = remote[f"{BASE}/run5/README.md"]
+    assert text.splitlines().count("# run5") == 1
+    assert "UDS release fit" in text and "uds_f1000w" in text and "`aaaaaaa`" in text
+    assert "cosmos_f770w" in text and "`bbbbbbb`" in text
+    assert text.count("`aaaaaaa`") == 1, "the second write of a launch duplicated it"

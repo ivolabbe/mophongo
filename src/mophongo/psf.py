@@ -3106,12 +3106,14 @@ class DrizzlePSF:
 
         Parameters
         ----------
-        cutout : `~astropy.nddata.Cutout2D`
-            Data cutout used for registration.
+        ra, dec : float
+            Approximate world position of the star [deg].
         filter : str
             Filter key or regexp identifying the PSF model.
+        size : int, optional
+            Side of the data cutout and model stamp in mosaic pixels.
         max_iterations : int, optional
-            Maximum number of centering iterations.
+            Maximum number of centering iterations, at least 1.
         convergence_threshold : float, optional
             Convergence threshold in pixels.
         verbose : bool, optional
@@ -3127,6 +3129,8 @@ class DrizzlePSF:
             Registered PSF model array.
         """
 
+        if max_iterations < 1:
+            raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
         cutout = self.get_driz_cutout(ra, dec, size=size, recenter=True)
 
         xi, yi = cutout.input_position_cutout
@@ -3155,7 +3159,9 @@ class DrizzlePSF:
                 dy = cutout.input_position_cutout[1] - yc
                 dr = np.hypot(dx, dy)
             else:
+                # keep the last good position instead of reading unset shifts
                 logger.warning("Centroiding failed, psf not recentered.")
+                break
 
             if verbose:
                 print(f"Iteration {i + 1}: Centroid box5 shift: {dx:.3f}, {dy:.3f}, dr= {dr:.3f}")

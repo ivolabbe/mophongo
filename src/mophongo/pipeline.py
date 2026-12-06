@@ -468,9 +468,9 @@ def _check_nested_grids(
     and accepted.
 
     Raises:
-        ValueError: the lo-res origin is ``_NEST_TOL`` hi-res pixels or more
-            from the hi-res origin, or the shapes are not in the ratio of the
-            pixel scales.
+        ValueError: the lo-res origin or far corner is ``_NEST_TOL`` hi-res
+            pixels or more from the hi-res one, or the shapes are not in the
+            ratio of the pixel scales.
     """
     k = bin_factor_from_wcs(wcs_hi, wcs_lo)
     # lower-left corner of lo-res pixel (0, 0), as a hi-res pixel-edge offset
@@ -478,12 +478,21 @@ def _check_nested_grids(
     x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
     off = (float(x) + 0.5, float(y) + 0.5)
     worst = max(abs(off[0]), abs(off[1]))
+    # upper-right corner of the last lo-res pixel: a rotation, a scale that
+    # differs on the second axis or another projection keeps the first corner
+    # and the shape, and shows only here
+    ra, dec = wcs_lo.all_pix2world([[shape_lo[1] - 0.5, shape_lo[0] - 0.5]], 0)[0]
+    x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
+    far = (float(x) - (shape_hi[1] - 0.5), float(y) - (shape_hi[0] - 0.5))
     want = (shape_lo[0] * k, shape_lo[1] * k)
-    if worst >= _NEST_TOL or tuple(shape_hi) != want:
+    if (worst >= _NEST_TOL or max(abs(far[0]), abs(far[1])) >= _NEST_TOL
+            or tuple(shape_hi) != want):
         raise ValueError(
             f"sci_lo is not sci_hi binned by {k} from a common origin: its "
             f"first pixel starts {off[0]:+.2f}, {off[1]:+.2f} hi-res pixels "
-            f"(x, y) from the first hi-res pixel, and its shape {shape_lo} "
+            f"(x, y) from the first hi-res pixel, its last pixel ends "
+            f"{far[0]:+.2f}, {far[1]:+.2f} from the last hi-res pixel, "
+            f"and its shape {shape_lo} "
             f"times {k} is {want} against {tuple(shape_hi)}. The fit reads no "
             "offset between the two mosaics, so put them on one nested pair "
             "of grids first (crop or pad, without resampling)."

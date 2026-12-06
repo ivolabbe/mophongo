@@ -1860,7 +1860,8 @@ def flag_saturated_segments(
         returned.
     fit_table
         Table from :func:`mophongo.saturate.repair_saturated_holes`.
-        Required columns: ``xc, yc, amplitude``; optional ``ok``
+        Required columns: ``xc, yc, amplitude``; optional ``id`` (unique
+        per star; the 1-based row number when absent), ``ok``
         (only ``ok=True`` rows are used), ``shift_x, shift_y``
         (added to ``xc, yc`` for the model centre), and ``r_in, r_out``
         (repair geometry, used to bound the core fill).
@@ -1948,13 +1949,19 @@ def flag_saturated_segments(
 
     has_shift = ("shift_x" in fit_table.colnames
                  and "shift_y" in fit_table.colnames)
+    # one key per star: its id, or its row number when the table has no ids
+    fit_ids = (np.asarray(fit_table["id"], dtype=int)
+               if "id" in fit_table.colnames
+               else np.arange(1, len(fit_table) + 1))[ok_mask]
+    if len(np.unique(fit_ids)) != len(fit_ids):
+        raise ValueError("fit_table ids must be unique (one row per star)")
 
     # label -> (model_flux, fit_id) of the star claiming it most strongly
     claims: dict[int, tuple[float, int]] = {}
     star_windows: dict[int, tuple[int, int, int, int]] = {}
     star_centres: dict[int, tuple[float, float]] = {}
     log_rows: list[tuple] = []
-    for row in fit_table[ok_mask]:
+    for fit_id, row in zip(fit_ids.tolist(), fit_table[ok_mask]):
         amp = float(row[amplitude_col])
         if not np.isfinite(amp) or amp <= 0:
             continue
@@ -1963,7 +1970,6 @@ def flag_saturated_segments(
         if has_shift:
             xc += float(row["shift_x"])
             yc += float(row["shift_y"])
-        fit_id = int(row["id"]) if "id" in fit_table.colnames else -1
 
         # Stamp window on the image grid, clipped to the bounds.
         y0 = int(round(yc)) - sh // 2
@@ -2070,8 +2076,7 @@ def flag_saturated_segments(
         #     that belonged to (now zeroed) flagged wing segments.
         star_geom: dict[int, tuple[float, float, float, float]] = {}
         if all(c in fit_table.colnames for c in ("r_in", "r_out")):
-            for row in fit_table[ok_mask]:
-                fid = int(row["id"]) if "id" in fit_table.colnames else -1
+            for fid, row in zip(fit_ids.tolist(), fit_table[ok_mask]):
                 xg = float(row["xc"]) + (float(row["shift_x"]) if has_shift else 0.0)
                 yg = float(row["yc"]) + (float(row["shift_y"]) if has_shift else 0.0)
                 star_geom[fid] = (yg, xg, float(row["r_in"]), float(row["r_out"]))

@@ -317,3 +317,88 @@ def test_plot_bg_default_nbin_uses_catalog_nbin() -> None:
     finally:
         plt.close(fig)
         plt.close(fig4)
+
+
+# ---------------------------------------------------------------------------
+# F023 flag_saturated_segments keys stars by fit-table row
+# ---------------------------------------------------------------------------
+
+
+def _two_star_scene() -> tuple[np.ndarray, np.ndarray, Table, np.ndarray, Table]:
+    """Two stars 190 px apart, each with an unlabelled core and a wing ring
+    split into two labels (11, 12 and 21, 22).
+    """
+    n, sig = 256, 3.0
+    stars = [(60.0, 60.0), (190.0, 195.0)]  # (y, x)
+    yy, xx = np.indices((n, n))
+    sci = np.zeros((n, n))
+    seg = np.zeros((n, n), dtype=np.int32)
+    ids, xs, ys = [], [], []
+    for k, (yc, xc) in enumerate(stars):
+        r = np.hypot(yy - yc, xx - xc)
+        sci += 1000.0 * np.exp(-0.5 * (r / sig) ** 2) / (2 * np.pi * sig**2)
+        ring = (r > 4) & (r <= 12)
+        a, b = 10 * (k + 1) + 1, 10 * (k + 1) + 2
+        seg[ring & (xx >= xc)] = a
+        seg[ring & (xx < xc)] = b
+        ids += [a, b]
+        xs += [xc + 8, xc - 8]
+        ys += [yc, yc]
+    sci += np.random.default_rng(1).normal(0, 0.01, sci.shape)
+    cat = Table({"id": ids, "x": xs, "y": ys})
+    c = 30
+    sy, sx = np.indices((2 * c + 1, 2 * c + 1))
+    stamp = np.exp(-0.5 * (np.hypot(sy - c, sx - c) / sig) ** 2)
+    stamp /= stamp.sum()
+    fit = Table(
+        {
+            "xc": [s[1] for s in stars],
+            "yc": [s[0] for s in stars],
+            "amplitude": [1000.0, 1000.0],
+            "r_in": [5.0, 5.0],
+            "r_out": [12.0, 12.0],
+        }
+    )
+    return sci, seg, cat, stamp, fit
+
+
+def _flag(fit: Table) -> tuple[Table, np.ndarray, Table]:
+    sci, seg, cat, stamp, _ = _two_star_scene()
+    return mcat.flag_saturated_segments(
+        cat, seg, fit, sci=sci, psf_stamp=stamp, sky_noise=0.01, zero_segments=False
+    )
+
+
+def test_flag_saturated_segments_without_id_column_keeps_stars_apart() -> None:
+    """F023: without an id column every star was keyed -1, so both stars got one
+    group id and the first star's repaired core was left unlabelled.
+    """
+    fit = _two_star_scene()[4]
+    new_cat, new_seg, log = _flag(fit)
+
+    flags = dict(zip(new_cat["id"].tolist(), new_cat["FLAG_SATURATED_TMPL"].tolist()))
+    assert flags == {11: 11, 12: 11, 21: 21, 22: 21}
+    assert int(new_seg[60, 60]) == 11 and int(new_seg[190, 195]) == 21
+    assert len(set(log["fit_id"].tolist())) == 2
+
+
+def test_flag_saturated_segments_rejects_repeated_fit_ids() -> None:
+    """F023: repeated ids among the ok rows merged distinct stars silently."""
+    fit = _two_star_scene()[4]
+    fit["id"] = [1, 1]
+    with pytest.raises(ValueError, match="unique"):
+        _flag(fit)
+
+
+def test_flag_saturated_segments_unique_ids_match_id_less_result() -> None:
+    """F023: with unique ids (what repair_saturated_holes writes) the products
+    equal those of the same table keyed by row number.
+    """
+    fit = _two_star_scene()[4]
+    fit_ids = fit.copy()
+    fit_ids["id"] = [7, 9]
+    cat_a, seg_a, _ = _flag(fit_ids)
+    cat_b, seg_b, _ = _flag(fit)
+
+    assert np.array_equal(cat_a["FLAG_SATURATED_TMPL"], cat_b["FLAG_SATURATED_TMPL"])
+    assert np.array_equal(seg_a, seg_b)

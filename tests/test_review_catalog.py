@@ -215,3 +215,27 @@ def test_from_fits_takes_header_from_the_image_hdu(tmp_path: Path, primary_wcs: 
     sky = wcs.pixel_to_world(np.asarray(cat.table["x"]), np.asarray(cat.table["y"]))
     np.testing.assert_allclose(cat.table["ra"], sky.ra.deg, atol=1e-9)
     np.testing.assert_allclose(cat.table["dec"], sky.dec.deg, atol=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# F018 Catalog.run without detections / with estimate_background alone
+# ---------------------------------------------------------------------------
+
+
+def test_run_on_a_blank_field_raises_a_clear_error() -> None:
+    """F018: detect_sources returns None on a blank field and run() failed with
+    ``AttributeError: 'NoneType' object has no attribute 'data'``.
+    """
+    sci = _gauss_image((64, 64), [], noise=1.0, seed=3)
+    for params in ({}, {"dilate_segmap": 0}):
+        with pytest.raises(ValueError, match="no sources detected"):
+            Catalog(sci, np.ones_like(sci), params=params).run()
+
+
+def test_run_with_estimate_background_alone_names_the_missing_flag() -> None:
+    """F018: estimate_background=True without estimate_ivar or ivar left ivar
+    unset, and run() failed with an unexplained TypeError from np.sqrt(None).
+    """
+    sci = _gauss_image((96, 96), [(48.0, 48.0, 5.0)])
+    with pytest.raises(ValueError, match="estimate_ivar"):
+        Catalog(sci, np.full_like(sci, 1e6), estimate_background=True).run()

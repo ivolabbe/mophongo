@@ -1068,6 +1068,12 @@ class Catalog:
             threshold=float(self.params["detect_threshold"]),
             npixels=self.params["detect_npixels"],
         )
+        if segmap is None:  # photutils returns None when nothing is detected
+            raise ValueError(
+                "Catalog: no sources detected above detect_threshold="
+                f"{self.params['detect_threshold']} with detect_npixels="
+                f"{self.params['detect_npixels']}"
+            )
         # Dilate the segmentation map to include more pixels
         if self.params["dilate_segmap"] > 0:
             print(f"Dilating segmentation map with size {self.params['dilate_segmap']}")
@@ -1124,6 +1130,12 @@ class Catalog:
 
         else:  # assume wht is inverse variance
             self.ivar = self.wht
+
+        if self.ivar is None:
+            raise ValueError(
+                "Catalog: estimate_background=True leaves ivar unset; "
+                "set estimate_ivar=True as well, or pass ivar"
+            )
 
         if self.segmap is None:
             self._detect()

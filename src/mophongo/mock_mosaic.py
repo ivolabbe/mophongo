@@ -991,8 +991,8 @@ class MockMosaic:
         fam = _family_of(filter_name)
         up = filter_name.upper()
         if fam == "miri":
-            return f"UDS_MIRI_{up}_OS4_GRID1"
-        return f"UDS_NRC.._{up}_OS4_GRID1"
+            return f"STDPSF_MIRI_{up}_FOV8_GRID1_OS4"
+        return f"STDPSF_NRC.._{up}_FOV4_GRID1_OS4"
 
     def load_drizzle_psfs(self, paths: dict[str, dict],
                           psf_dir: Path | str | None = None,
@@ -1009,6 +1009,11 @@ class MockMosaic:
             pat = override.get(filt) or self._stpsf_pattern_for(filt)
             dp.load_jwst_stdpsf(local_dir=str(d), filter_pattern=pat,
                                 verbose=False)
+            if not dp.epsf_obj.epsf:
+                raise FileNotFoundError(
+                    f"no ePSF grid matches {pat!r} for {filt} in {d}; "
+                    f"pass stpsf_patterns or MockMosaic.stpsf_patterns"
+                )
             dpsfs[filt] = dp
             patterns[filt] = pat
         self._dpsfs = dpsfs

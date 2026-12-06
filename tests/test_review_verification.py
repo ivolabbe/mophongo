@@ -1,0 +1,301 @@
+"""Regression tests for the verification-harness and mock findings of the
+2026-12-06 pre-release review (src/mophongo/verification.py and
+src/mophongo/mock_mosaic.py).
+
+Everything here runs on small synthetic inputs: tiny stand-in STDPSF grid
+files, 256 x 256 MIRI mosaics, stand-in DrizzlePSF objects with Gaussian
+PSFs, and a 256 x 256 / 128 x 128 nested image pair for the scenario runner.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+from astropy.wcs import WCS
+from photutils.aperture import CircularAperture
+from shapely.geometry import Polygon, box
+
+from mophongo import mock_mosaic as mm
+from mophongo import verification as ver
+from mophongo.fit import FitConfig
+from mophongo.psf_map import PSFRegionMap
+from mophongo.utils import matching_kernel
+
+REPO = Path(__file__).resolve().parents[1]
+RA0, DEC0 = 34.5, -5.2
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+def _gauss(n: int, sigma: float, x0: float | None = None, y0: float | None = None) -> np.ndarray:
+    """Unit-sum circular Gaussian on an n x n grid (default center: stamp center)."""
+    yy, xx = np.mgrid[:n, :n]
+    x0 = (n - 1) / 2.0 if x0 is None else x0
+    y0 = (n - 1) / 2.0 if y0 is None else y0
+    g = np.exp(-0.5 * ((xx - x0) ** 2 + (yy - y0) ** 2) / sigma**2)
+    return g / g.sum()
+
+
+def _write_grid(path: Path) -> None:
+    """Write a minimal one-PSF STDPSF grid file that the loader accepts."""
+    hdr = fits.Header()
+    hdr["NXPSFS"] = 1
+    hdr["NYPSFS"] = 1
+    hdr["OVERSAMP"] = 4
+    fits.writeto(path, _gauss(41, 4.0)[None].astype(np.float32), hdr, overwrite=True)
+
+
+def _miri_mock(out: Path, frames: dict[str, list], **kwargs) -> mm.MockMosaic:
+    """A 256 x 256 MIRI-only mock at 80 mas (no ePSF grids needed to write it)."""
+    return mm.MockMosaic(
+        out_dir=out,
+        center_radec=(RA0, DEC0),
+        miri_frames=frames,
+        mosaic_pscale="miri",
+        mosaic_npix=(256, 256),
+        mosaic_crpix=(128.5, 128.5),
+        **kwargs,
+    )
+
+
+def _fake_psf_at_source(sizes: dict[str, int], sigma: float = 1.5):
+    """Stand-in for ``MockMosaic.get_filter_psf_radec``.
+
+    Returns unit-sum Gaussians centered on the source position inside the
+    stamp, as the real drizzled stamps are: the stamp's lower-left mosaic
+    index is ``ceil(pos - size / 2)``.
+    """
+
+    def fake(self, filter_name, dpsf, positions, *, filter_pattern=None, size=None, verbose=False):
+        n = sizes[filter_name]
+        wcs = self._paths[filter_name]["wcs"]
+        ra, dec = np.asarray(positions, dtype=float).T
+        x, y = wcs.wcs_world2pix(ra, dec, 0)
+        x0 = x - np.ceil(x - n / 2.0)
+        y0 = y - np.ceil(y - n / 2.0)
+        return np.stack([_gauss(n, sigma, xi, yi) for xi, yi in zip(x0, y0)])
+
+    return fake
+
+
+def _inject(mock: mm.MockMosaic, paths: dict, xy: np.ndarray, **kwargs) -> Table:
+    """Inject sources at F770W mosaic pixel positions ``xy``."""
+    from mophongo.psf import DrizzlePSF
+
+    dpsfs = {f: DrizzlePSF(driz_image=str(p["fits"]), csv_file=str(p["csv"])) for f, p in paths.items()}
+    ra, dec = paths["f770w"]["wcs"].wcs_pix2world(xy[:, 0], xy[:, 1], 0)
+    return mock.inject_point_sources(
+        paths, dpsfs, n=len(xy), positions_radec=(np.asarray(ra), np.asarray(dec)), seed=1, **kwargs
+    )
+
+
+# ---------------------------------------------------------------------------
+# F196: default ePSF patterns
+# ---------------------------------------------------------------------------
+
+
+def test_default_stpsf_patterns_load_grids_in_the_current_naming(tmp_path):
+    """F196: the default patterns of MockMosaic and of the verification
+    harness must match grids written in the current ``..._GRID1_OS4`` order."""
+    psf_dir = tmp_path / "psf"
+    psf_dir.mkdir()
+    for name in (
+        "STDPSF_MIRI_F770W_FOV8_GRID1_OS4",
+        "STDPSF_NRCA5_F444W_FOV4_GRID1_OS4",
+        "STDPSF_NRCB5_F444W_FOV4_GRID1_OS4",
+    ):
+        _write_grid(psf_dir / f"{name}.fits")
+    mock = mm.MockMosaic(
+        out_dir=tmp_path / "mock",
+        center_radec=(RA0, DEC0),
+        nircam_lw_frames={"f444w": [mm.Pointing(RA0, DEC0, 0.0)]},
+        miri_frames={"f770w": [mm.Pointing(RA0, DEC0, 0.0)]},
+        mosaic_pscale="miri",
+        mosaic_npix=(128, 128),
+        mosaic_crpix=(64.5, 64.5),
+    )
+    paths = mock.write()
+
+    dpsfs = mock.load_drizzle_psfs(paths, psf_dir=psf_dir)
+    loaded = {f: sorted(d.epsf_obj.epsf) for f, d in dpsfs.items()}
+    assert loaded["f770w"] == ["STDPSF_MIRI_F770W_FOV8_GRID1_OS4"], loaded
+    assert loaded["f444w"] == [
+        "STDPSF_NRCA5_F444W_FOV4_GRID1_OS4",
+        "STDPSF_NRCB5_F444W_FOV4_GRID1_OS4",
+    ], loaded
+
+    harness = {"f444w": ver.DEFAULT_F444W_PATTERN, "f770w": ver.DEFAULT_F770W_PATTERN}
+    dpsfs = mock.load_drizzle_psfs(paths, psf_dir=psf_dir, stpsf_patterns=harness)
+    assert all(d.epsf_obj.epsf for d in dpsfs.values()), {f: list(d.epsf_obj.epsf) for f, d in dpsfs.items()}
+
+
+def test_load_drizzle_psfs_fails_early_when_no_grid_matches(tmp_path):
+    """F196: a pattern that matches no file stops at load time with a clear
+    error, not later with a KeyError inside source injection."""
+    psf_dir = tmp_path / "psf"
+    psf_dir.mkdir()
+    _write_grid(psf_dir / "STDPSF_MIRI_F770W_OS4_GRID1.fits")  # legacy token order
+    mock = _miri_mock(tmp_path / "mock", {"f770w": [mm.Pointing(RA0, DEC0, 0.0)]})
+    paths = mock.write()
+    with pytest.raises(FileNotFoundError, match="F770W"):
+        mock.load_drizzle_psfs(paths, psf_dir=psf_dir)
+
+
+# ---------------------------------------------------------------------------
+# F015, F198: build_wiener_psf_maps on stand-in DrizzlePSF objects
+# ---------------------------------------------------------------------------
+
+_S = 60.0 / 3600.0  # 60 arcsec squares
+
+
+class _FakeDPSF:
+    """Stand-in DrizzlePSF: footprints plus a PSF whose width depends on position."""
+
+    def __init__(self, footprint: dict, sigma_of) -> None:
+        self.footprint = footprint
+        self.driz_footprint = box(RA0 - 2 * _S, DEC0 - 2 * _S, RA0 + 2 * _S, DEC0 + 2 * _S)
+        self.driz_header = {}
+        self.epsf_obj = SimpleNamespace(load_jwst_stdpsf=lambda **kw: None)
+        self._sigma_of = sigma_of
+
+    def get_driz_cutout(self, ra, dec, size=None, recenter=False):
+        return SimpleNamespace(wcs=None)
+
+    def get_psf(self, ra, dec, **kw):
+        return _gauss(41, self._sigma_of(ra, dec))
+
+
+def _rms_width(p: np.ndarray) -> float:
+    yy, xx = np.mgrid[: p.shape[0], : p.shape[1]]
+    return float(np.sqrt((p * (xx - p.shape[1] // 2) ** 2).sum() / p.sum()))
+
+
+
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# F195, F197: run_pipeline_extension_scenario
+# ---------------------------------------------------------------------------
+
+
+
+
+
+
+def _scenario_pair(
+    out: Path, *, uncovered_cols: int = 0, sig_lo: float = 0.05
+) -> tuple[dict, Table, ver.WienerPSFMaps]:
+    """Nested 256 x 256 (40 mas) / 128 x 128 (80 mas) pair with Gaussian PSFs.
+
+    ``uncovered_cols`` low-resolution columns on the left get zero data and
+    zero weight, as outside a MIRI footprint; the sources are placed to the
+    right of them. ``sig_lo`` is the low-resolution pixel noise.
+    """
+    rng = np.random.default_rng(3)
+    nh, nl = 256, 128
+
+    def make_wcs(n: int, pscale: float, crpix: float) -> WCS:
+        w = WCS(naxis=2)
+        w.wcs.crval = [RA0, DEC0]
+        w.wcs.crpix = [crpix, crpix]
+        w.wcs.cd = np.array([[-pscale / 3600, 0], [0, pscale / 3600]])
+        w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        w.pixel_shape = (n, n)
+        return w
+
+    w_hi, w_lo = make_wcs(nh, 0.04, 128.5), make_wcs(nl, 0.08, 64.5)
+    p_hi, p_lo40 = 4.0 / 2.355, 7.0 / 2.355
+    nsrc = 14
+    x = rng.uniform(max(40, 2 * uncovered_cols + 24), 216, nsrc)
+    y = rng.uniform(40, 216, nsrc)
+    size = rng.uniform(0.0, 1.5, nsrc)
+    flux = 10 ** rng.uniform(2.0, 3.5, nsrc)
+    sig_hi = 0.02
+    img_hi = np.zeros((nh, nh))
+    img_lo = np.zeros((nl, nl))
+    for xi, yi, si, fi in zip(x, y, size, flux):
+        img_hi += fi * _gauss(nh, np.hypot(si, p_hi), xi, yi)
+        img_lo += fi * _gauss(nl, np.hypot(si, p_lo40) / 2, (xi - 0.5) / 2, (yi - 0.5) / 2)
+    img_hi += rng.normal(0, sig_hi, img_hi.shape)
+    img_lo += rng.normal(0, sig_lo, img_lo.shape)
+    wht_lo = np.full(img_lo.shape, 1 / sig_lo**2)
+    img_lo[:, :uncovered_cols] = 0.0
+    wht_lo[:, :uncovered_cols] = 0.0
+
+    paths = {}
+    for filt, img, wht, w, ps in (
+        ("f444w", img_hi, np.full(img_hi.shape, 1 / sig_hi**2), w_hi, 0.04),
+        ("f770w", img_lo, wht_lo, w_lo, 0.08),
+    ):
+        sci = out / f"mock_{filt}_sci.fits"
+        fits.writeto(sci, img.astype(np.float32), w.to_header(), overwrite=True)
+        fits.writeto(out / f"mock_{filt}_wht.fits", wht.astype(np.float32), w.to_header(), overwrite=True)
+        paths[filt] = {"fits": sci, "pscale": ps}
+
+    truth = Table()
+    truth["id"] = np.arange(1, nsrc + 1)
+    truth["x_f444w"] = x
+    truth["y_f444w"] = y
+    truth["x_f770w"] = (x - 0.5) / 2
+    truth["y_f770w"] = (y - 0.5) / 2
+    truth["flux_f444w"] = flux
+    truth["flux_f770w"] = flux
+    truth["snr_f770w"] = flux / (sig_lo * np.sqrt(4 * np.pi) * (p_lo40 / 2))
+    truth["source_sigma_pix"] = size
+    truth["is_point_source"] = size < 0.1
+    truth["valid_f444w"] = True
+    truth["valid_f770w"] = True
+
+    corners = w_hi.wcs_pix2world([[-0.5, -0.5], [nh - 0.5, -0.5], [nh - 0.5, nh - 0.5], [-0.5, nh - 0.5]], 0)
+    poly = Polygon(corners)
+    src = _gauss(41, p_hi)
+    tgt = _gauss(41, p_lo40)
+    kern = matching_kernel(src, tgt, method="wiener", reg=1e-4, recenter=False)
+    maps = []
+    for cube, name in ((src, "F444W"), (tgt, "F770W"), (kern, "kernel")):
+        m = PSFRegionMap.from_footprints({"a": poly}, name=name)
+        m.psfs = np.asarray([cube])
+        maps.append(m)
+    psf_maps = ver.WienerPSFMaps(maps[0], maps[1], maps[2], 1e-4, np.array([1.0]), np.array([1.0]))
+    return paths, truth, psf_maps
+
+
+
+
+# ---------------------------------------------------------------------------
+# F067: diagnostic figure
+# ---------------------------------------------------------------------------
+
+
+
+
+# ---------------------------------------------------------------------------
+# F026, F025, F027, F200, F060: MockMosaic
+# ---------------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+

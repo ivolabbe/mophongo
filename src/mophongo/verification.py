@@ -1434,8 +1434,6 @@ def save_diagnostic_image(
 
     import matplotlib.pyplot as plt
 
-    n_sources = len(np.unique(segmap[np.asarray(segmap) > 0])) if segmap is not None else 5
-    cov_img = np.eye(n_sources) * 0.1
     panels = [
         (0, 0, truth, "truth", "gray", diagnostic_lupton_norm(truth)),
         (0, 1, hires, "hires", "gray", diagnostic_lupton_norm(hires)),
@@ -1491,17 +1489,11 @@ def save_diagnostic_image(
     else:
         ax_stamp.axis("off")
 
+    # No covariance reaches this function; the panel used to show a
+    # placeholder 0.1 x identity under a covariance title.
     ax_cov = axes[1, 3]
-    vmax = np.abs(cov_img).max()
-    if vmax > 0:
-        im = ax_cov.imshow(cov_img, cmap="RdBu_r", origin="lower", vmin=-vmax, vmax=vmax)
-    else:
-        im = ax_cov.imshow(cov_img, cmap="gray", origin="lower")
-    ax_cov.set_title(f"Covariance Matrix ({cov_img.shape[0]}x{cov_img.shape[1]})")
-    ax_cov.set_xlabel("Source Index")
-    ax_cov.set_ylabel("Source Index")
-    cbar = fig.colorbar(im, ax=ax_cov, fraction=0.046, pad=0.04)
-    cbar.set_label("Covariance", rotation=270, labelpad=15)
+    ax_cov.axis("off")
+    ax_cov.text(0.5, 0.5, "covariance not available", ha="center", va="center", transform=ax_cov.transAxes)
 
     if caption:
         fig.text(0.01, 0.012, fill(caption, width=150), fontsize=8, ha="left", va="bottom")

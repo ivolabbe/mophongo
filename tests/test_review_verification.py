@@ -360,6 +360,23 @@ def test_resid_std_over_noise_ignores_pixels_without_coverage(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_diagnostic_image_has_no_placeholder_covariance_panel(monkeypatch, tmp_path):
+    """F067: the last panel must not show a made-up 0.1 x identity labelled
+    'Covariance Matrix'; an empty segmap must not crash the figure."""
+    import matplotlib.pyplot as plt
+
+    figures = []
+    monkeypatch.setattr(plt, "close", lambda fig=None: figures.append(fig))
+    img = np.random.default_rng(0).normal(size=(32, 32))
+    for segmap in (np.zeros((32, 32), dtype=int), np.pad(np.ones((4, 4), dtype=int), 14)):
+        ver.save_diagnostic_image(
+            tmp_path / "diag.png", img, img, img, img, img, segmap=segmap, dpi=40
+        )
+    for fig in figures:
+        ax_cov = fig.axes[7]
+        assert not ax_cov.images
+        assert "Covariance" not in ax_cov.get_title()
+        assert all("Covariance" not in a.get_title() for a in fig.axes)
 
 
 # ---------------------------------------------------------------------------

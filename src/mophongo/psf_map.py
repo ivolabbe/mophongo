@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Hashable
 import re
 import os
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -65,6 +66,17 @@ class PSFRegionMap:
     _ee_rlim = None
     _r_lim = float("nan")
 
+    def __setattr__(self, name: str, value: object) -> None:
+        """Invalidate the encircled-energy cache when ``psfs`` or ``pscale`` is assigned.
+
+        Comparing ``id(self.psfs)`` with the id at the last measurement missed
+        a replacement whenever the new array took the freed address of the
+        measured one, and a change of ``pscale`` (which sets ``r_lim``).
+        """
+        object.__setattr__(self, name, value)
+        if name in ("psfs", "pscale"):
+            object.__setattr__(self, "_ee_src", None)
+
     # ------------------------------------------------------------------
     # orientation helper
     # ------------------------------------------------------------------
@@ -115,7 +127,7 @@ class PSFRegionMap:
         if self.psfs is not None and np.asarray(self.psfs).dtype != np.float32:
             self.psfs = np.asarray(self.psfs, dtype=np.float32)
         self._rebuild_spatial_index()
-        self._ee_src: int | None = None
+        self._ee_src: bool | None = None
         self.refresh_ee()
 
     def _rebuild_spatial_index(self) -> None:
@@ -286,8 +298,8 @@ class PSFRegionMap:
         """
         Create a PSFRegionMap from a GeoJSON file written by :meth:`to_file`.
 
-        If a FITS file with the same base name (``.geojson`` replaced by
-        ``.fits``) exists, its data become ``psfs``; otherwise a warning is
+        If a FITS file with the same base name (the file's extension replaced
+        by ``.fits``) exists, its data become ``psfs``; otherwise a warning is
         logged and ``psfs`` stays ``None``. The map's ``name`` is set to the
         file's base name. ``pscale`` is recovered from the column
         :meth:`to_file` writes, or stays at the constructor default for a map
@@ -303,13 +315,13 @@ class PSFRegionMap:
             (for example ``pscale``, which then wins over the stored column).
         """
         from astropy.io import fits
-        # str(): a Path would take .replace below as the rename method
+        # str(): the name and the sidecar below are handled as strings
         geojson_path = str(geojson_path)
         regions_gdf = gpd.read_file(geojson_path)
 
         # load PSFs if available
         psfs = None
-        psfs_file = geojson_path.replace('.geojson', '.fits')
+        psfs_file = str(Path(geojson_path).with_suffix(".fits"))
         if os.path.exists(psfs_file):
             # __post_init__ narrows this to float32; see the note there
             psfs = fits.getdata(psfs_file)
@@ -473,6 +485,12 @@ class PSFRegionMap:
                     })
         else:
             raise TypeError("overlay_with: 'other' must be a PSFRegionMap or a shapely Polygon.")
+        if not overlays:
+            other_name = other.name if isinstance(other, PSFRegionMap) else "the polygon"
+            raise ValueError(
+                f"overlay_with: {self.name!r} and {other_name!r} do not overlap; check "
+                "that the footprints (or the hi-res and lo-res mosaics) cover the same sky"
+            )
 
         # Build GeoDataFrame. Carry the source CRS: these polygons are the sky
         # footprints of the map they came from, and a frame built without one
@@ -1075,8 +1093,9 @@ class PSFRegionMap:
     def refresh_ee(self) -> None:
         """Measure the encircled energy of every stamp in ``psfs``.
 
-        Called once when the map is constructed and again whenever ``psfs`` is
-        replaced, so the lookups below are a single array index.  The values
+        Called once when the map is constructed and again on the first read
+        after ``psfs`` or ``pscale`` is assigned, so the lookups below are a
+        single array index; an edit made in place needs an explicit call.  The values
         are derived from the stamps themselves rather than stored alongside
         them, which means the drizzle kernel, any edge taper and any
         broadening are already inside the sum.  For absolutely calibrated
@@ -1094,11 +1113,11 @@ class PSFRegionMap:
         self._ee_box = ee["ee_box"]
         self._ee_rlim = ee["ee_circ"]
         self._r_lim = float(ee["r_circ"])
-        self._ee_src = id(self.psfs)
+        self._ee_src = True  # measured; __setattr__ resets it
 
     def _ee_arrays(self) -> None:
-        """Recompute only if ``psfs`` was replaced since the last measurement."""
-        if self._ee_src != id(self.psfs):
+        """Recompute only if ``psfs`` or ``pscale`` was assigned since the last measurement."""
+        if self._ee_src is None:
             self.refresh_ee()
         if self._ee_box is None:
             raise ValueError(
@@ -1277,10 +1296,18 @@ class PSFRegionMap:
         # can report a radius in arcsec, and a map that has to guess it silently
         # mis-sizes everything measured off the growth curve.
         regions = regions.assign(pscale=float(self.pscale))
+        # the stamps go beside the regions, under the same name with .fits;
+        # a region file named .fits would be overwritten by them
+        sidecar = Path(filename).with_suffix(".fits")
+        if self.psfs is not None and sidecar == Path(filename):
+            raise ValueError(
+                f"to_file: {filename} would be overwritten by the stamp cube "
+                f"{sidecar.name}; give the region file another extension"
+            )
         regions.to_file(filename, driver=driver)
         # Save PSFs if present
         if self.psfs is not None:
-            fits.writeto(str(filename).replace('.geojson', '.fits'), self.psfs, overwrite=True)
+            fits.writeto(str(sidecar), self.psfs, overwrite=True)
 
 
 # ────────────────────────────────────────────────────────────────────

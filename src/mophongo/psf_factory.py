@@ -77,14 +77,15 @@ def _detect_telescope(filename: str) -> str:
 # Date selection
 # ──────────────────────────────────────────────────────────────────────────
 def _modal_mjd(mjd: np.ndarray, span: float = 5.0) -> float:
-    """Centre of the densest ``span``-day window in ``mjd``."""
+    """Median MJD of the frames in the densest ``span``-day window in ``mjd``."""
     arr = np.sort(np.asarray(mjd, dtype=float))
     best_cnt, best_i = 0, 0
     for i, v in enumerate(arr):
         cnt = np.searchsorted(arr, v + span) - i
         if cnt > best_cnt:
             best_cnt, best_i = cnt, i
-    return float(arr[best_i] + span / 2)
+    # the window starts at an observation, so its midpoint lies after the data
+    return float(np.median(arr[best_i:best_i + best_cnt]))
 
 
 def _cluster_mjds(mjd: np.ndarray, delta_day: float = 2.0) -> list[float]:
@@ -124,7 +125,7 @@ def dates_from_csv(
     mode
         One of:
 
-        * ``'modal'``  -- centre of densest ``span``-day window (1 date)
+        * ``'modal'``  -- median of the frames in the densest ``span``-day window (1 date)
         * ``'median'`` / ``'mean'`` -- summary statistic (1 date)
         * ``'cluster'`` -- minimum number of dates such that every frame is
           within ``delta_day`` of some date (greedy 1-D interval cover)

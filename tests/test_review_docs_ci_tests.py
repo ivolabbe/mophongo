@@ -69,8 +69,56 @@ def _section(lines: list[str], start: str, stop: str) -> list[str]:
     return out
 
 
+@pytest.mark.parametrize(
+    "start, stop, classes",
+    [
+        ("## `RunConfig`", "### The `psf` block", (RunConfig,)),
+        ("### The `psf` block", "### Per-frame WCS CSVs", (PsfConfig,)),
+        ("## `FitConfig` reference", "## Caching", (FitConfig, PhotConfig)),
+    ],
+)
+def test_pipeline_config_reference_matches_the_config_classes(start, stop, classes):
+    """F073, F074: every key the config reference of docs/pipeline.md lists is
+    a field, its documented default is the code's, and no field is missing."""
+    lines = _section((DOCS / "pipeline.md").read_text().splitlines(), start, stop)
+    documented: set[str] = set()
+    problems = []
+    for line in lines:
+        m = _BULLET.match(line)
+        if not m:
+            continue
+        for name in re.findall(r"`([a-z_0-9]+)`", m.group(1)):
+            documented.add(name)
+            owner = next((c for c in classes if name in {f.name for f in fields(c)}), None)
+            if owner is None:
+                problems.append(f"`{name}` is not a field of {[c.__name__ for c in classes]}")
+            elif m.group(2) is not None and not _equal(_literal(m.group(2)), _default(owner, name)):
+                problems.append(f"`{name}`: documented default {m.group(2)}, code {_default(owner, name)!r}")
+    if FitConfig in classes:
+        documented.add("phot")  # the phot block has its own paragraph
+    for cls in classes:
+        missing = [f.name for f in fields(cls) if f.name not in documented]
+        if missing:
+            problems.append(f"{cls.__name__} fields not documented: {missing}")
+    assert not problems, "\n".join(problems)
 
 
+def test_fitting_reference_defaults_match_fitconfig():
+    """F074: the defaults in the FitConfig table of docs/fitting.md are the
+    code's (scene_max_size read 800, the default is 1000)."""
+    row = re.compile(r"^\| `([a-z_0-9]+)` \| `[^|]*(?:\\\|[^|]*)*` \| `(.*?)` \|")
+    known = {f.name for f in fields(FitConfig)}
+    problems, checked = [], 0
+    for line in (DOCS / "fitting.md").read_text().splitlines():
+        m = row.match(line)
+        if not m or m.group(1) not in known:
+            continue
+        checked += 1
+        documented, code = _literal(m.group(2)), _default(FitConfig, m.group(1))
+        if not _equal(documented, code):
+            problems.append(f"`{m.group(1)}`: documented {m.group(2)}, code {code!r}")
+    assert checked > 20
+    assert not problems, "\n".join(problems)
 
 
 def _quickstart_configs() -> list[str]:

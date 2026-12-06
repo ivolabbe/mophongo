@@ -2525,8 +2525,11 @@ class Pipeline:
         xs: list[np.ndarray] = []
         for y0 in range(0, ny, band):
             y1 = min(y0 + band, ny)
-            changed = sci_new[y0:y1] != sci0[y0:y1]
-            changed |= wht_new[y0:y1] != wht0[y0:y1]
+            # NaN != NaN: a pixel NaN before and after the repair is no change
+            a, b = sci_new[y0:y1], sci0[y0:y1]
+            changed = (a != b) & ~(np.isnan(a) & np.isnan(b))
+            a, b = wht_new[y0:y1], wht0[y0:y1]
+            changed |= (a != b) & ~(np.isnan(a) & np.isnan(b))
             changed |= seg_new[y0:y1] != seg0[y0:y1]
             by, bx = np.nonzero(changed)
             if by.size:
@@ -2598,8 +2601,9 @@ class Pipeline:
                         return None
                 patches = Table(hdul["PATCHES"].data)
                 flags = Table(hdul["FLAGS"].data)
-        except (OSError, KeyError, ValueError) as exc:
+        except (OSError, KeyError, ValueError, TypeError) as exc:
             # truncated or half-written file, or one missing its tables
+            # (astropy raises TypeError on table data cut short)
             logger.warning(
                 "repair cache %s is unreadable (%s: %s); re-running repair",
                 path.name, type(exc).__name__, exc,
@@ -3755,6 +3759,14 @@ class Pipeline:
 
         if self.table is None:
             raise RuntimeError("run() first")
+        if self.scenes is None:
+            # load_fit restores no scene objects: going on would rewrite the
+            # fit table without SCENES and the templates table with id_scene
+            # 0, then fail in the scene loop below
+            raise RuntimeError(
+                "write_outputs needs the scenes of run(); a fit restored with "
+                "load_fit has none, and its tables would be rewritten without them"
+            )
         cfg = self.run_config
         stem = self.out_dir / cfg.name
         # residual is on the hi-res reference grid (upsample path)
@@ -4238,6 +4250,25 @@ class Pipeline:
                 raise ValueError(
                     f"stamps file {path.name} grids do not match the loaded "
                     "images; stale file? Delete it to regenerate."
+                )
+            # The stamps are written last, and only with save_stamps, so a
+            # later fit in this out_dir that stopped in the figure loop or ran
+            # without stamps leaves an earlier fit's file beside its own
+            # tables. The template table is written early, from the same
+            # templates in the same order.
+            ttab = getattr(self, "template_table", None)
+            if ttab is not None and not (
+                len(ttab) == len(src)
+                and np.array_equal([int(r["id"]) for r in src],
+                                   np.asarray(ttab["id"], int))
+                and np.allclose([float(r["flux"]) for r in src],
+                                np.asarray(ttab["flux"], float),
+                                rtol=1e-5, atol=0, equal_nan=True)
+            ):
+                raise ValueError(
+                    f"stamps file {path.name} does not match "
+                    f"{self.f_templates.name}; written by an earlier fit? "
+                    "Delete it to regenerate."
                 )
             buf_hi = np.zeros(shape_hi, dtype=np.float32)
             buf_lo = np.zeros(shape_lo, dtype=np.float32)
@@ -6182,7 +6213,7 @@ class Pipeline:
                 "released the detection-band weight map; memory: %.1f GB", memory()
             )
 
-        residuals: list[np.ndarray] = []
+        self.residuals: list[np.ndarray] = []
         self.all_templates: list[Template] = []
         self.all_scenes: list[Scene] = []
         self.fit_bin_factors: list[int] = []
@@ -6401,16 +6432,11 @@ class Pipeline:
                 weights=weights_i,
             )
 
-            # Last read of the band's inverse variance: the aperture errors
-            # above. Nothing after this point -- write_outputs -- touches it
-            # except the scene figures, so a run that draws none can drop it
-            # here already; write_outputs releases it for the rest, after the
-            # figures and before the stamps. Holding it through the aperture
-            # pass does not raise the peak: it was already alive next to the
-            # residual when the predicted errors were computed.
-            if not self._scene_pixels_needed():
-                weights_i = None
-                self._release_scene_weights(scenes)
+            # Last read of the band's inverse variance in run(): the aperture
+            # errors above. The scenes keep it for write_outputs, whose scene
+            # tables need it for chi2_dof (NaN without it) with or without
+            # scene figures; write_outputs releases it after the figures and
+            # before the stamps.
 
             self.residuals.append(res)
             #            self.fit.append(fitter)

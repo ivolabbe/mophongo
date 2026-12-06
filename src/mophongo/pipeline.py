@@ -5208,11 +5208,11 @@ class Pipeline:
         always in arcsec, since that is what the PSF stamp measures.
         """
         diam = None
-        if isinstance(cfg.phot.aperture_diam, (int, float)):
+        if isinstance(cfg.phot.aperture_diam, (int, float, np.integer, np.floating)):
             diam = float(cfg.phot.aperture_diam)
-        elif isinstance(cfg.phot.aperture_diam, np.ndarray):
-            # array corresponds to images[1:], so use [idx-1]
-            if cfg.phot.aperture_diam.size != (len(self.images) - 1):
+        elif isinstance(cfg.phot.aperture_diam, (np.ndarray, list, tuple)):
+            # array (or the list a JSON config gives) corresponds to images[1:], so use [idx-1]
+            if np.size(cfg.phot.aperture_diam) != (len(self.images) - 1):
                 raise ValueError("aperture_diam array must have len(images)-1 elements")
             diam = float(cfg.phot.aperture_diam[idx - 1])  # idx>=1 by construction here
 

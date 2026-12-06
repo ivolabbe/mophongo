@@ -113,3 +113,31 @@ def test_missing_weight_map_gives_unit_weight_errors(field, which):
     table, _, _ = _run(field, weights=weights)
     for col in ("flux_1", "err_1", "err_pred_1"):
         np.testing.assert_allclose(table[col], ref[col], rtol=1e-6, err_msg=col)
+
+
+# --------------------------------------------------------------------------
+# F046: a per-band aperture_diam list (the only form JSON can give) is used
+# --------------------------------------------------------------------------
+def _stub_pipeline() -> pipeline.Pipeline:
+    psf = PSF.gaussian(101, fwhm=6.0).array
+    shape = psf.shape
+    w = WCS(naxis=2)
+    w.wcs.crpix = [shape[1] / 2, shape[0] / 2]
+    w.wcs.cdelt = [-PSCALE / 3600.0, PSCALE / 3600.0]
+    w.wcs.crval = [150.0, 2.0]
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    return pipeline.Pipeline(
+        [np.zeros(shape), np.zeros(shape)], np.zeros(shape, dtype=np.int32),
+        psfs=[psf, psf], wcs=[w, w],
+    )
+
+
+@pytest.mark.parametrize(
+    "diam", [[0.8], (0.8,), np.float32(0.8)], ids=["list", "tuple", "float32"]
+)
+def test_aperture_diam_list_or_numpy_scalar_wins_over_aperture_ee(diam):
+    """F046: a JSON list or a numpy scalar diameter is used, not the EE aperture."""
+    pipe = _stub_pipeline()
+    cfg = FitConfig(phot={"aperture_diam": diam, "aperture_ee": 0.5, "units": "arcsec"})
+    r_pix = pipe._resolve_image_ap_radius_pix(1, cfg)
+    assert r_pix == pytest.approx(0.8 / (2.0 * PSCALE), rel=1e-6)

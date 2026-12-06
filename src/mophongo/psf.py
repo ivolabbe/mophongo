@@ -579,9 +579,6 @@ def _save_matching_kernel_window_diagnostic(
     aperture_radius: float | None = None,
 ) -> None:
     """Write a production-style diagnostic for an optimized PSF matching window."""
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     path = Path(path)
@@ -765,9 +762,6 @@ def _save_matching_kernel_regularization_diagnostic(
     target_note: str | None = None,
 ) -> None:
     """Write the standard diagnostic for a scalar-regularized matching kernel."""
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     path = Path(path)
@@ -1125,13 +1119,28 @@ class PSF:
         if search_boxsize is None:
             x_cen, y_cen = position_pix
         else:
+            # Centroid on a local crop, as get_driz_cutout does: on the full
+            # image centroid_quadratic returns NaN at large pixel indices.
+            half = int(max(np.max(search_boxsize), np.max(fit_boxsize))) + 2
+            xi = int(round(float(position_pix[0])))
+            yi = int(round(float(position_pix[1])))
+            x0, y0 = max(0, xi - half), max(0, yi - half)
+            local = data[y0:yi + half + 1, x0:xi + half + 1]
             x_cen, y_cen = centroid_quadratic(
-                data,
-                xpeak=position_pix[0],
-                ypeak=position_pix[1],
+                local,
+                xpeak=position_pix[0] - x0,
+                ypeak=position_pix[1] - y0,
                 fit_boxsize=fit_boxsize,
                 search_boxsize=search_boxsize,
             )
+            if np.isfinite(x_cen) and np.isfinite(y_cen):
+                x_cen, y_cen = x_cen + x0, y_cen + y0
+            else:
+                logger.warning(
+                    "centroid_quadratic returned NaN; using the supplied position %s",
+                    position_pix,
+                )
+                x_cen, y_cen = position_pix
         if verbose:
             if search_boxsize is not None:
                 print(f"original position: ({position_pix})")
@@ -1729,11 +1738,13 @@ class PSF:
 
         kernel, _ = fit_kernel_fourier(psf_hi, psf_lo, basis, method=method)
         if recenter:
-            ycen, xcen = centroid_quadratic(kernel, fit_boxsize=5)
+            # centroid_quadratic returns (x, y); the kernel center is n // 2
+            xcen, ycen = centroid_quadratic(kernel, fit_boxsize=5)
             if not np.isnan(ycen) and not np.isnan(xcen):
-                cy = (kernel.shape[0] - 1) / 2
-                cx = (kernel.shape[1] - 1) / 2
-                kernel = shift(kernel, (cy - ycen, cx - xcen), order=3, mode="nearest")
+                cy = kernel.shape[0] // 2
+                cx = kernel.shape[1] // 2
+                kernel = shift(kernel, (cy - ycen, cx - xcen), order=3,
+                               mode="constant", cval=0.0)
         return kernel
 
 
@@ -1749,11 +1760,13 @@ def psf_matching_kernel_basis(
 
     kernel, _ = fit_kernel_fourier(psf_hi, psf_lo, basis)
     if recenter:
-        cy = (kernel.shape[0] - 1) / 2
-        cx = (kernel.shape[1] - 1) / 2
-        ycen, xcen = centroid_quadratic(kernel, xpeak=cx, ypeak=cy, fit_boxsize=5)
+        # centroid_quadratic returns (x, y); the kernel center is n // 2
+        cy = kernel.shape[0] // 2
+        cx = kernel.shape[1] // 2
+        xcen, ycen = centroid_quadratic(kernel, xpeak=cx, ypeak=cy, fit_boxsize=5)
         if not np.isnan(ycen) and not np.isnan(xcen):
-            kernel = shift(kernel, (cy - ycen, cx - xcen), order=3, mode="nearest")
+            kernel = shift(kernel, (cy - ycen, cx - xcen), order=3,
+                           mode="constant", cval=0.0)
         else:
             logger.warning("Centroiding failed, kernel not recentered.")
     return kernel
@@ -1793,7 +1806,11 @@ def _read_stdpsf_grid(hdr) -> tuple[list[int], list[int]]:
 
 
 def _stdpsf_oversampling(hdr) -> int:
-    """Return the STDPSF oversampling factor, falling back to detector pixels."""
+    """Return the STDPSF oversampling factor, falling back to 4.
+
+    The fallback matches the ``oversample`` default that
+    :meth:`EffectivePSF.load_jwst_stdpsf` records and evaluation uses.
+    """
     for key in ("OVERSAMP", "OVERSAMPX"):
         value = hdr.get(key)
         if value is not None:
@@ -1801,7 +1818,7 @@ def _stdpsf_oversampling(hdr) -> int:
                 return max(1, int(round(float(value))))
             except (TypeError, ValueError):
                 pass
-    return 1
+    return 4
 
 
 def _edge_taper_window(shape: tuple[int, int], width: float) -> np.ndarray:
@@ -2104,7 +2121,8 @@ class EffectivePSF:
             self.eval_psf_type = "MIRI"
             psf_xy = self._interp_grid(epsf, filter, x, y).T
 
-        elif "NRC" in filter:
+        elif "NRC" in filter or filter in self.epsf_meta:
+            # a grid loaded by load_jwst_stdpsf has metadata, whatever its name
             self.eval_psf_type = "NRC"
             psf_xy = self._interp_grid(epsf, filter, x, y).T
         else:
@@ -2230,6 +2248,27 @@ def stamp_encircled_energy(
             # tiny negative wing pixels can make the raw sum non-monotonic
             idx = int(np.searchsorted(np.maximum.accumulate(cum), ee_fraction))
             radii.append(r_sorted[min(idx, len(r_sorted) - 1)])
+        elif ee_fraction is not None and per_stamp:
+            # keep the per-stamp array aligned with the cube
+            radii.append(np.nan)
+
+    # Encircled energy is absolute, so a stamp misses a fraction larger than
+    # the flux it holds inside r_circ (MIRI 4" stamps hold 0.85-0.92). Say so:
+    # the per-stamp r_ee is NaN there, and the scalar r_ee averages only the
+    # stamps that reach the fraction.
+    n_stamps = len(ee_circ)
+    n_miss = (
+        sum(1 for e in ee_circ if not e >= ee_fraction) if ee_fraction is not None else 0
+    )
+    if n_miss:
+        logger.warning(
+            'ee_fraction=%.3f is not enclosed within r_circ=%.3f" by %d of %d '
+            "stamps (inscribed circle holds %.4f to %.4f); %s",
+            ee_fraction, r_circ, n_miss, n_stamps, min(ee_circ), max(ee_circ),
+            "their per-stamp r_ee is NaN" if per_stamp
+            else "r_ee averages the stamps that enclose it" if n_miss < n_stamps
+            else "r_ee is NaN",
+        )
 
     if per_stamp:
         # one value per stamp, in cube order, for callers that need a per-region
@@ -2536,7 +2575,7 @@ class DrizzlePSF:
             ``size_native``.
         size_native : float, optional
             Cutout side in detector pixels; ``None`` uses the native ePSF
-            stamp size assuming 4x oversampling.
+            stamp size at the grid's recorded oversampling (4 if unknown).
         recenter : bool, optional
             Recenter on the local quadratic centroid before cutting.
         search_boxsize, fit_boxsize : int, optional
@@ -2550,15 +2589,17 @@ class DrizzlePSF:
         if size is None:
             if size_native is None:  # get from the first filter
                 first_key, first_value = next(iter(self.epsf_obj.epsf.items()))
-                # NOTE: hard-coded 4× oversampling. DET-sampled grids are upsampled
+                # NOTE: the grid's recorded oversampling, 4 if unknown. DET-sampled grids are upsampled
                 # to OS4 in examples/make_stpsfs.ipynb to fit this assumption — see
                 # the "Oversample DETECTOR-sampled PSFs to OS4" caveat there: that
                 # upsample is spline interpolation, not a true optical OS4, so
                 # drizzling via this path does not fully preserve sub-pixel phase.
-                size_native = first_value.shape[0] / 4
+                meta = getattr(self.epsf_obj, "epsf_meta", {}).get(first_key, {})
+                oversample = int(meta.get("oversample", 4))
+                size_native = first_value.shape[0] / oversample
                 if verbose:
                     print(
-                        f"Using native size {size_native} from {first_key} assuming 4x oversampling."
+                        f"Using native size {size_native} from {first_key} assuming {oversample}x oversampling."
                     )
 
             size = size_native * self.wcs[self.flt_keys[0]].pscale / self.driz_pscale
@@ -2658,8 +2699,8 @@ class DrizzlePSF:
         kernel : str, optional
             Drizzle kernel, used exactly as passed (see ``pixfrac``).
         wcs_slice : astropy.wcs.WCS, optional
-            Output WCS defining the stamp footprint; ``None`` uses the full
-            mosaic WCS.
+            Output WCS defining the stamp footprint, with ``pixel_shape`` set;
+            ``None`` uses the full mosaic WCS.
         get_extended : bool, optional
             Add the extended halo model if one is loaded for the filter.
         npix : int, optional
@@ -2678,6 +2719,8 @@ class DrizzlePSF:
         """
         if wcs_slice is None:
             wcs_slice = self.driz_wcs.copy()
+        if not hasattr(wcs_slice, "pscale"):
+            get_wcs_pscale(wcs_slice)  # drizzlepac reads output_wcs.pscale
 
         # default: adopt the filter pattern used to load the ePSF models
         if filter is None:
@@ -2913,7 +2956,12 @@ class DrizzlePSF:
             self.psf_size = size_pix * self.driz_pscale
 
         psf_cube: list[np.ndarray] = []
+        # Only the cutout WCS is used below: read the mosaic once, not once
+        # per position (a .fits.gz mosaic is decompressed on every read).
+        driz_data = None
         for ra, dec in tqdm(positions, desc="Drizzling PSFs"):
+            if driz_data is None:
+                driz_data = fits.getdata(self.driz_image)
             cutout = self.get_driz_cutout(
                 ra,
                 dec,
@@ -2921,6 +2969,7 @@ class DrizzlePSF:
                 verbose=verbose,
                 recenter=False,
                 search_boxsize=11,
+                cutout_data=driz_data,
             )
 
             psf = self.get_psf(
@@ -3025,7 +3074,9 @@ class DrizzlePSF:
         # fall back to assuming OS4 against the input detector pscale of the
         # first flt if nothing else is known.
         p_native = self.wcs[self.flt_keys[0]].pscale
-        oversample = 4   # hard-coded alongside get_driz_cutout; see make_stpsfs.ipynb caveat
+        # the grid's recorded oversampling, 4 when unknown; see make_stpsfs.ipynb caveat
+        meta = getattr(self.epsf_obj, "epsf_meta", {}).get(key, {})
+        oversample = int(meta.get("oversample", 4))
         p_os = p_native / oversample
 
         ny, nx = psf.shape
@@ -3073,12 +3124,14 @@ class DrizzlePSF:
 
         Parameters
         ----------
-        cutout : `~astropy.nddata.Cutout2D`
-            Data cutout used for registration.
+        ra, dec : float
+            Approximate world position of the star [deg].
         filter : str
             Filter key or regexp identifying the PSF model.
+        size : int, optional
+            Side of the data cutout and model stamp in mosaic pixels.
         max_iterations : int, optional
-            Maximum number of centering iterations.
+            Maximum number of centering iterations, at least 1.
         convergence_threshold : float, optional
             Convergence threshold in pixels.
         verbose : bool, optional
@@ -3094,6 +3147,8 @@ class DrizzlePSF:
             Registered PSF model array.
         """
 
+        if max_iterations < 1:
+            raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
         cutout = self.get_driz_cutout(ra, dec, size=size, recenter=True)
 
         xi, yi = cutout.input_position_cutout
@@ -3122,7 +3177,9 @@ class DrizzlePSF:
                 dy = cutout.input_position_cutout[1] - yc
                 dr = np.hypot(dx, dy)
             else:
+                # keep the last good position instead of reading unset shifts
                 logger.warning("Centroiding failed, psf not recentered.")
+                break
 
             if verbose:
                 print(f"Iteration {i + 1}: Centroid box5 shift: {dx:.3f}, {dy:.3f}, dr= {dr:.3f}")

@@ -1940,7 +1940,8 @@ class Pipeline:
 
     def _size_kw(self) -> dict:
         if self.run_config.psf.size is not None:
-            return dict(size=self.run_config.psf.size)
+            # arcsec; get_psf_radec reads an int as drizzle pixels
+            return dict(size=float(self.run_config.psf.size))
         return dict(size=None, ee_fraction=None)
 
     def _ensure_dpsfs(self, load_epsf: bool = False) -> None:

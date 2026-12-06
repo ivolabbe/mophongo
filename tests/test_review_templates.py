@@ -142,3 +142,29 @@ def test_resize_template_keeps_all_metadata() -> None:
     assert out.input_position_original == tmpl.input_position_original
     np.testing.assert_array_equal(out.to_shift, tmpl.to_shift)
     assert out.to_shift is not tmpl.to_shift
+
+
+# ---------------------------------------------------------------------------
+# F119: Template.pad
+# ---------------------------------------------------------------------------
+
+
+def test_template_pad_keeps_metadata() -> None:
+    """F119: pad returns a larger stamp with the template's metadata intact."""
+    tmpl = _template_with_meta()
+    out = tmpl.pad((6, 6), tmpl.shape_input)
+    assert out.data.shape == (16, 16)
+    assert out.data.sum() == pytest.approx(tmpl.data.sum())
+    for attr in ("flux", "err", "ee_psf_lo", "sat_group", "is_star", "template_norm"):
+        assert getattr(out, attr) == getattr(tmpl, attr), attr
+
+
+def test_template_pad_inplace_returns_self() -> None:
+    """F119: pad(inplace=True) pads this template, keeps its metadata, and returns it."""
+    tmpl = _template_with_meta()
+    total = float(tmpl.data.sum())
+    out = tmpl.pad((6, 6), tmpl.shape_input, inplace=True)
+    assert out is tmpl
+    assert tmpl.data.shape == (16, 16)
+    assert float(tmpl.data.sum()) == pytest.approx(total)
+    assert tmpl.flux == 12.3 and tmpl.sat_group == 7 and tmpl.ee_psf_lo == 0.91

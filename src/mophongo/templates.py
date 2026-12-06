@@ -694,11 +694,14 @@ class Template(Cutout2D):
         # Now place the old data in our padded version
         new_template.data[...] = 0
         _copy_template_overlap(self, new_template)
+        # padding changes the geometry only; keep flux, EE, flags, groups
+        self.copy_meta_to(new_template)
 
         # if inplace is True, update the current instance
         if inplace:
             # overwrite the current attributes with the new one
             self.__dict__.update(new_template.__dict__)
+            return self
 
         return new_template
 

@@ -101,3 +101,96 @@ def test_nested_grid_check_accepts_a_nested_pair() -> None:
     hi = _corner_wcs(np.diag([-_S, _S]), _NH)
     lo = _corner_wcs(_lo_cd(), _NL)
     pl._check_nested_grids(hi, (_NH, _NH), lo, (_NL, _NL))
+
+
+# --- F071 F242 ---
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=review",
+         "-c", "user.email=review@example.com", "-c", "commit.gpgsign=false",
+         *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _package(pkg: Path) -> Path:
+    """Write a stand-in ``mophongo`` package; return its ``pipeline.py``."""
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "pipeline.py").write_text("")
+    return pkg / "pipeline.py"
+
+
+def _checkout(root: Path) -> Path:
+    """A mophongo checkout tagged v9.8.7 with one commit after the tag."""
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "README.md").write_text("docs\n")
+    pipeline = _package(root / "src" / "mophongo")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "release")
+    _git(root, "tag", "v9.8.7")
+    (root / "src" / "mophongo" / "fit.py").write_text("")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "after the release")
+    return pipeline
+
+
+@needs_git
+def test_source_version_release_names_the_checkout_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F071: in a checkout the release comes from its last version tag.
+
+    An editable install keeps the version it was installed at in its
+    metadata (0.0.1 in the release environment while pyproject said 0.1.0),
+    and that stale number went into PHOTVER and MIRICODE.
+    """
+    pipeline = _checkout(tmp_path / "mophongo")
+    monkeypatch.setattr(pl, "__file__", str(pipeline))
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.0.1")
+    sha = _git(tmp_path / "mophongo", "rev-parse", "--short", "HEAD")
+
+    assert pl.source_version() == f"9.8.7 ({sha})"
+
+
+@needs_git
+def test_source_version_dirty_means_the_package_source_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F071: ``+dirty`` is set by an edit to the package, not to the docs."""
+    pipeline = _checkout(tmp_path / "mophongo")
+    monkeypatch.setattr(pl, "__file__", str(pipeline))
+
+    (tmp_path / "mophongo" / "README.md").write_text("edited docs\n")
+    assert not pl.source_version().endswith("+dirty)")
+
+    (pipeline.parent / "__init__.py").write_text("# edited\n")
+    assert pl.source_version().endswith("+dirty)")
+
+
+@needs_git
+def test_source_version_ignores_an_unrelated_enclosing_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F242: a package installed inside someone else's repo reports no commit.
+
+    git searches parent directories, so a wheel in a virtualenv inside the
+    user's analysis repository reported that repository's commit (and tag).
+    """
+    user = tmp_path / "analysis"
+    user.mkdir()
+    _git(user, "init", "-q")
+    (user / "notes.md").write_text("mine\n")
+    _git(user, "add", "-A")
+    _git(user, "commit", "-qm", "user work")
+    _git(user, "tag", "v5.0.0")
+    pipeline = _package(user / ".venv" / "site-packages" / "mophongo")
+    monkeypatch.setattr(pl, "__file__", str(pipeline))
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+
+    assert pl.source_version() == "0.1.0"

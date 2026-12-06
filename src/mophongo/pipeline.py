@@ -957,6 +957,11 @@ def source_version() -> str:
     clone's HEAD. Falls back to the package version alone where the source is
     not a git checkout (a wheel, a tarball), rather than failing a run over
     provenance.
+
+    In a checkout the release is its last ``v<N>`` tag: an editable install
+    keeps the version it was installed at in its metadata, which then names
+    older code. ``+dirty`` means a modified file in the package itself, not
+    anywhere in the repository.
     """
     import subprocess
     from importlib.metadata import PackageNotFoundError, version as pkg_version
@@ -973,6 +978,15 @@ def source_version() -> str:
             capture_output=True, text=True, timeout=5,
         )
         sha = proc.stdout.strip() if proc.returncode == 0 else ""
+        # git searches parent directories: a wheel in a virtualenv inside
+        # someone else's repository would report that repository's commit
+        tracked = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent),
+             "ls-files", "--error-unmatch", Path(__file__).name],
+            capture_output=True, text=True, timeout=5,
+        )
+        if tracked.returncode != 0:
+            sha = ""
     except Exception:  # noqa: BLE001 - provenance is not worth failing a run
         sha = ""
     dirty = ""
@@ -980,7 +994,17 @@ def source_version() -> str:
         try:
             proc = subprocess.run(
                 ["git", "-C", str(Path(__file__).resolve().parent),
-                 "status", "--porcelain", "-uno"],
+                 "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                release = proc.stdout.strip().removeprefix("v")
+        except Exception:  # noqa: BLE001 - a tagless clone keeps the metadata
+            pass
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(Path(__file__).resolve().parent),
+                 "status", "--porcelain", "-uno", "--", "."],
                 capture_output=True, text=True, timeout=5,
             )
             dirty = "+dirty" if proc.stdout.strip() else ""

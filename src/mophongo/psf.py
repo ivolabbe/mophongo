@@ -579,9 +579,6 @@ def _save_matching_kernel_window_diagnostic(
     aperture_radius: float | None = None,
 ) -> None:
     """Write a production-style diagnostic for an optimized PSF matching window."""
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     path = Path(path)
@@ -765,9 +762,6 @@ def _save_matching_kernel_regularization_diagnostic(
     target_note: str | None = None,
 ) -> None:
     """Write the standard diagnostic for a scalar-regularized matching kernel."""
-    import matplotlib
-
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     path = Path(path)

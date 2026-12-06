@@ -177,9 +177,8 @@ default, so the flag changes the astrometry only once that option is on.
 ### Display diagnostics
 
 {meth}`~mophongo.catalog.Catalog.show_stamp` displays a cutout of one source
-by catalog `id` with its segmentation footprint overlaid; pass an existing
-axis, since as of this writing a fresh figure is created but left empty when
-`ax=None`. {meth}`~mophongo.catalog.Catalog.plot_bg` is a four-panel
+by catalog `id` with its segmentation footprint overlaid, on a new figure
+when `ax=None`. {meth}`~mophongo.catalog.Catalog.plot_bg` is a four-panel
 diagnostic on a binned grid — image, segmentation overlay, fitted background,
 and background-subtracted noise-equalised image; pass `nbin` explicitly, as
 of this writing the documented `None` default raises `TypeError`.

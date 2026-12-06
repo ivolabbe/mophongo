@@ -686,13 +686,16 @@ def fit_psf_stamp(
 
     y, x = np.indices(data.shape)
     flat = np.ones_like(psf_model)
+    # fit only pixels with finite data and a finite, positive sigma
+    sigma = np.broadcast_to(sigma, data.shape)
+    ok = np.isfinite(data) & np.isfinite(sigma) & (sigma > 0)
 
-    A = np.vstack([(psf_model / sigma), (flat / sigma)]).reshape(2, -1).T
-    b = (data / sigma).ravel()
+    A = np.vstack([(psf_model[ok] / sigma[ok]), (flat[ok] / sigma[ok])]).T
+    b = data[ok] / sigma[ok]
     coeff, *_ = np.linalg.lstsq(A, b, rcond=None)
     model = coeff[0] * psf_model + coeff[1]
-    chi2 = np.sum(((data - model) ** 2) / sigma**2)
-    dof = data.size - 2
+    chi2 = np.sum(((data[ok] - model[ok]) ** 2) / sigma[ok] ** 2)
+    dof = int(ok.sum()) - 2
     return coeff[0], chi2 / dof
 
 
@@ -1187,7 +1190,7 @@ class Catalog:
         sharp_lohi: tuple[float, float] = (0.2, 1.2),
         chi2_max: float = 3.0,
         return_seg: bool = False,
-    ) -> Table | tuple[Table, SegmentationImage]:
+    ) -> tuple[Table, np.ndarray]:
         """Select point-like sources and optionally fit a PSF stamp to each.
 
         Candidates must pass ``r50 < r50_max``, ``eccentricity < eccen_max``,
@@ -1230,8 +1233,9 @@ class Catalog:
             for row in table:
                 y0 = int(row["y"])
                 x0 = int(row["x"])
-                y_slice = slice(max(0, y0 - half), min(self.sci.shape[0], y0 + half + 1))
-                x_slice = slice(max(0, x0 - half), min(self.sci.shape[1], x0 + half + 1))
+                # cut the stamp to the PSF's own size, even or odd
+                y_slice = slice(max(0, y0 - half), min(self.sci.shape[0], y0 - half + psf.shape[0]))
+                x_slice = slice(max(0, x0 - half), min(self.sci.shape[1], x0 - half + psf.shape[1]))
                 stamp = self.sci[y_slice, x_slice]
                 sigma_im = np.sqrt(1.0 / self.ivar[y_slice, x_slice])
                 if stamp.shape != psf.shape:
@@ -1304,41 +1308,41 @@ class Catalog:
             fig, ax = plt.subplots()
         else:
             fig = ax.figure  # <-- add this line
-            titles = ["data", "psf", "data - psf", "data - psf x kernel", "kernel"]
-            kws = dict(
-                vmin=-5.3, vmax=-1.5, cmap="bone_r", origin="lower", interpolation="nearest"
+        titles = ["data", "psf", "data - psf", "data - psf x kernel", "kernel"]
+        kws = dict(
+            vmin=-5.3, vmax=-1.5, cmap="bone_r", origin="lower", interpolation="nearest"
+        )
+
+        from matplotlib.colors import ListedColormap
+
+        # Create a new colormap with the first color transparent
+        cmap = segm.cmap
+        cmap_mod = ListedColormap(np.vstack(([0, 0, 0, 0], cmap(np.arange(1, cmap.N)))))
+        ax.imshow(np.log10(stamp / scl + offset), **kws)
+        ax.imshow(segmask, origin="lower", cmap=cmap_mod, alpha=alpha)
+        ax.axis("off")
+        ax.set_title(f"ID {idnum}")
+        text_lines = []
+        if keys:
+            for col in keys:
+                val = row[col]
+                try:
+                    sval = f"{val:.2f}"
+                except Exception:
+                    sval = str(val)
+                text_lines.append(f"{col}: {sval}")
+        if text_lines:
+            ax.text(
+                0.02,
+                0.98,
+                "\n".join(text_lines),
+                color="w",
+                fontsize=10,
+                ha="left",
+                va="top",
+                transform=ax.transAxes,
+                bbox=dict(facecolor="black", alpha=0.4, lw=0),
             )
-
-            from matplotlib.colors import ListedColormap
-
-            # Create a new colormap with the first color transparent
-            cmap = segm.cmap
-            cmap_mod = ListedColormap(np.vstack(([0, 0, 0, 0], cmap(np.arange(1, cmap.N)))))
-            ax.imshow(np.log10(stamp / scl + offset), **kws)
-            ax.imshow(segmask, origin="lower", cmap=cmap_mod, alpha=alpha)
-            ax.axis("off")
-            ax.set_title(f"ID {idnum}")
-            text_lines = []
-            if keys:
-                for col in keys:
-                    val = row[col]
-                    try:
-                        sval = f"{val:.2f}"
-                    except Exception:
-                        sval = str(val)
-                    text_lines.append(f"{col}: {sval}")
-            if text_lines:
-                ax.text(
-                    0.02,
-                    0.98,
-                    "\n".join(text_lines),
-                    color="w",
-                    fontsize=10,
-                    ha="left",
-                    va="top",
-                    transform=ax.transAxes,
-                    bbox=dict(facecolor="black", alpha=0.4, lw=0),
-                )
 
         return fig, ax
 

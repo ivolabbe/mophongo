@@ -239,3 +239,64 @@ def test_run_with_estimate_background_alone_names_the_missing_flag() -> None:
     sci = _gauss_image((96, 96), [(48.0, 48.0, 5.0)])
     with pytest.raises(ValueError, match="estimate_ivar"):
         Catalog(sci, np.full_like(sci, 1e6), estimate_background=True).run()
+
+
+# ---------------------------------------------------------------------------
+# F116 show_stamp, find_stars, fit_psf_stamp
+# ---------------------------------------------------------------------------
+
+
+def _one_star_catalog() -> tuple[Catalog, float]:
+    flux = 5.0
+    sci = _gauss_image((101, 101), [(50.3, 50.3, flux)])
+    cat = Catalog(sci, np.full_like(sci, 1e6))
+    cat.run()
+    return cat, flux
+
+
+def test_show_stamp_without_axis_draws_the_stamp() -> None:
+    """F116: with ax=None the drawing code sat in the else branch, so the new
+    figure came back empty.
+    """
+    cat, _ = _one_star_catalog()
+    fig, ax = cat.show_stamp(int(cat.table["id"][0]))
+    try:
+        assert len(ax.images) >= 1
+    finally:
+        plt.close(fig)
+
+
+def test_find_stars_fits_an_even_sized_psf() -> None:
+    """F116: stamps were cut 2 * (n // 2) + 1 pixels wide, so an even PSF never
+    matched and every star got flux_psf = NaN and chi2_red = inf.
+    """
+    cat, flux = _one_star_catalog()
+    yy, xx = np.mgrid[:20, :20]
+    psf = np.exp(-0.5 * ((xx - 10.3) ** 2 + (yy - 10.3) ** 2) / 1.5**2)
+    psf /= 2 * np.pi * 1.5**2  # unit total flux, as the star
+
+    table, _ = cat.find_stars(psf=psf, snr_min=10)
+
+    assert len(table) == 1
+    assert np.isfinite(table["flux_psf"][0]) and np.isfinite(table["chi2_red"][0])
+    assert abs(table["flux_psf"][0] / flux - 1) < 0.02
+
+
+def test_fit_psf_stamp_skips_nan_and_zero_sigma_pixels() -> None:
+    """F116: one NaN data pixel gave a NaN flux, one zero sigma a LinAlgError."""
+    yy, xx = np.mgrid[:15, :15]
+    psf = np.exp(-0.5 * ((xx - 7) ** 2 + (yy - 7) ** 2) / 1.5**2)
+    psf /= psf.sum()
+    data = 100.0 * psf + 0.2
+    sigma = np.full(data.shape, 0.01)
+
+    data_nan = data.copy()
+    data_nan[2, 3] = np.nan
+    flux, chi2 = mcat.fit_psf_stamp(data_nan, sigma, psf)
+    assert np.isfinite(flux) and np.isfinite(chi2)
+    assert flux == pytest.approx(100.0, rel=1e-6)
+
+    sigma_zero = sigma.copy()
+    sigma_zero[4, 4] = 0.0
+    flux, chi2 = mcat.fit_psf_stamp(data, sigma_zero, psf)
+    assert flux == pytest.approx(100.0, rel=1e-6)

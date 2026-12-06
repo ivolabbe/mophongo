@@ -392,7 +392,7 @@ class PSFFactory:
             mjd = float(date.mjd) if isinstance(date, Time) else (float(date) if date is not None else None)
             self._save(grid, detector=detector or instrument, filt=filter,
                        num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd,
-                       oversample=os_)
+                       oversample=os_, fov_arcsec=fov)
         return grid
 
     # ── high-level: drive everything from a CSV listing ───────────────
@@ -487,7 +487,7 @@ class PSFFactory:
             for mjd in mjds:
                 outpath = self._outpath(detector=det, filt=filt, num_psfs=n,
                                         use_detsampled_psf=det_samp, mjd=mjd,
-                                        oversample=os_)
+                                        oversample=os_, fov_arcsec=fov)
                 if save and outpath is not None and outpath.exists() and not self.overwrite:
                     logger.info("Skipping existing %s", outpath)
                     continue
@@ -548,7 +548,8 @@ class PSFFactory:
             grids.append(grid)
             if save:
                 self._save(grid, detector=det, filt=filt, num_psfs=n,
-                           use_detsampled_psf=det_samp, mjd=mjd, oversample=os_)
+                           use_detsampled_psf=det_samp, mjd=mjd, oversample=os_,
+                           fov_arcsec=fov)
         return grids
 
     # ── internals ──────────────────────────────────────────────────────

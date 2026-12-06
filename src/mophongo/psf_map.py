@@ -65,6 +65,17 @@ class PSFRegionMap:
     _ee_rlim = None
     _r_lim = float("nan")
 
+    def __setattr__(self, name: str, value: object) -> None:
+        """Invalidate the encircled-energy cache when ``psfs`` or ``pscale`` is assigned.
+
+        Comparing ``id(self.psfs)`` with the id at the last measurement missed
+        a replacement whenever the new array took the freed address of the
+        measured one, and a change of ``pscale`` (which sets ``r_lim``).
+        """
+        object.__setattr__(self, name, value)
+        if name in ("psfs", "pscale"):
+            object.__setattr__(self, "_ee_src", None)
+
     # ------------------------------------------------------------------
     # orientation helper
     # ------------------------------------------------------------------
@@ -115,7 +126,7 @@ class PSFRegionMap:
         if self.psfs is not None and np.asarray(self.psfs).dtype != np.float32:
             self.psfs = np.asarray(self.psfs, dtype=np.float32)
         self._rebuild_spatial_index()
-        self._ee_src: int | None = None
+        self._ee_src: bool | None = None
         self.refresh_ee()
 
     def _rebuild_spatial_index(self) -> None:
@@ -1081,8 +1092,9 @@ class PSFRegionMap:
     def refresh_ee(self) -> None:
         """Measure the encircled energy of every stamp in ``psfs``.
 
-        Called once when the map is constructed and again whenever ``psfs`` is
-        replaced, so the lookups below are a single array index.  The values
+        Called once when the map is constructed and again on the first read
+        after ``psfs`` or ``pscale`` is assigned, so the lookups below are a
+        single array index; an edit made in place needs an explicit call.  The values
         are derived from the stamps themselves rather than stored alongside
         them, which means the drizzle kernel, any edge taper and any
         broadening are already inside the sum.  For absolutely calibrated
@@ -1100,11 +1112,11 @@ class PSFRegionMap:
         self._ee_box = ee["ee_box"]
         self._ee_rlim = ee["ee_circ"]
         self._r_lim = float(ee["r_circ"])
-        self._ee_src = id(self.psfs)
+        self._ee_src = True  # measured; __setattr__ resets it
 
     def _ee_arrays(self) -> None:
-        """Recompute only if ``psfs`` was replaced since the last measurement."""
-        if self._ee_src != id(self.psfs):
+        """Recompute only if ``psfs`` or ``pscale`` was assigned since the last measurement."""
+        if self._ee_src is None:
             self.refresh_ee()
         if self._ee_box is None:
             raise ValueError(

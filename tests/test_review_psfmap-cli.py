@@ -64,3 +64,33 @@ def test_overlay_with_overlapping_inputs_still_returns_the_intersections():
     out = a.overlay_with(box(RA - 0.5, DEC - 0.5, RA + 0.5, DEC + 0.5))
     assert len(out.regions) == 2
     assert list(out.regions["psf_key_1"]) == [0, 1]
+
+
+# ---------------------------------------------------------------------------
+# F044: the encircled-energy cache follows assignments of psfs and pscale
+# ---------------------------------------------------------------------------
+
+
+def test_ee_box_follows_two_replacements_without_a_read_between():
+    """F044: replacing ``psfs`` twice before the next read gives the encircled
+    energy of the new stamps, also when the new array reuses the address of
+    the one that was measured."""
+    prm = _two_region_map()
+    base = prm.ee_box.copy()
+    for trial in range(50):
+        prm.psfs = (prm.psfs * 2.0).astype(np.float32)
+        prm.psfs = (prm.psfs * 1.5).astype(np.float32)
+        np.testing.assert_allclose(prm.ee_box, 3.0 * base, rtol=1e-5, err_msg=f"trial {trial}")
+        prm.psfs = (prm.psfs / 3.0).astype(np.float32)
+        np.testing.assert_allclose(prm.ee_box, base, rtol=1e-5)
+
+
+def test_r_lim_follows_a_pscale_change():
+    """F044: setting ``pscale`` after the stamps were measured (as the
+    pipeline does for maps stored without one) rescales ``r_lim``."""
+    prm = _two_region_map()
+    r_pix = prm.r_lim
+    ee = prm.ee_rlim.copy()
+    prm.pscale = 0.04
+    assert prm.r_lim == pytest.approx(0.04 * r_pix)
+    np.testing.assert_array_equal(prm.ee_rlim, ee)

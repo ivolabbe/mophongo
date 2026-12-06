@@ -128,6 +128,17 @@ def _quickstart_configs() -> list[str]:
     return [b for b in blocks if b.lstrip().startswith("{") and '"name"' in b]
 
 
+def test_quickstart_configs_load(tmp_path):
+    """F050: each config the quickstart shows loads with RunConfig.from_json
+    and its fit block builds a FitConfig (the realistic one had inline '#'
+    comments and a top-level aperture_diam)."""
+    configs = _quickstart_configs()
+    assert len(configs) == 2
+    for k, text in enumerate(configs):
+        path = tmp_path / f"quickstart_{k}.json"
+        path.write_text(text)
+        cfg = RunConfig.from_json(path)
+        FitConfig(**cfg.fit)
 
 
 @pytest.mark.parametrize("stale", ["_stamps.fits", "_scene_map.png", "_scene_blobs.png"])

@@ -114,6 +114,56 @@ EPOCHS = [("STDPSF_MIRI_F770W_MJD\\d+_GRID9_OS4", "lo.csv", "psf", None, 60000.0
           ("STDPSF_NRCA5_F444W_MJD\\d+_GRID25_OS4", "hi.csv", "psf", None, 60001.0)]
 
 
+def _load_build_psfs(path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[types.ModuleType, list]:
+    """The script as a module, with the work list, the OPD fetch and the pool replaced."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    spec = importlib.util.spec_from_file_location(f"build_psfs_{path.parent.parent.name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root.handlers[:] = handlers
+    root.setLevel(level)
+
+    import mophongo.psf_factory
+
+    fetched: list = []
+
+    class NoPool:
+        def __init__(self, *args, **kwargs) -> None:
+            raise RuntimeError("worker pool started")
+
+    monkeypatch.setattr(mod, "pattern_tasks", lambda configs: [])
+    monkeypatch.setattr(mod, "epoch_tasks", lambda tasks, mode: list(EPOCHS))
+    monkeypatch.setattr(mod, "ProcessPoolExecutor", NoPool)
+    monkeypatch.setattr(mophongo.psf_factory, "prewarm_opds",
+                        lambda inst, dates: fetched.append((inst, list(dates))))
+    return mod, fetched
+
+
+@pytest.mark.parametrize("path", BUILD_PSFS, ids=["canfar", "ozstar"])
+def test_build_psfs_prewarm_only_fetches_and_stops(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F208: --prewarm-only (passed by the CANFAR warm job) fetches the OPDs and builds nothing."""
+    mod, fetched = _load_build_psfs(path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["build_psfs.py", "--workers", "1", "--prewarm-only", "x.json"])
+    mod.main()
+    assert fetched == [("NIRCAM", [60001.0]), ("MIRI", [60000.0])]
+
+
+@pytest.mark.parametrize("path", BUILD_PSFS, ids=["canfar", "ozstar"])
+def test_build_psfs_without_prewarm_only_still_builds(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F208 companion: a shard (no flag) fetches the OPDs and goes on to the worker pool."""
+    mod, fetched = _load_build_psfs(path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["build_psfs.py", "--workers", "1", "x.json"])
+    with pytest.raises(RuntimeError, match="worker pool started"):
+        mod.main()
+    assert len(fetched) == 2
+
+
+def test_build_psfs_copies_are_identical() -> None:
+    """F208: the CANFAR and OzStar copies of build_psfs.py stay identical, as their docstring says."""
+    assert BUILD_PSFS[0].read_bytes() == BUILD_PSFS[1].read_bytes()
+
+
 # --------------------------------------------------------- minerva/default.json (F106)
 
 

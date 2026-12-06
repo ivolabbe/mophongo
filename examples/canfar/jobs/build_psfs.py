@@ -167,6 +167,10 @@ def main() -> None:
                          "container, or on another machine -- can target one "
                          "filename. This is what lets a campaign fan the "
                          "grids over as many jobs as it likes")
+    ap.add_argument("--prewarm-only", action="store_true",
+                    help="fetch the wavefront OPDs of the work list into the "
+                         "STPSF cache and stop: the serial warm job CANFAR runs "
+                         "before its shards")
     args = ap.parse_args()
 
     k, _, n = args.shard.partition("/")
@@ -212,6 +216,10 @@ def main() -> None:
             except Exception as exc:  # noqa: BLE001 - the worker will fetch it
                 log.warning("  OPD prewarm for %s failed (%s); workers will fetch",
                             inst, type(exc).__name__)
+    if args.prewarm_only:
+        log.info("OPDs fetched; --prewarm-only builds nothing")
+        log.info("PSF_BUILD_DONE")
+        return
 
     total = 0
     start_all = time.time()

@@ -155,3 +155,57 @@ def test_scene_catalog_without_wcs_writes_nan_coordinates(field, tmp_path, monke
     scenes = Table.read(tmp_path / "scene_catalog_1.ecsv", format="ascii.ecsv")
     assert len(scenes) > 0
     assert np.all(np.isnan(scenes["ra"])) and np.all(np.isnan(scenes["dec"]))
+
+
+# --------------------------------------------------------------------------
+# F111: the caller's sequences and kernel map are not rewritten in place
+# --------------------------------------------------------------------------
+def _coarse_band(field):
+    images, _segmap, _catalog, _psfs, wht, _kernel = field
+    lo = images[1][::2, ::2].copy()
+    wht_lo = wht[1][::2, ::2].copy()
+    return lo, wht_lo, _wcs(1e-5), _wcs(2e-5)
+
+
+def test_tuple_inputs_run_on_a_coarser_band(field):
+    """F111: tuples (the annotated Sequence type) work for a 2x coarser band."""
+    images, wht = field[0], field[4]
+    lo, wht_lo, wcs_hi, wcs_lo = _coarse_band(field)
+    table, _, _ = _run(
+        field, images=(images[0].copy(), lo), weights=(wht[0].copy(), wht_lo),
+        wcs=(wcs_hi, wcs_lo),
+    )
+    assert np.isfinite(table["flux_1"]).any()
+
+
+def test_run_leaves_the_callers_lists_unchanged(field):
+    """F111: after run() the caller's lists still hold the native band."""
+    images, wht = field[0], field[4]
+    lo, wht_lo, wcs_hi, wcs_lo = _coarse_band(field)
+    ims = [images[0].copy(), lo]
+    ws = [wht[0].copy(), wht_lo]
+    wl = [wcs_hi, wcs_lo]
+    _run(field, images=ims, weights=ws, wcs=wl)
+    assert ims[1] is lo and ims[1].shape == (48, 48)
+    assert ws[1] is wht_lo
+    assert wl[1] is wcs_lo
+
+
+def test_downsample_leaves_the_callers_kernel_map_unchanged(field):
+    """F111: the downsample path does not shrink the caller's kernel map."""
+    images, wht, kernel = field[0], field[4], field[5]
+    lo, wht_lo, wcs_hi, wcs_lo = _coarse_band(field)
+    kmap = _region_map(kernel)
+    stamps = kmap.psfs.copy()
+    cfg = FitConfig(fit_astrometry_niter=0, multi_resolution_method="downsample")
+    tables = []
+    for _ in range(2):
+        table, _, _ = _run(
+            field, images=[images[0].copy(), lo.copy()],
+            weights=[wht[0].copy(), wht_lo.copy()], kernels=[None, kmap],
+            wcs=[wcs_hi, wcs_lo], config=cfg,
+        )
+        tables.append(table)
+        assert kmap.psfs.shape == stamps.shape
+        np.testing.assert_array_equal(kmap.psfs, stamps)
+    np.testing.assert_array_equal(tables[0]["flux_1"], tables[1]["flux_1"])

@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 import logging
 import numpy as np
 from collections import defaultdict
@@ -1479,14 +1479,17 @@ class Pipeline:
         if config is None:
             config = _FitConfig()
 
-        self.images = images
+        # Own lists, not the caller's: the multi-resolution path assigns the
+        # upsampled band and the reference WCS into them, which fails on a tuple
+        # and would rewrite the caller's list.
+        self.images = list(images)
         self.segmap = segmap
         self.catalog = catalog
         self.psfs = psfs
-        self.weights = weights
-        self.kernels = kernels
+        self.weights = None if weights is None else list(weights)
+        self.kernels = None if kernels is None else list(kernels)
         self.psf_throughputs = psf_throughputs
-        self.wcs = wcs
+        self.wcs = None if wcs is None else list(wcs)
         self.window = window
         # Constructor override; None -> FitConfig.extend_mode decides (see
         # _resolve_extend_mode). The resolved scheme lives in self.extend_mode.
@@ -6024,6 +6027,8 @@ class Pipeline:
                     ]
 
                     if isinstance(kernel, PSFRegionMap):
+                        # a copy: the map is the caller's, and is read again by later calls
+                        kernel = copy(kernel)
                         kernel.psfs = np.array([downsample_psf(psf, k) for psf in kernel.psfs])
                     else:
                         kernel = downsample_psf(kernel, k)

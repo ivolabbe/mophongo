@@ -236,3 +236,16 @@ def test_cli_refuses_catalog_flagging_in_subtract_mode(
     with pytest.raises(SystemExit) as exc:
         repair_mod.main(argv)
     assert exc.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# F064 repair_saturated_holes mode check
+# ---------------------------------------------------------------------------
+
+
+def test_repair_saturated_holes_rejects_an_unknown_mode() -> None:
+    """F064: any mode string other than 'subtract' silently ran the repair branch."""
+    sci = np.zeros((32, 32), dtype=np.float32)
+    wht = np.ones_like(sci)
+    with pytest.raises(ValueError, match="mode"):
+        repair_saturated_holes(sci, wht, dpsf=None, wcs=_wcs(), mode="subtrac")

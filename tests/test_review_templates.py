@@ -168,3 +168,32 @@ def test_template_pad_inplace_returns_self() -> None:
     assert tmpl.data.shape == (16, 16)
     assert float(tmpl.data.sum()) == pytest.approx(total)
     assert tmpl.flux == 12.3 and tmpl.sat_group == 7 and tmpl.ee_psf_lo == 0.91
+
+
+# ---------------------------------------------------------------------------
+# F004 and F156: unit-sum normalization of a stamp with non-finite pixels
+# ---------------------------------------------------------------------------
+
+
+def test_extract_templates_zeroes_nan_pixels_and_flags_the_template() -> None:
+    """F004, F156: a NaN detection pixel in a segment gives a finite, flagged template.
+
+    Before, the stamp sum was NaN, the whole template became NaN with only
+    FLAG_VALID set, and a pipeline run stopped on a bare assert.
+    """
+    image = 10.0 * _blob((60, 60), 20.0, 20.0, 2.0) + 10.0 * _blob((60, 60), 42.0, 40.0, 2.0)
+    segmap = np.zeros((60, 60), dtype=np.int32)
+    segmap[14:27, 14:27] = 1
+    segmap[35:46, 37:48] = 2
+    image[22, 18] = np.nan  # inside segment 1, not at its center
+
+    tmpls = Templates()
+    tmpls.extract_templates(image, segmap, [(20.0, 20.0), (42.0, 40.0)], extend_mode="none")
+    t1, t2 = tmpls.templates
+    assert np.isfinite(t1.data).all()
+    assert t1.flag & Template.FLAG_HAS_NAN
+    assert t1.data.sum() == pytest.approx(1.0)
+    assert np.isfinite(t1.template_norm)
+    # the clean template is untouched
+    assert not t2.flag & Template.FLAG_HAS_NAN
+    assert t2.data.sum() == pytest.approx(1.0)

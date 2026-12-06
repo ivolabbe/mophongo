@@ -2014,6 +2014,12 @@ class Templates:
                     cut.flag |= Template.FLAG_SUM_ZERO
             else:
                 total = cut.data.sum()
+                if not np.isfinite(total):
+                    # a NaN/inf pixel would make the whole stamp non-finite
+                    # after the division: zero those pixels and say so
+                    cut.flag |= Template.FLAG_HAS_NAN
+                    cut.data[~np.isfinite(cut.data)] = 0.0
+                    total = cut.data.sum()
                 cut.template_norm = float(total)
                 if total != 0:
                     cut.data /= total

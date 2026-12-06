@@ -69,7 +69,7 @@ def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
 
     The definition of the SUPER catalogs' ``w_`` columns (aperpy ``SRC_MEDWHT /
     MAX_WHT``). Zero where the box holds no positive weight or the position is
-    not finite.
+    not finite; NaN where the pixel is off the map.
     """
     top = float(np.percentile(wht[wht > 0], 99))
     out = np.zeros(len(x))
@@ -78,6 +78,11 @@ def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
         if not (np.isfinite(xi) and np.isfinite(yi)):
             continue
         ix, iy = int(xi), int(yi)
+        if not (0 <= ix < nx and 0 <= iy < ny):
+            # off the map: no weight there to report (a negative slice stop
+            # would otherwise wrap round to nearly the whole map)
+            out[i] = np.nan
+            continue
         box = wht[max(iy - BOX, 0):min(iy + BOX + 1, ny), max(ix - BOX, 0):min(ix + BOX + 1, nx)]
         box = box[box > 0]
         if box.size:

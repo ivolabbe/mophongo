@@ -187,3 +187,38 @@ def test_config_template_says_relative_paths_follow_the_working_directory(tmp_pa
     header = " ".join(line.lstrip("# ") for line in text.splitlines() if line.startswith("#"))
     assert "resolved relative to the config" not in header
     assert "directory the command is run from" in header
+
+
+# ---------------------------------------------------------------------------
+# F101: value_added.relative_weight for positions off the map
+# ---------------------------------------------------------------------------
+
+
+def test_relative_weight_is_nan_off_the_map():
+    """F101: a pixel off the weight map has no weight to report and gets NaN
+    (masked in the catalog), on either side; before, a pixel 6 or more below
+    the map edge got the median of nearly the whole map (about 1) through a
+    negative slice stop."""
+    from mophongo.value_added import relative_weight
+
+    wht = np.ones((40, 40), dtype=np.float32)
+    x = np.array([-20.0, -6.0, -3.0, 0.0, 20.0, 39.0, 42.0, 60.0, 20.0, 20.0])
+    y = np.array([20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, -10.0, 45.0])
+    w = relative_weight(wht, x, y)
+    on = (x >= 0) & (x < 40) & (y >= 0) & (y < 40)
+    assert np.all(np.isnan(w[~on]))
+    np.testing.assert_allclose(w[on], 1.0)
+
+
+def test_relative_weight_on_the_map_is_unchanged():
+    """F101: rows on the map keep their 9 x 9 box median over the 99th
+    percentile, including clipped boxes at the edge and empty boxes."""
+    from mophongo.value_added import relative_weight
+
+    wht = np.zeros((40, 40), dtype=np.float32)
+    wht[:, :20] = 1.0
+    wht[:, 20:] = 4.0
+    wht[30:, 30:] = 0.0
+    w = relative_weight(wht, np.array([0.0, 10.0, 25.0, 39.0, 36.0, np.nan]),
+                        np.array([0.0, 10.0, 25.0, 0.0, 36.0, 5.0]))
+    np.testing.assert_allclose(w, [0.25, 0.25, 1.0, 1.0, 0.0, 0.0])

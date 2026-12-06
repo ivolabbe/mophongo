@@ -391,16 +391,16 @@ shift fields.
 result = ver.run_pipeline_extension_scenario(
     "psf_convolution", out_dir="verify_out", paths=paths, noise_info=noise_info,
     truth=truth, psf_maps=psf_maps,
-    fit_overrides={"aperture_diam": 0.7},  # extra FitConfig keywords
+    fit_overrides={"phot": {"aperture_diam": 0.7}},  # extra FitConfig keywords
 )
 ```
 
 Keyword options (see the API reference for the full list) control the
 segmentation dilation, astrometric iterations, background fitting, the
 diagnostic figure counts and crop sizes, the truth-matching offset cut, and
-`fit_overrides` — extra {class}`~mophongo.fit.FitConfig` keywords merged
-over the scenario defaults, e.g. a per-band `aperture_diam` matching a
-production run.
+`fit_overrides`: extra {class}`~mophongo.fit.FitConfig` keywords merged
+over the scenario defaults, e.g. a per-band `phot.aperture_diam` matching a
+production run. A `phot` override replaces the scenario's whole `phot` block.
 
 ### Diagnostic figure helpers
 

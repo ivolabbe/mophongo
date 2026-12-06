@@ -234,8 +234,31 @@ def test_wiener_psf_maps_carry_the_grid_pixel_scale(crossed_psf_maps):
 # ---------------------------------------------------------------------------
 
 
+def test_scenario_rejects_a_bad_fit_override_before_detection(monkeypatch, tmp_path):
+    """F195: a FitConfig keyword that does not exist (the old top-level
+    ``aperture_diam``) fails at once, not after the detection step."""
+
+    def detection_ran(*args, **kwargs):
+        raise RuntimeError("detection ran before the fit configuration was checked")
+
+    monkeypatch.setattr(ver, "remap_detection_to_truth", detection_ran)
+    paths = {f: {"fits": tmp_path / f"mock_{f}_sci.fits", "pscale": 0.04} for f in ("f444w", "f770w")}
+    with pytest.raises(TypeError, match="aperture_diam"):
+        ver.run_pipeline_extension_scenario(
+            "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=Table(),
+            psf_maps=None, fit_overrides={"aperture_diam": 0.7},
+        )
 
 
+def test_simulation_docs_pass_a_valid_fit_override():
+    """F195: the ``fit_overrides`` example in docs/simulation.md builds a
+    FitConfig when merged over the scenario defaults."""
+    text = (REPO / "docs" / "simulation.md").read_text()
+    examples = re.findall(r"fit_overrides=(\{.*\}),", text)
+    assert examples, "no fit_overrides example found in docs/simulation.md"
+    for literal in examples:
+        overrides = ast.literal_eval(literal)
+        FitConfig(**{"phot": {"aperture_diam": 0.5}, **overrides})
 
 
 def _scenario_pair(

@@ -1102,6 +1102,19 @@ def run_pipeline_extension_scenario(
     from mophongo.fit import FitConfig
     from mophongo.pipeline import Pipeline
 
+    # Built first, so a bad fit_overrides key fails before the detection step.
+    fit_kwargs: dict[str, Any] = dict(
+        reg_flux=0.0,
+        fit_astrometry_niter=int(fit_astrometry_niter),
+        fit_astrometry_joint=True,
+        astrom_minimum_snr=0.0,
+        scene_minimum_anchors=10,
+        phot={"aperture_diam": 0.5},
+        template_dilate_segmap=int(template_dilate_segmap),
+    )
+    fit_kwargs.update(fit_overrides or {})
+    config = FitConfig(**fit_kwargs)
+
     scenario_dir = Path(out_dir) / f"template_extension_{scenario}"
     scenario_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1130,17 +1143,6 @@ def run_pipeline_extension_scenario(
     wcs_444 = WCS(fits.getheader(sci_444))
     wcs_770 = WCS(fits.getheader(sci_770))
 
-    fit_kwargs: dict[str, Any] = dict(
-        reg_flux=0.0,
-        fit_astrometry_niter=int(fit_astrometry_niter),
-        fit_astrometry_joint=True,
-        astrom_minimum_snr=0.0,
-        scene_minimum_anchors=10,
-        phot={"aperture_diam": 0.5},
-        template_dilate_segmap=int(template_dilate_segmap),
-    )
-    fit_kwargs.update(fit_overrides or {})
-    config = FitConfig(**fit_kwargs)
     pipe = Pipeline(
         [img_444, img_444, img_770 - bg_770],
         segmap,

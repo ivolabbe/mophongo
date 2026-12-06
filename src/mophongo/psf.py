@@ -1806,7 +1806,11 @@ def _read_stdpsf_grid(hdr) -> tuple[list[int], list[int]]:
 
 
 def _stdpsf_oversampling(hdr) -> int:
-    """Return the STDPSF oversampling factor, falling back to detector pixels."""
+    """Return the STDPSF oversampling factor, falling back to 4.
+
+    The fallback matches the ``oversample`` default that
+    :meth:`EffectivePSF.load_jwst_stdpsf` records and evaluation uses.
+    """
     for key in ("OVERSAMP", "OVERSAMPX"):
         value = hdr.get(key)
         if value is not None:
@@ -1814,7 +1818,7 @@ def _stdpsf_oversampling(hdr) -> int:
                 return max(1, int(round(float(value))))
             except (TypeError, ValueError):
                 pass
-    return 1
+    return 4
 
 
 def _edge_taper_window(shape: tuple[int, int], width: float) -> np.ndarray:

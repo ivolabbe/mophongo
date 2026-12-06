@@ -2328,7 +2328,11 @@ class Scene:
             h, w = model_cut.shape
             step = max(h // 7, w // 7, 10)  # ~15 arrows per dimension, minimum 10 pixels
 
-            y_grid, x_grid = np.mgrid[step // 2 : h : step, step // 2 : w : step]
+            # start inside the box: on a scene thinner than step // 2 the grid
+            # would otherwise be empty and the max() below would raise
+            gy0 = step // 2 if h > step // 2 else h // 2
+            gx0 = step // 2 if w > step // 2 else w // 2
+            y_grid, x_grid = np.mgrid[gy0 : h : step, gx0 : w : step]
             dx_grid = np.zeros_like(x_grid, dtype=float)
             dy_grid = np.zeros_like(y_grid, dtype=float)
 

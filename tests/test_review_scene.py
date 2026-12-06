@@ -190,3 +190,24 @@ def test_shift_at_returns_floats_for_scalar_input():
     dxa, dya = scene.shift_at(np.array([x0, x0 + 8.0]), np.array([y0, y0]))
     assert dxa.shape == (2,) and dya.shape == (2,)
     assert dxa[0] == dx and dya[0] == dy
+
+
+def test_scene_plot_draws_shift_arrows_on_a_thin_scene():
+    """F151: Scene.plot on a scene ~15 times wider than tall, with a fitted
+    shift field, draws its arrows instead of raising ValueError on an empty
+    arrow grid."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.quiver import Quiver
+
+    scene, img, seg = _thin_chain_scene()
+    y0, y1, x0, x1 = scene.bbox
+    h, w = y1 - y0 + 1, x1 - x0 + 1
+    assert max(h // 7, w // 7, 10) // 2 >= h  # the grid start lies past the box
+    fig, axes = scene.plot(img, seg)
+    try:
+        assert any(isinstance(c, Quiver) for c in axes[2].collections)
+    finally:
+        plt.close(fig)

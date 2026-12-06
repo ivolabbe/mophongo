@@ -6187,7 +6187,7 @@ class Pipeline:
                 "released the detection-band weight map; memory: %.1f GB", memory()
             )
 
-        residuals: list[np.ndarray] = []
+        self.residuals: list[np.ndarray] = []
         self.all_templates: list[Template] = []
         self.all_scenes: list[Scene] = []
         self.fit_bin_factors: list[int] = []

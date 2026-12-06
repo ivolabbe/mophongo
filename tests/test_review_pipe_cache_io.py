@@ -210,3 +210,28 @@ def test_scene_chi2_dof_does_not_depend_on_scene_plots(tmp_path: Path) -> None:
 
     assert np.isfinite(chi2[True]).all()
     np.testing.assert_array_equal(chi2[False], chi2[True])
+
+
+# --- F088 ---
+
+
+def test_second_run_returns_only_its_own_residual() -> None:
+    """F088: run() starts a fresh residual list.
+
+    It appended to the list of the previous run, so residuals[0] (and the
+    model images and scene chi2 that read it) stayed on the first run.
+    """
+    images, segmap, catalog, psfs, _truth, wht = make_simple_data(
+        seed=3, nsrc=8, size=101, peak_snr=5.0)
+    kernel = mutils.matching_kernel(psfs[0], psfs[1])
+    pipe = Pipeline([im.copy() for im in images], segmap, catalog=catalog,
+                    weights=[w.copy() for w in wht], kernels=[None, kernel],
+                    psfs=psfs, config=FitConfig(fit_astrometry_niter=0))
+    _, first = pipe.run()
+    first = first[0].copy()
+    pipe.images[1] = pipe.images[1] * 2.0  # the second run fits other data
+
+    _, residuals = pipe.run()
+
+    assert len(residuals) == 1
+    assert not np.array_equal(residuals[0], first)

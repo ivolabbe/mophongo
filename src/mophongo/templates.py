@@ -1295,18 +1295,9 @@ class Templates:
         _copy_template_overlap(tmpl, out)
         out.input_position_original = tmpl.input_position_original
         out.position_original = tmpl.position_original
-        out.id_parent = tmpl.id_parent
-        out.id_scene = tmpl.id_scene
-        out.deblend_parent_label = tmpl.deblend_parent_label
-        out.deblend_nchildren = tmpl.deblend_nchildren
-        out.name = tmpl.name
-        out.flag = tmpl.flag
-        out.flux = tmpl.flux
-        out.err = tmpl.err
-        out.err_pred = tmpl.err_pred
-        out.wnorm = tmpl.wnorm
-        out.to_shift = tmpl.to_shift.copy()
-        out.shifted = tmpl.shifted.copy()
+        # all metadata (sat_group, is_star, EE, extension fields, fit state);
+        # see _META_ATTRS
+        tmpl.copy_meta_to(out)
         return out
 
     def extend_with_psf_model(

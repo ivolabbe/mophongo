@@ -108,3 +108,37 @@ def test_template_downsample_keeps_the_stamp_on_the_source(x0: int, y0: int, fra
     assert abs(ox + cx_lo - want[0]) < 0.05
     assert abs(oy + cy_lo - want[1]) < 0.05
     np.testing.assert_allclose(low.input_position_original, bin_remap((x0 + xc, y0 + yc), k))
+
+
+# ---------------------------------------------------------------------------
+# F048: Templates._resize_template
+# ---------------------------------------------------------------------------
+
+
+def _template_with_meta() -> Template:
+    data = _blob((10, 10), 4.5, 4.5, 1.5).astype(np.float32)
+    tmpl = Template.from_stamp(data, (40, 50), (44.5, 54.5), (120, 120), label=3)
+    tmpl.is_star = True
+    tmpl.sat_group = 7
+    tmpl.ee_psf_lo = 0.91
+    tmpl.ee_tmpl = 1.0
+    tmpl.template_norm = 25.0
+    tmpl.extension_mode = "psf_wings"
+    tmpl.flux = 12.3
+    tmpl.err = 0.4
+    return tmpl
+
+
+def test_resize_template_keeps_all_metadata() -> None:
+    """F048: _resize_template carries every _META_ATTRS field, not a hand-picked subset."""
+    tmpl = _template_with_meta()
+    out = Templates._resize_template(tmpl, (16, 16))
+    assert out.data.shape == (16, 16)
+    assert out.data.sum() == pytest.approx(tmpl.data.sum())
+    carried = [a for a in Template._META_ATTRS if hasattr(tmpl, a)]
+    assert {"is_star", "sat_group", "ee_psf_lo", "template_norm", "extension_mode"} <= set(carried)
+    for attr in carried:
+        assert getattr(out, attr) == getattr(tmpl, attr), attr
+    assert out.input_position_original == tmpl.input_position_original
+    np.testing.assert_array_equal(out.to_shift, tmpl.to_shift)
+    assert out.to_shift is not tmpl.to_shift

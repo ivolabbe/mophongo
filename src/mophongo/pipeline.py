@@ -4588,10 +4588,11 @@ class Pipeline:
         or higher), ``warnings.warn`` messages (via
         ``logging.captureWarnings``, reset first so an earlier hook does not
         shadow it), and teed stdout/stderr.  Each entry starts with a header
-        recording the run name, timestamp, Python version, platform, and
-        output directory, and ends with the elapsed time; if the block
-        raises, a ``FAILED after <t>s`` line is written and the exception
-        propagates.  All logging state is restored on exit.
+        recording the run name, timestamp, Python version, platform, the
+        versions of the main dependencies (numpy, scipy, astropy, photutils,
+        drizzlepac, stpsf) and output directory, and ends with the elapsed
+        time; if the block raises, a ``FAILED after <t>s`` line is written and
+        the exception propagates.  All logging state is restored on exit.
 
         Args:
             path: Log file; parent directories are created. Defaults to
@@ -4604,6 +4605,7 @@ class Pipeline:
         import sys
         import time
         import warnings
+        from importlib import metadata
 
         path = Path(path) if path is not None else self.out_dir / f"{self.run_config.name}.log"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -4622,6 +4624,14 @@ class Pipeline:
         handle.write(f"\n{'=' * 78}\nmophongo run {self.run_config.name}  {stamp}\n")
         handle.write(f"mophongo {source_version()}\n")
         handle.write(f"python {platform.python_version()} on {platform.platform()}\n")
+        # the dependencies that set the numbers, so a run says which it used
+        versions = []
+        for pkg in ("numpy", "scipy", "astropy", "photutils", "drizzlepac", "stpsf"):
+            try:
+                versions.append(f"{pkg} {metadata.version(pkg)}")
+            except metadata.PackageNotFoundError:
+                versions.append(f"{pkg} not installed")
+        handle.write(f"packages {', '.join(versions)}\n")
         handle.write(f"out_dir {self.out_dir}\n{'=' * 78}\n")
 
         old_out, old_err = sys.stdout, sys.stderr

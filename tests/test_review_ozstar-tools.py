@@ -237,6 +237,90 @@ def test_push_arc_clean_push_reports_done(arc: dict) -> None:
 
 # ------------------------------------------------------------- constraints
 
+def test_push_sends_release_constraints_with_job_scripts(oz: types.SimpleNamespace,
+                                                         cluster: dict) -> None:
+    """F241: ``submit.py push`` ships the release venv's pins to ``bin/``, where setup_env.sh reads them."""
+    oz.submit.push([])
+    sent = [p.name for paths, dest in cluster["upload"] if dest == f"{BASE}/bin" for p in paths]
+    assert "constraints.txt" in sent
+
+
+def test_release_constraints_satisfy_pyproject() -> None:
+    """F241: every dependency in pyproject.toml is pinned by jobs/constraints.txt, inside its range."""
+    import tomllib
+
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+
+    pins: dict[str, Version] = {}
+    for line in (JOBS / "constraints.txt").read_text().splitlines():
+        name, sep, version = line.strip().partition("==")
+        if sep:
+            pins[canonicalize_name(name)] = Version(version)
+    deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
+    for dep in deps:
+        req = Requirement(dep)
+        pin = pins.get(canonicalize_name(req.name))
+        assert pin is not None, f"{req.name} is not pinned"
+        assert pin in req.specifier, f"{req.name}=={pin} is outside {req.specifier}"
+
+
+def test_setup_env_installs_against_pushed_constraints(tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch,
+                                                       oz: types.SimpleNamespace,
+                                                       cluster: dict) -> None:
+    """F241: after ``push``, setup_env.sh installs the run's venv with the release constraints."""
+    root = tmp_path / "root"
+
+    def copy_up(paths: list[Path], dest: str) -> None:
+        target = root / dest.lstrip("/")
+        target.mkdir(parents=True, exist_ok=True)
+        for p in paths:
+            shutil.copy(p, target / Path(p).name)
+
+    monkeypatch.setattr(oz.submit, "upload", copy_up)
+    oz.submit.push([])
+
+    base = root / BASE.lstrip("/")
+    run = base / "run3"
+    venv, vos, src = run / "config" / "venv", base / "bin" / "venv-vos", run / "config" / "mophongo"
+    (src / ".git").mkdir(parents=True)
+    stubs = tmp_path / "stubs"
+    _stub(stubs / "module", "#!/bin/bash\n")
+    _stub(stubs / "git", "#!/bin/bash\n[[ $* == *rev-parse* ]] && echo abc1234\nexit 0\n")
+    pip_log = tmp_path / "pip.log"
+    for env_dir in (venv, vos):
+        _stub(env_dir / "bin" / "python", "#!/bin/bash\necho stub\n")
+        _stub(env_dir / "bin" / "pip", f'#!/bin/bash\necho "$@" >> {shlex.quote(str(pip_log))}\n')
+    _stub(vos / "bin" / "vcp", "#!/bin/bash\n")
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "BASE": str(base),
+           "RUN": str(run), "CFGDIR": str(run / "config"), "VENV": str(venv),
+           "SRC": str(src), "VOS": str(vos), "STPSF": ""}
+    env.pop("CONSTRAINTS", None)
+    proc = subprocess.run(["bash", str(base / "bin" / "setup_env.sh")], env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ENV_DONE" in proc.stdout
+    assert f"-c {base}/bin/constraints.txt -e {src}" in pip_log.read_text()
+
+
+def test_run_log_records_dependency_versions(tmp_path: Path) -> None:
+    """F241: the run log header names the numpy, scipy, astropy, photutils, drizzlepac and stpsf versions."""
+    from mophongo.pipeline import Pipeline
+
+    stub = types.SimpleNamespace(out_dir=tmp_path, run_config=types.SimpleNamespace(name="demo"))
+    with Pipeline.log_run(stub, tmp_path / "demo.log"):
+        pass
+    lines = (tmp_path / "demo.log").read_text().splitlines()
+    line = next((ln for ln in lines if ln.startswith("packages ")), "")
+    for pkg in ("numpy", "scipy", "astropy", "photutils", "drizzlepac", "stpsf"):
+        try:
+            want = metadata.version(pkg)
+        except metadata.PackageNotFoundError:
+            want = "not installed"
+        assert f"{pkg} {want}" in line, f"run log has no {pkg} version: {line!r}"
+
 
 # ------------------------------------------------------------ upload_local.py
 

@@ -22,12 +22,13 @@ apart from the cores of the few brightest sources.
 ```
 
 `write_outputs` also writes two whole-field views of the partition the figure
-above shows one cell of (see {doc}`outputs`):
+above shows one cell of, as the two panels of `<name>_scenes.png` (see
+{doc}`outputs`):
 
-- `<name>_scene_map.png` colours every *segment* by the scene that fitted it.
+- The left panel colours every *segment* by the scene that fitted it.
   It answers "which source went where", and it reads the mosaic and the
   segmentation map to do it, so a full field is decimated for display.
-- `<name>_scene_blobs.png` draws each *scene* as the convex hull of its
+- The right panel draws each *scene* as the convex hull of its
   templates, labelled with its id in grey. It answers "where are the scenes,
   how big did they get, and which one is number 87". Being pure vector — no
   raster, no decimation — its cost is the scene count rather than the field
@@ -36,7 +37,7 @@ above shows one cell of (see {doc}`outputs`):
   but left unlabelled; on a real partition most scenes are small, and
   numbering all of them turns the figure into a smear.
 
-Both are written only when `scene_plots` is on.
+The figure is written only when `scene_plots` is on.
 
 ## Inspecting the inputs
 
@@ -204,34 +205,36 @@ rgb = pipe.diagnose_subphot(42, size=101, save="subphot_42.png")
 ### The stamps file
 
 {meth}`mophongo.pipeline.Pipeline.write_stamps` writes the per-source
-template stamps to one FITS file (default
-`<out_dir>/<name>_stamps.fits`). Together with the fit table and residual
+template stamps to one HDF5 file (default
+`<out_dir>/<name>_stamps.h5`). Together with the fit table and residual
 image written by {meth}`~mophongo.pipeline.Pipeline.write_outputs`, this
 file lets {meth}`~mophongo.pipeline.Pipeline.load_fit` restore the post-run
 state without refitting.
 
-The file contains a primary HDU and one `SOURCES` binary table. Templates
-keep their native per-source sizes: each is stored flattened in a
-variable-length array column next to its shape and grid origin, so nothing
-is padded to a common size. The primary header records only pointers and the
-grid shapes used for staleness checks: `NSRC`, `IFILT`, `RUNNAME` (the run
+The file holds the template pixels of each band in the groups `tmpl_hi` and
+`tmpl_lo` and the per-template columns in the group `sources`. Templates keep
+their native per-source sizes: each band's templates are stored flattened and
+concatenated in one `pixels` dataset, with an `offset` dataset marking where
+each one starts, so nothing is padded to a common size. The file attributes
+record only pointers and the grid shapes used for staleness checks: `NSRC`,
+`IFILT`, `RUNNAME` (the run
 whose JSON/geojson save data these stamps use), and `NX_HI`/`NY_HI`,
 `NX_LO`/`NY_LO`. PSF stamps are not duplicated in the file; each source
 carries only its region key into the cached `<name>_psf_*.geojson` region
 maps (`0` for a static PSF, `-1` when the band has none).
 
-`SOURCES` columns:
+`sources` columns:
 
 | Column | Contents |
 | --- | --- |
 | `id`, `x`, `y` | Source id and reference-grid position. |
 | `flux`, `err` | Fitted amplitude and uncertainty. |
-| `tmpl_hi`, `ny_hi`, `nx_hi` | Hi-res template pixels (flattened; reshape to `(ny, nx)`). |
+| `ny_hi`, `nx_hi` | Shape of the hi-res template; its pixels are `tmpl_hi/pixels[offset[j]:offset[j + 1]]`. |
 | `x0_hi`, `y0_hi` | Original-grid pixel of `data[0, 0]` (may be negative for edge-padded cutouts). |
 | `xs_hi`, `ys_hi` | Source position on the original grid. |
-| `tmpl_lo`, `ny_lo`, `nx_lo`, `x0_lo`, `y0_lo`, `xs_lo`, `ys_lo` | Same fields for the convolved template on the fitting grid. |
+| `ny_lo`, `nx_lo`, `x0_lo`, `y0_lo`, `xs_lo`, `ys_lo` | Same fields for the convolved template on the fitting grid (pixels in `tmpl_lo`). |
 | `key_psf_hi`, `key_psf_lo` | Region keys into the band's PSF region map. |
-| `flag_hi`, `flag`, `id_parent`, `id_scene`, `ee_psf_lo`, `ee_tmpl`, `err_pred`, `shift_x`, `shift_y` | Per-template fit metadata restored by `load_fit`. |
+| `flag_hi`, `flag`, `id_parent`, `id_scene`, `ee_psf_lo`, `ee_tmpl`, `err_pred`, `astrom_weight`, `shift_x`, `shift_y` | Per-template fit metadata restored by `load_fit`. |
 
 {meth}`mophongo.pipeline.Pipeline.read_stamps` (a static method taking only
 `path`) reads the file back into a list of per-source dicts with the scalar

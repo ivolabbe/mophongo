@@ -354,8 +354,8 @@ Optional fields:
   half the budget on the worst `chi2_dof`, half on the largest
   `astrom_floor`. `0` or negative writes one per scene, which on a full field
   is ~1600 figures.
-- `save_stamps` (*bool*, default `True`) — write the per-source stamps FITS
-  (native-size hi/lo templates plus fit metadata; see
+- `save_stamps` (*bool*, default `True`): write the per-source stamps file
+  `<name>_stamps.h5` (native-size hi/lo templates plus fit metadata; see
   {meth}`~mophongo.pipeline.Pipeline.write_stamps`).
 
 ### The `psf` block
@@ -808,9 +808,10 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
   {class}`~mophongo.psf_map.PSFRegionMap` objects: exposure-overlap regions
   with a PSF drizzled at each region centroid. The lo-res map already
   includes the configured Gaussian broadening.
-- `<name>_kernel.geojson` — the matching-kernel map on the hi/lo region
-  overlay, with kernels built from PSF pairs drizzled at the overlay
-  centroids.
+- `<name>_kernel.geojson`: the matching-kernel map on the hi/lo region
+  overlay. Each overlay region lies inside one hi and one lo region, and its
+  kernel is matched between those regions' PSF stamps (`psf_key_1`,
+  `psf_key_2`); nothing is drizzled again.
 
 Each cached map carries provenance columns recording what produced it. PSF
 maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
@@ -835,7 +836,7 @@ again. This step is slow (it generates PSFs with stpsf). With
 `psf.autobuild` false a missing grid raises `FileNotFoundError` instead of
 letting the run continue without a PSF. See {doc}`psf`.
 
-Other cached state: the stamps file (`<name>_stamps.fits`) records the grid
+Other cached state: the stamps file (`<name>_stamps.h5`) records the grid
 shapes it was written for, and {meth}`~mophongo.pipeline.Pipeline.load_fit`
 rejects a stamps file whose grids no longer match the loaded images.
 

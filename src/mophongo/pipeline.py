@@ -3923,36 +3923,38 @@ class Pipeline:
         *,
         ifilt: int = 1,
     ) -> Path:
-        """Write the per-source template stamps to one FITS file.
+        """Write the per-source template stamps to one HDF5 file.
 
-        Stamps keep their native, per-source sizes: the ``SOURCES`` binary
-        table stores each template flattened in a variable-length array column
-        (``tmpl_hi``, ``tmpl_lo``) next to its shape, grid origin, and source
-        position, so nothing is padded to a common size.  Data that already
+        Stamps keep their native, per-source sizes: each band's templates are
+        stored flattened and concatenated in the ``pixels`` dataset of the
+        ``tmpl_hi``/``tmpl_lo`` group, template ``j`` at
+        ``pixels[offset[j]:offset[j + 1]]``, and the ``sources`` group holds
+        its shape, grid origin, and source position, so nothing is padded to
+        a common size.  Data that already
         have their own save files are not duplicated here: PSFs stay in the
         cached ``<name>_psf_*.geojson`` region maps and each source only
         carries its region key (``key_psf_hi``/``key_psf_lo``; 0 for a static
         PSF, -1 when the band has none), the run/fit configuration stays in
-        the run's JSON, and the primary header holds just the pointers and
+        the run's JSON, and the file attributes hold just the pointers and
         grid shapes (:meth:`_stamps_header`).  Together with the fit table
         and residual this file restores the post-run state via
         :meth:`load_fit`; :meth:`read_stamps` gets the stamps back as 2D
         arrays.
 
-        ``SOURCES`` columns:
+        ``sources`` columns:
 
         - ``id, x, y``: source id and reference-grid position
         - ``flux, err``: fitted amplitude and uncertainty
-        - ``tmpl_hi, ny_hi, nx_hi, x0_hi, y0_hi, xs_hi, ys_hi``: hi-res
-          template pixels (flattened, reshape to ``(ny, nx)``), the
-          original-grid pixel of ``data[0, 0]`` (``x0, y0``), and the source
-          position on that grid (``xs, ys``)
-        - ``tmpl_lo, ny_lo, nx_lo, x0_lo, y0_lo, xs_lo, ys_lo``: same for the
+        - ``ny_hi, nx_hi, x0_hi, y0_hi, xs_hi, ys_hi``: shape of the hi-res
+          template (reshape its pixels to ``(ny, nx)``), the original-grid
+          pixel of ``data[0, 0]`` (``x0, y0``), and the source position on
+          that grid (``xs, ys``)
+        - ``ny_lo, nx_lo, x0_lo, y0_lo, xs_lo, ys_lo``: same for the
           convolved template on the fitting grid
         - ``key_psf_hi, key_psf_lo``: psf_key into the band's PSF region map
         - ``flag_hi, flag, id_parent, id_scene, ee_psf_lo, ee_tmpl,
-          err_pred, shift_x, shift_y``: per-template fit metadata, restored
-          by :meth:`load_fit`
+          err_pred, astrom_weight, shift_x, shift_y``: per-template fit
+          metadata, restored by :meth:`load_fit`
 
         Args:
             path: Output file.  Defaults to ``<out_dir>/<name>_stamps.h5``

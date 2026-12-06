@@ -187,15 +187,28 @@ def scale_wcs_pixel(
 
     if new_shape is not None:
         try:
-            w2.pixel_shape = (int(new_shape[0]), int(new_shape[1]))
+            # new_shape is a numpy (ny, nx); pixel_shape would be (nx, ny)
+            w2.array_shape = (int(new_shape[0]), int(new_shape[1]))
         except Exception:
             pass
 
     if getattr(wcs, "sip", None) is not None and Sip is not None:
         # SIP polynomials evaluated relative to their CRPIX (in pixel units):
-        # just shift SIP CRPIX the same way as WCS CRPIX
+        # shift SIP CRPIX the same way as WCS CRPIX, and rescale the
+        # coefficient of u**p v**q by f**(p + q - 1), since both the offsets
+        # it multiplies and the correction it returns are in pixels
         off = old_crpix - w2.wcs.crpix
-        w2.sip = Sip(wcs.sip.a, wcs.sip.b, wcs.sip.ap, wcs.sip.bp, wcs.sip.crpix - off)
+
+        def _scaled(c: np.ndarray | None) -> np.ndarray | None:
+            if c is None:
+                return None
+            p, q = np.indices(c.shape)
+            return c * f ** (p + q - 1.0)
+
+        w2.sip = Sip(
+            _scaled(wcs.sip.a), _scaled(wcs.sip.b), _scaled(wcs.sip.ap), _scaled(wcs.sip.bp),
+            wcs.sip.crpix - off,
+        )
 
     w2.wcs.set()
     return w2
@@ -313,7 +326,6 @@ class AlignedCutout:
                 w2.wcs.crpix -= off_xy
             try:
                 w2.array_shape = self.data.shape
-                w2.pixel_shape = self.data.shape
             except Exception:
                 pass
             if getattr(wcs, "sip", None) is not None and Sip is not None:

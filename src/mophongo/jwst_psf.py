@@ -320,18 +320,27 @@ def make_extended_grid(
     return_stpsf
         If True (default), also return the bare theoretical halo grid.
     """
+    hdr = {}
     if isinstance(emp, (str, bytes, os.PathLike)):
         emp_grid = STDPSFGrid(emp)
+        hdr = fits.getheader(emp)
     else:
         emp_grid = emp
 
-    if emp_grid.meta["detector"][-1] == "L":  # 'NRCALONG' -> 'NRCA5'
-        emp_grid.meta["detector"] = emp_grid.meta["detector"][:-1] + "5"
+    # photutils fills detector/filter only from short STScI file names, so
+    # fall back to the header; keep the caller's metadata unchanged
+    det_name = emp_grid.meta.get("detector") or hdr.get("DETECTOR")
+    filt_name = emp_grid.meta.get("filter") or hdr.get("FILTER")
+    if not det_name or not filt_name:
+        raise ValueError(
+            "make_extended_grid: no detector or filter in the grid metadata or "
+            "FITS header; pass the path of a file with DETECTOR and FILTER keywords"
+        )
+    if det_name[-1] == "L":  # 'NRCALONG' -> 'NRCA5'
+        det_name = det_name[:-1] + "5"
 
     oversamp = emp_grid.oversampling[0]
     grid_xy = emp_grid.grid_xypos
-    det_name = emp_grid.meta.get("detector", "NRC")
-    filt_name = emp_grid.meta.get("filter", "F200W")
     Nemp, Ny_emp, _ = emp_grid.data.shape
     Rcore_px = (Ny_emp - 1) // 2
 

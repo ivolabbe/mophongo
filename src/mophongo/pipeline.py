@@ -6192,7 +6192,7 @@ class Pipeline:
                 ras, decs = [], []
                 for s in scenes:
                     xy_mean = np.mean([t.position_original for t in s.templates], axis=0)
-                    if wcs[0] is not None:
+                    if wcs is not None and wcs[0] is not None:
                         ra, dec = wcs[0].wcs_pix2world([xy_mean], 0)[0]
                     else:
                         ra, dec = np.nan, np.nan

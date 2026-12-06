@@ -141,3 +141,17 @@ def test_aperture_diam_list_or_numpy_scalar_wins_over_aperture_ee(diam):
     cfg = FitConfig(phot={"aperture_diam": diam, "aperture_ee": 0.5, "units": "arcsec"})
     r_pix = pipe._resolve_image_ap_radius_pix(1, cfg)
     assert r_pix == pytest.approx(0.8 / (2.0 * PSCALE), rel=1e-6)
+
+
+# --------------------------------------------------------------------------
+# F047: generate_scene_catalog works without a WCS (sky coordinates NaN)
+# --------------------------------------------------------------------------
+def test_scene_catalog_without_wcs_writes_nan_coordinates(field, tmp_path, monkeypatch):
+    """F047: wcs=None reaches the documented write-and-exit, with NaN ra/dec."""
+    monkeypatch.chdir(tmp_path)
+    cfg = FitConfig(fit_astrometry_niter=0, generate_scene_catalog=True)
+    with pytest.raises(SystemExit):
+        _run(field, config=cfg)
+    scenes = Table.read(tmp_path / "scene_catalog_1.ecsv", format="ascii.ecsv")
+    assert len(scenes) > 0
+    assert np.all(np.isnan(scenes["ra"])) and np.all(np.isnan(scenes["dec"]))

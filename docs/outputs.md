@@ -760,8 +760,11 @@ would carry no information. It is a *per-band* judgement, unlike
 same for all bands -- a source can be pruned from F1800W and fitted in F770W.
 Because the template is dropped, the flag never reaches a row of that band's
 outputs; it stays on the hi-res template the pruned copy came from, and the
-count (with the ids at debug level) goes to the log. `FLAG_HAS_NAN` is
-declared and nothing sets it.
+count (with the ids at debug level) goes to the log. `FLAG_HAS_NAN` is set
+by `extract_templates` when a stamp outside the `"psf_wings"` scheme holds
+non-finite pixels: they are set to zero before the unit-sum normalisation.
+Config-driven runs already zero non-finite detection pixels in the region
+`load_data` reads; the array interface does no such cleaning.
 
 As of this writing these flags live in the stamps file (and on the in-memory
 `Template` objects), not as a column of the fit table.

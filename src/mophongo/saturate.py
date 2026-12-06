@@ -708,6 +708,8 @@ def repair_saturated_holes(
         amplitude_noshift, chi2_red_noshift, ok, status``; ``ok=False``
         rows record why a hole was skipped in ``status``.
     """
+    if mode not in ("repair", "subtract"):
+        raise ValueError(f"mode must be 'repair' or 'subtract', got {mode!r}")
     if holes is None:
         holes = find_wht_holes(wht, eps_wht=eps_wht, merge_radius=merge_radius)
 

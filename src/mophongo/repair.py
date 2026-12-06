@@ -304,6 +304,11 @@ def repair_image(
         raise ValueError(f"mode must be 'repair' or 'subtract', got {mode!r}")
     sci_path = Path(sci_path)
     wht_path = Path(wht_path)
+    if sci_path.resolve() == wht_path.resolve():
+        raise ValueError(
+            f"sci and wht are the same file ({sci_path}); pass separate science "
+            "and weight images"
+        )
     out_dir = Path(out_dir) if out_dir is not None else sci_path.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -330,6 +335,10 @@ def repair_image(
     suffix = "_repaired" if mode == "repair" else "_subtracted"
     sci_out = out_dir / f"{sci_path.stem}{suffix}.fits"
     wht_out = out_dir / f"{wht_path.stem}{suffix}.fits"
+    if sci_out == wht_out:
+        raise ValueError(
+            f"sci and wht outputs collide: {sci_out}; give the inputs different names"
+        )
     # Mode-specific names so a repair pass and a subtract pass in the
     # same directory do not overwrite each other's fit tables.
     csv_out = out_dir / f"{sci_path.stem}_saturate_{mode}.csv"
@@ -444,13 +453,14 @@ def repair_star(
 
     if isinstance(sci, (str, Path)):
         sci_path = Path(sci)
-        with fits.open(sci_path) as hdul:
-            for hdu in hdul:
-                if hdu.data is not None:
-                    sci_arr = np.asarray(hdu.data, dtype=np.float32)
-                    if wcs is None:
-                        wcs = WCS(hdu.header)
-                    break
+        if isinstance(wht, (str, Path)) and Path(wht).resolve() == sci_path.resolve():
+            raise ValueError(
+                f"sci and wht are the same file ({sci_path}); pass separate science "
+                "and weight images"
+            )
+        sci_arr, sci_hdr = _read_image(sci_path)
+        if wcs is None:
+            wcs = WCS(sci_hdr)
         if dpsf is None:
             dpsf, psf_pattern = build_drizzle_psf(
                 sci_path, csv=csv, psf_dir=psf_dir,
@@ -473,8 +483,9 @@ def repair_star(
     half = int(cutout) // 2
     y0 = max(0, int(round(y)) - half)
     x0 = max(0, int(round(x)) - half)
-    sly = slice(y0, min(H, int(round(y)) + half))
-    slx = slice(x0, min(W, int(round(x)) + half))
+    # end at -half + cutout, so an odd cutout keeps its extra pixel
+    sly = slice(y0, min(H, int(round(y)) - half + int(cutout)))
+    slx = slice(x0, min(W, int(round(x)) - half + int(cutout)))
     sci_cut = sci_arr[sly, slx].astype(np.float32)
     wht_cut = wht_arr[sly, slx].astype(np.float32)
     sub_wcs = get_slice_wcs(wcs, slx, sly)
@@ -800,7 +811,10 @@ def flag_catalog(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cat = Table.read(catalog_path)
-    seg = np.asarray(fits.getdata(segmap_path)).astype(np.int32)
+    # header from the HDU that holds the pixels, so a segmap stored in an
+    # extension keeps its WCS on output
+    seg_data, seg_hdr = fits.getdata(segmap_path, header=True)
+    seg = np.asarray(seg_data).astype(np.int32)
     flag_col = f"FLAG_SATURATED_{filter_name.upper()}"
 
     if merge:
@@ -830,11 +844,16 @@ def flag_catalog(
 
     catalog_out = out_dir / f"{catalog_path.stem}{suffix}.fits"
     segmap_out = out_dir / f"{segmap_path.stem}{suffix}.fits"
+    if catalog_out == segmap_out:
+        raise ValueError(
+            f"catalog and segmap outputs collide: {catalog_out}; give the inputs "
+            "different names"
+        )
     log_out = out_dir / f"{catalog_path.stem}_{log_name}.csv"
     new_cat.write(catalog_out, overwrite=True)
     fits.writeto(
         segmap_out, new_seg.astype(np.int32),
-        fits.getheader(segmap_path), overwrite=True,
+        seg_hdr, overwrite=True,
     )
     log.write(log_out, format="csv", overwrite=True)
     logger.info(
@@ -922,6 +941,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if bool(args.catalog) != bool(args.segmap):
         ap.error("--catalog and --segmap must be given together")
+    if args.catalog and args.mode == "subtract":
+        # the flag compares the star model with the repaired image; on the
+        # subtracted image real neighbors have no flux left
+        ap.error("--catalog needs --mode repair")
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

@@ -2587,8 +2587,9 @@ class Pipeline:
                         return None
                 patches = Table(hdul["PATCHES"].data)
                 flags = Table(hdul["FLAGS"].data)
-        except (OSError, KeyError, ValueError) as exc:
+        except (OSError, KeyError, ValueError, TypeError) as exc:
             # truncated or half-written file, or one missing its tables
+            # (astropy raises TypeError on table data cut short)
             logger.warning(
                 "repair cache %s is unreadable (%s: %s); re-running repair",
                 path.name, type(exc).__name__, exc,

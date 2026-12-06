@@ -135,3 +135,38 @@ def test_to_file_geojson_sidecar_name_is_unchanged(tmp_path):
     prm.to_file(tmp_path / "run_psf_lo.geojson")
     assert (tmp_path / "run_psf_lo.fits").exists()
     np.testing.assert_array_equal(fits.getdata(tmp_path / "run_psf_lo.fits"), prm.psfs)
+
+
+# ---------------------------------------------------------------------------
+# F065: `mophongo psf` for a position off the map
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ra, dec", [(RA + 3.0, DEC), (RA, DEC + 5.0)])
+def test_psf_cli_flags_a_position_off_the_map(tmp_path, caplog, ra, dec):
+    """F065: a position outside every region (east of the field, or north
+    of it) still gets the nearest region's stamp, but with a warning
+    and a PSFNEAR header card instead of silently."""
+    from mophongo.cli import psf_to_fits
+
+    _two_region_map().to_file(tmp_path / "x_psf_lo.geojson")
+    out = tmp_path / "off.fits"
+    with caplog.at_level(logging.WARNING, logger="mophongo.cli"):
+        psf_to_fits(tmp_path / "x_psf_lo.geojson", ra, dec, out, pixel_scale=0.08)
+    assert any("outside every region" in r.getMessage() for r in caplog.records)
+    assert fits.getheader(out)["PSFNEAR"] is True
+
+
+def test_psf_cli_position_on_the_map_is_unchanged(tmp_path, caplog):
+    """F065: a position inside a region gets that region's stamp, no warning
+    and no PSFNEAR card."""
+    from mophongo.cli import psf_to_fits
+
+    _two_region_map().to_file(tmp_path / "x_psf_lo.geojson")
+    out = tmp_path / "on.fits"
+    with caplog.at_level(logging.WARNING, logger="mophongo.cli"):
+        psf_to_fits(tmp_path / "x_psf_lo.geojson", RA - 0.5, DEC, out, pixel_scale=0.08)
+    assert not any("outside" in r.getMessage() for r in caplog.records)
+    hdr = fits.getheader(out)
+    assert hdr["PSFKEY"] == 1 and "PSFNEAR" not in hdr
+    np.testing.assert_allclose(fits.getdata(out), _gauss(2.5), rtol=1e-6)

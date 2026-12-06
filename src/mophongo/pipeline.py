@@ -433,6 +433,9 @@ class RunConfig:
         """
         if not self.trial:
             return None
+        unknown = set(self.trial) - {"center", "radius", "margin"}
+        if unknown:
+            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         center = self.trial.get("center")
         radius = float(self.trial.get("radius") or 0.0)
         margin = float(self.trial.get("margin", 60.0))
@@ -443,9 +446,6 @@ class RunConfig:
                 'trial needs {"center": [ra, dec], "radius": <arcmin>}; '
                 f"got center={center!r}"
             )
-        unknown = set(self.trial) - {"center", "radius", "margin"}
-        if unknown:
-            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         return (float(center[0]), float(center[1])), radius, margin
 
 

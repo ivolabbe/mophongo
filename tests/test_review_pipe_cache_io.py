@@ -100,3 +100,34 @@ def test_truncated_repair_cache_counts_as_absent(tmp_path: Path) -> None:
     for frac in (0.3, 0.6, 0.9):
         cut.write_bytes(full[: int(len(full) * frac)])
         assert load(cut) is None, frac
+
+
+# --- F084 ---
+
+
+def test_repair_cache_skips_pixels_that_stay_nan(tmp_path: Path) -> None:
+    """F084: a pixel NaN before and after the repair is not a patch.
+
+    ``NaN != NaN``, so every NaN pixel of the mosaic went into the cache as a
+    changed pixel. A NaN the repair fills is still a change.
+    """
+    pipe = _config_pipeline(tmp_path)
+    sci0 = np.zeros((64, 64), np.float32)
+    sci0[:, :8] = np.nan  # outside the footprint: 512 pixels
+    sci0[40, 40] = np.nan  # a hole inside a core that the repair fills
+    wht0 = np.ones_like(sci0)
+    wht0[:, :8] = np.nan
+    seg0 = np.zeros((64, 64), np.int32)
+    cat = Table({"id": [1], "FLAG_SATURATED_TMPL": [0]})
+    rep = {"sci": sci0.copy(), "wht": wht0.copy(), "segmap": seg0.copy(), "catalog": cat}
+    rep["sci"][30:33, 30:33] = 7.0
+    rep["sci"][40, 40] = 3.0
+
+    pipe._save_repair_cache(tmp_path / "cache.fits", {"sci_hi": "x"},
+                            sci0, wht0, seg0, rep, cat)
+
+    assert len(pipe._repair_patches) == 10
+    # replayed onto the original mosaic, the patches give the repaired image
+    sci, seg = sci0.copy(), seg0.copy()
+    _apply_repair_patches(pipe._repair_patches, sci, seg)
+    np.testing.assert_array_equal(sci, rep["sci"])

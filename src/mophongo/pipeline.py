@@ -2514,8 +2514,11 @@ class Pipeline:
         xs: list[np.ndarray] = []
         for y0 in range(0, ny, band):
             y1 = min(y0 + band, ny)
-            changed = sci_new[y0:y1] != sci0[y0:y1]
-            changed |= wht_new[y0:y1] != wht0[y0:y1]
+            # NaN != NaN: a pixel NaN before and after the repair is no change
+            a, b = sci_new[y0:y1], sci0[y0:y1]
+            changed = (a != b) & ~(np.isnan(a) & np.isnan(b))
+            a, b = wht_new[y0:y1], wht0[y0:y1]
+            changed |= (a != b) & ~(np.isnan(a) & np.isnan(b))
             changed |= seg_new[y0:y1] != seg0[y0:y1]
             by, bx = np.nonzero(changed)
             if by.size:

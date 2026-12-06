@@ -2934,7 +2934,12 @@ class DrizzlePSF:
             self.psf_size = size_pix * self.driz_pscale
 
         psf_cube: list[np.ndarray] = []
+        # Only the cutout WCS is used below: read the mosaic once, not once
+        # per position (a .fits.gz mosaic is decompressed on every read).
+        driz_data = None
         for ra, dec in tqdm(positions, desc="Drizzling PSFs"):
+            if driz_data is None:
+                driz_data = fits.getdata(self.driz_image)
             cutout = self.get_driz_cutout(
                 ra,
                 dec,
@@ -2942,6 +2947,7 @@ class DrizzlePSF:
                 verbose=verbose,
                 recenter=False,
                 search_boxsize=11,
+                cutout_data=driz_data,
             )
 
             psf = self.get_psf(

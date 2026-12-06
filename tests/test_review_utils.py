@@ -122,3 +122,28 @@ def test_retile_blocked_returns_block_contiguous_copy() -> None:
     for i in range(8 // B):
         for j in range(12 // B):
             np.testing.assert_array_equal(tiles[i, j], arr[i * B : (i + 1) * B, j * B : (j + 1) * B])
+
+
+# ---------------------------------------------------------------------------
+# F189: CircularApertureProfile
+# ---------------------------------------------------------------------------
+
+
+def test_circular_aperture_profile_accepts_pixel_scale_without_norm_radius() -> None:
+    """F189: pixel_scale given and norm_radius left at None no longer raises TypeError."""
+    img = utils.gaussian(41, fwhm=4.0)
+    prof = utils.CircularApertureProfile(img, pixel_scale=0.04)
+    assert prof.norm_radius is None
+    # control: an arcsec norm_radius is still converted to pixels
+    prof2 = utils.CircularApertureProfile(img, pixel_scale=0.04, norm_radius=0.2)
+    assert prof2.norm_radius == pytest.approx(5.0)
+
+
+def test_circular_aperture_profile_plot_other_without_names() -> None:
+    """F189: plot_other works for profiles built without a name."""
+    img = utils.gaussian(41, fwhm=4.0)
+    a = utils.CircularApertureProfile(img, norm_radius=5.0)
+    b = utils.CircularApertureProfile(img, norm_radius=5.0)
+    ax = a.plot_other(b)
+    assert len(ax) == 3
+    matplotlib.pyplot.close("all")

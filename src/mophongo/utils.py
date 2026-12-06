@@ -1202,7 +1202,7 @@ class CircularApertureProfile(RadialProfile):
         mask = radii <= np.max(self.radii)
         self._data_indices = np.where(mask)
 
-        if self.pixel_scale is not None:
+        if self.pixel_scale is not None and norm_radius is not None:
             norm_radius = norm_radius / pixel_scale
 
         self.norm_radius = norm_radius  # Always set this attribute
@@ -1426,7 +1426,7 @@ class CircularApertureProfile(RadialProfile):
         self._plot_ratio(
             other_profile,
             ax[2],
-            ylabel=self.name + " / " + other_profile.name,
+            ylabel=f"{self.name or 'profile'} / {other_profile.name or 'other'}",
             color=color,
             **kwargs,
         )

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Mapping, Hashable
 import re
 import os
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -297,8 +298,8 @@ class PSFRegionMap:
         """
         Create a PSFRegionMap from a GeoJSON file written by :meth:`to_file`.
 
-        If a FITS file with the same base name (``.geojson`` replaced by
-        ``.fits``) exists, its data become ``psfs``; otherwise a warning is
+        If a FITS file with the same base name (the file's extension replaced
+        by ``.fits``) exists, its data become ``psfs``; otherwise a warning is
         logged and ``psfs`` stays ``None``. The map's ``name`` is set to the
         file's base name. ``pscale`` is recovered from the column
         :meth:`to_file` writes, or stays at the constructor default for a map
@@ -314,13 +315,13 @@ class PSFRegionMap:
             (for example ``pscale``, which then wins over the stored column).
         """
         from astropy.io import fits
-        # str(): a Path would take .replace below as the rename method
+        # str(): the name and the sidecar below are handled as strings
         geojson_path = str(geojson_path)
         regions_gdf = gpd.read_file(geojson_path)
 
         # load PSFs if available
         psfs = None
-        psfs_file = geojson_path.replace('.geojson', '.fits')
+        psfs_file = str(Path(geojson_path).with_suffix(".fits"))
         if os.path.exists(psfs_file):
             # __post_init__ narrows this to float32; see the note there
             psfs = fits.getdata(psfs_file)
@@ -1295,10 +1296,18 @@ class PSFRegionMap:
         # can report a radius in arcsec, and a map that has to guess it silently
         # mis-sizes everything measured off the growth curve.
         regions = regions.assign(pscale=float(self.pscale))
+        # the stamps go beside the regions, under the same name with .fits;
+        # a region file named .fits would be overwritten by them
+        sidecar = Path(filename).with_suffix(".fits")
+        if self.psfs is not None and sidecar == Path(filename):
+            raise ValueError(
+                f"to_file: {filename} would be overwritten by the stamp cube "
+                f"{sidecar.name}; give the region file another extension"
+            )
         regions.to_file(filename, driver=driver)
         # Save PSFs if present
         if self.psfs is not None:
-            fits.writeto(str(filename).replace('.geojson', '.fits'), self.psfs, overwrite=True)
+            fits.writeto(str(sidecar), self.psfs, overwrite=True)
 
 
 # ────────────────────────────────────────────────────────────────────

@@ -94,3 +94,44 @@ def test_r_lim_follows_a_pscale_change():
     prm.pscale = 0.04
     assert prm.r_lim == pytest.approx(0.04 * r_pix)
     np.testing.assert_array_equal(prm.ee_rlim, ee)
+
+
+# ---------------------------------------------------------------------------
+# F045: to_file / from_geojson stamp sidecar for any region file name
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, driver",
+    [("map.gpkg", "GPKG"), ("map.json", "GeoJSON"), ("MAP.GEOJSON", "GeoJSON")],
+)
+def test_to_file_keeps_regions_and_stamps_apart(tmp_path, name, driver):
+    """F045: a region file whose name lacks lowercase '.geojson' keeps its
+    regions; the stamps go to the name with '.fits', and from_geojson reads
+    both back."""
+    prm = _two_region_map()
+    path = tmp_path / name
+    prm.to_file(path, driver=driver)
+    assert not path.read_bytes().startswith(b"SIMPLE")
+    assert path.with_suffix(".fits").exists()
+    back = PSFRegionMap.from_geojson(path)
+    assert len(back.regions) == 2
+    np.testing.assert_array_equal(back.psfs, prm.psfs)
+
+
+def test_to_file_refuses_a_region_file_named_like_its_stamp_cube(tmp_path):
+    """F045: a region file named .fits would be overwritten by the stamps, so
+    to_file raises instead of losing the regions."""
+    prm = _two_region_map()
+    with pytest.raises(ValueError, match="overwritten"):
+        prm.to_file(tmp_path / "map.fits")
+    assert not (tmp_path / "map.fits").exists()
+
+
+def test_to_file_geojson_sidecar_name_is_unchanged(tmp_path):
+    """F045: the release names keep their sidecar, <stem>.fits beside the
+    .geojson."""
+    prm = _two_region_map()
+    prm.to_file(tmp_path / "run_psf_lo.geojson")
+    assert (tmp_path / "run_psf_lo.fits").exists()
+    np.testing.assert_array_equal(fits.getdata(tmp_path / "run_psf_lo.fits"), prm.psfs)

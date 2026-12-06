@@ -389,6 +389,8 @@ class PSFFactory:
         )
 
         if save:
+            if isinstance(date, str):  # ISO date, as the docstring allows
+                date = Time(date)
             mjd = float(date.mjd) if isinstance(date, Time) else (float(date) if date is not None else None)
             self._save(grid, detector=detector or instrument, filt=filter,
                        num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd,

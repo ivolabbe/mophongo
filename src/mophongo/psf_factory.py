@@ -182,6 +182,7 @@ def _build_and_save(job: dict) -> str:
 
     backend = BACKENDS[job["telescope"]]
     grid = backend.build(**job["build"])
+    Path(job["outpath"]).parent.mkdir(parents=True, exist_ok=True)  # as _save does
     write_stdpsf(job["outpath"], grid, overwrite=job["overwrite"], verbose=False)
     return job["outpath"]
 
@@ -497,6 +498,9 @@ class PSFFactory:
             import multiprocessing as mp
             from concurrent.futures import ProcessPoolExecutor
 
+            if self.outdir is None:
+                # the pool only writes files; without outdir it would write "None"
+                raise ValueError("PSFFactory.from_csv: save=True with workers > 1 needs outdir")
             workers = min(workers, len(jobs))
             logger.info("building %d grid(s) on %d worker(s)", len(jobs), workers)
             # serially, so the pool does not race on the same OPD download

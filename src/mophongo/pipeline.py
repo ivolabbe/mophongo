@@ -367,6 +367,9 @@ class RunConfig:
             if unknown:
                 raise ValueError(f"unknown psf config keys: {sorted(unknown)}")
             self.psf = PsfConfig(**self.psf)
+        # Check the fit block now: it is first used at the end of load_data,
+        # after the PSF maps, the kernels and the mosaic reads of a run.
+        _FitConfig(**self.fit)
 
     @classmethod
     def from_json(cls, path: str | Path) -> "RunConfig":

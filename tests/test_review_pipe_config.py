@@ -194,3 +194,23 @@ def test_source_version_ignores_an_unrelated_enclosing_repo(
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
 
     assert pl.source_version() == "0.1.0"
+
+
+# --- F083 ---
+
+
+@pytest.mark.parametrize("fit, exc", [
+    ({"floor_sigm": 2.0}, TypeError),
+    ({"fit_method": "NNLS"}, ValueError),
+    ({"phot": {"apertur_ee": 0.5}}, ValueError),
+], ids=["unknown_key", "bad_fit_method", "unknown_phot_key"])
+def test_run_config_rejects_a_bad_fit_block_at_load(
+    tmp_path: Path, fit: dict, exc: type[Exception],
+) -> None:
+    """F083: the fit block is checked when the config loads.
+
+    It was first turned into a FitConfig at the end of load_data, after the
+    PSF maps, the kernels and the mosaic reads of a cluster job.
+    """
+    with pytest.raises(exc):
+        RunConfig.from_json(_write_run(tmp_path, fit=fit))

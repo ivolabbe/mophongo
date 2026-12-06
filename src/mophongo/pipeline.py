@@ -4230,6 +4230,25 @@ class Pipeline:
                     f"stamps file {path.name} grids do not match the loaded "
                     "images; stale file? Delete it to regenerate."
                 )
+            # The stamps are written last, and only with save_stamps, so a
+            # later fit in this out_dir that stopped in the figure loop or ran
+            # without stamps leaves an earlier fit's file beside its own
+            # tables. The template table is written early, from the same
+            # templates in the same order.
+            ttab = getattr(self, "template_table", None)
+            if ttab is not None and not (
+                len(ttab) == len(src)
+                and np.array_equal([int(r["id"]) for r in src],
+                                   np.asarray(ttab["id"], int))
+                and np.allclose([float(r["flux"]) for r in src],
+                                np.asarray(ttab["flux"], float),
+                                rtol=1e-5, atol=0, equal_nan=True)
+            ):
+                raise ValueError(
+                    f"stamps file {path.name} does not match "
+                    f"{self.f_templates.name}; written by an earlier fit? "
+                    "Delete it to regenerate."
+                )
             buf_hi = np.zeros(shape_hi, dtype=np.float32)
             buf_lo = np.zeros(shape_lo, dtype=np.float32)
             hi_templates: list[Template] = []

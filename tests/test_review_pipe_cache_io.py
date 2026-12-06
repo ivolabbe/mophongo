@@ -131,3 +131,38 @@ def test_repair_cache_skips_pixels_that_stay_nan(tmp_path: Path) -> None:
     sci, seg = sci0.copy(), seg0.copy()
     _apply_repair_patches(pipe._repair_patches, sci, seg)
     np.testing.assert_array_equal(sci, rep["sci"])
+
+
+# --- F031 ---
+
+
+def test_photometry_pass_refuses_stamps_of_an_earlier_fit(tmp_path: Path) -> None:
+    """F031: stamps left by an earlier fit in the out_dir are refused.
+
+    The stamps are written last and only with save_stamps, so a second fit
+    that did not write them left the first fit's amplitudes to be paired
+    with the second fit's residual and flux columns.
+    """
+    fresh = _mock_factory(tmp_path)
+    a = fresh(1.0, save_stamps=True)
+    a.run()
+    a.write_outputs()
+    b = fresh(3.0, save_stamps=False)
+    b.run()
+    b.write_outputs()
+    assert (tmp_path / "out" / "t_stamps.h5").exists()  # fit A's
+
+    with pytest.raises(ValueError, match="does not match"):
+        fresh(3.0, save_stamps=False).rerun_photometry()
+
+
+def test_photometry_pass_accepts_the_stamps_of_its_own_fit(tmp_path: Path) -> None:
+    """F031 control: stamps and template table of one fit pass the check."""
+    fresh = _mock_factory(tmp_path)
+    a = fresh()
+    a.run()
+    a.write_outputs()
+
+    redone = fresh().rerun_photometry()
+    np.testing.assert_allclose(redone.table["ap_model_1"], a.table["ap_model_1"],
+                               rtol=2e-5, atol=1e-6, equal_nan=True)

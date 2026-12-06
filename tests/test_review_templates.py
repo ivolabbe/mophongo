@@ -79,3 +79,32 @@ def test_scale_wcs_pixel_keeps_sip_distortion_on_the_sky(factor: float) -> None:
     tol = 1e-4 * 0.04 / 3600.0  # 1e-4 of an input pixel
     np.testing.assert_allclose(ra_new, ra_old, rtol=0, atol=tol)
     np.testing.assert_allclose(dec_new, dec_old, rtol=0, atol=tol)
+
+
+# ---------------------------------------------------------------------------
+# F155: Template.downsample
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("frac", [0.0, 0.5])
+@pytest.mark.parametrize("x0, y0", [(80, 30), (81, 30), (81, 31)])
+def test_template_downsample_keeps_the_stamp_on_the_source(x0: int, y0: int, frac: float) -> None:
+    """F155: the low-res stamp is placed at the block that was summed.
+
+    For an odd hi-res origin and a source on the stamp center the low-res
+    stamp used to be built one low-res pixel low, so the template's
+    centroid moved by one low-res pixel.
+    """
+    k = 2
+    xc = yc = 11.5 + frac  # stamp center of a 24 x 24 stamp, plus a phase
+    data = _blob((24, 24), xc, yc, 2.0).astype(np.float32)
+    tmpl = Template.from_stamp(data, (x0, y0), (x0 + xc, y0 + yc), (200, 200), label=1)
+    low = tmpl.downsample(k)
+
+    cx_hi, cy_hi = _centroid(tmpl.data)
+    want = bin_remap((x0 + cx_hi, y0 + cy_hi), k)
+    ox, oy = low._origin_original_true
+    cx_lo, cy_lo = _centroid(low.data)
+    assert abs(ox + cx_lo - want[0]) < 0.05
+    assert abs(oy + cy_lo - want[1]) < 0.05
+    np.testing.assert_allclose(low.input_position_original, bin_remap((x0 + xc, y0 + yc), k))

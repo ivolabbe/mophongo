@@ -858,13 +858,24 @@ class Template(Cutout2D):
             # on it. block_reduce preserves float32, so this was the only
             # reason the downsample path produced float64 stamps.
             image = np.zeros(shape_input, dtype=self.data.dtype)
-        # Build the low-res Template at the correct fractional center
-        low = Template(image, (x_lo, y_lo), (hlo, wlo), wcs=wcs_lo, label=self.id)
-
+        # Build the low-res Template on the block that was summed: its origin
+        # is the low-res pixel of the first k-aligned hi-res pixel. Deriving
+        # the bounds from the remapped center put the stamp one low-res pixel
+        # low for odd hi-res origins.
         ly, lx = lo_block.shape
+        data_lo = np.zeros((hlo, wlo), dtype=self.data.dtype)
+        data_lo[:ly, :lx] = lo_block
+        low = Template.from_stamp(
+            data_lo,
+            ((x0_hi + dx) // k, (y0_hi + dy) // k),
+            (x_lo, y_lo),
+            tuple(shape_input),
+            wcs=wcs_lo,
+            label=self.id,
+            parent_image=image,
+        )
         # print(wlo, hlo, low.shape)
         # print(dx, dy, ly, lx)
-        low.data[:ly, :lx] = lo_block
 
         # all metadata (flags, EE corrections, fit state) must survive
         # resampling; see _META_ATTRS

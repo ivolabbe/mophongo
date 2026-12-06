@@ -64,6 +64,26 @@ def base_catalog(rel: mmc.Release) -> tuple[Path, bool]:
     return wmiri, True
 
 
+def check_positions(base: Table, fit_table: Path, base_name: str, tol: float = 0.5) -> None:
+    """Stop unless every fitted id sits where the base catalog has it, within ``tol`` pixels.
+
+    ``value_added.band_columns`` joins the fit table to the base by id alone, and
+    a fit on another catalog version can carry an id that names another source
+    there. The fit table keeps the x, y of the catalog it was fitted on.
+    """
+    fit = fits.getdata(fit_table, 1)
+    row = {int(i): k for k, i in enumerate(base["id"])}
+    both = np.array([int(i) in row for i in fit["id"]], dtype=bool)
+    k = np.array([row[int(i)] for i in fit["id"][both]], dtype=int)
+    off = np.hypot(value_added._floats(base, "x")[k] - np.asarray(fit["x"], float)[both],
+                   value_added._floats(base, "y")[k] - np.asarray(fit["y"], float)[both])
+    moved = int(np.sum(off > tol))
+    if moved:
+        raise SystemExit(f"{fit_table.name} was not fitted on {base_name}: {moved} of {len(off)} "
+                         f"ids sit more than {tol} px from the same id there "
+                         f"(up to {np.nanmax(off):.0f} px)")
+
+
 def bin_factor(sci_hi: str, sci_lo: str) -> int:
     """Low-resolution pixels per high-resolution pixel, along one axis."""
     scale = [abs(WCS(fits.getheader(p)).pixel_scale_matrix[1, 1]) for p in (sci_hi, sci_lo)]
@@ -105,6 +125,7 @@ def main() -> None:
         x = (value_added._floats(base, "x") + 0.5) / k - 0.5
         y = (value_added._floats(base, "y") + 0.5) / k - 0.5
         name = names[band].name
+        check_positions(base, names[band] / f"{name}_fit_table.fits", path.name)
         columns[band] = value_added.band_columns(base, names[band] / f"{name}_fit_table.fits",
                                                  Path(cfg["wht_lo"]), x, y)
     out = value_added.add_band_columns(base, columns, UNIT)

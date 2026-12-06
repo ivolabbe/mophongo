@@ -177,6 +177,67 @@ def test_minerva_default_config_loads() -> None:
 
 # -------------------------------------------------- make_mmiri_catalog.py (F102)
 
+def _image(path: Path, n: int, scale: float, value: float) -> Path:
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = [34.3, -5.3]
+    w.wcs.crpix = [n / 2 + 0.5, n / 2 + 0.5]
+    w.wcs.cd = [[-scale / 3600, 0], [0, scale / 3600]]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fits.PrimaryHDU(np.full((n, n), value, np.float32), w.to_header()).writeto(path)
+    return path
+
+
+def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray) -> Path:
+    """Run make_mmiri_catalog.main() for UDS F770W on synthetic inputs; return the output dir.
+
+    The base catalog is the one RELEASES names for UDS (n3.0_v1.2); the fit table
+    holds the same ids at the positions ``fit_x``.
+    """
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    mm = _import_from(EXAMPLES / "minerva", "make_mmiri_catalog")
+    data, cfgdir, tables, out = (tmp_path / d for d in ("data", "configs", "tables", "out"))
+    sci_hi = _image(data / "UDS" / "n3.0" / "f444w_sci.fits", 400, 0.04, 0.0)
+    sci_lo = _image(data / "UDS" / "m3.1" / "f770w_sci.fits", 200, 0.08, 0.0)
+    wht_lo = _image(data / "UDS" / "m3.1" / "f770w_wht.fits", 200, 0.08, 1.0)
+    ids = np.arange(1, 6)
+    base = Table({"id": ids, "x": np.array([50.0, 100.0, 150.0, 250.0, 350.0]),
+                  "y": np.full(5, 200.0), "f_f444w": np.full(5, 100.0, np.float32),
+                  "e_f444w": np.ones(5, np.float32), "w_f444w": np.ones(5, np.float32)})
+    cat = (data / "UDS" / "n3.0_v1.2" / "ACS+WEBB_chi-mean"
+           / "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG.fits")
+    cat.parent.mkdir(parents=True)
+    base.write(cat)
+    cfgdir.mkdir()
+    (cfgdir / "uds_f770w.json").write_text(json.dumps(
+        {"name": "uds_f770w", "sci_hi": str(sci_hi), "sci_lo": str(sci_lo), "wht_lo": str(wht_lo)}))
+    (tables / "uds_f770w").mkdir(parents=True)
+    Table({"id": ids, "x": fit_x, "y": np.full(5, 200.0), "ap_flux_est3_1": 10.0 * ids,
+           "ap_err_est3_1": np.ones(5), "flag_astrom_1": np.zeros(5, np.int16)}
+          ).write(tables / "uds_f770w" / "uds_f770w_fit_table.fits")
+    monkeypatch.setattr(mmc, "DATA", data)
+    monkeypatch.setattr(mm, "HERE", cfgdir)
+    monkeypatch.setattr(sys, "argv", ["make_mmiri_catalog.py", "uds", "--tables", str(tables),
+                                      "--version", "v0.1", "--run", "run4", "--out", str(out)])
+    mm.main()
+    return out
+
+
+def test_mmiri_refuses_a_fit_on_another_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F102: a fit whose ids sit at other positions than in the base catalog is not joined by id."""
+    renumbered = np.array([350.0, 250.0, 150.0, 100.0, 50.0])   # same ids, other sources
+    with pytest.raises(SystemExit, match="was not fitted on"):
+        _mmiri(tmp_path, monkeypatch, renumbered)
+    assert not list((tmp_path / "out").glob("*.fits"))
+
+
+def test_mmiri_joins_a_fit_on_the_base_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F102 companion: a fit on the base catalog's own positions is written as before."""
+    out = _mmiri(tmp_path, monkeypatch, np.array([50.0, 100.0, 150.0, 250.0, 350.0]))
+    tab = Table.read(next(out.glob("*_mMIRI_v0.1.fits")))
+    assert list(tab["id"]) == [1, 2, 3, 4, 5]
+    assert np.allclose(tab["f_f770w"], [10.0, 20.0, 30.0, 40.0, 50.0])
+
 
 # ----------------------------------------------------------- run_bcgsub.sh (F205)
 

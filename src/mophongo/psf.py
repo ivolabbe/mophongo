@@ -2248,6 +2248,9 @@ def stamp_encircled_energy(
             # tiny negative wing pixels can make the raw sum non-monotonic
             idx = int(np.searchsorted(np.maximum.accumulate(cum), ee_fraction))
             radii.append(r_sorted[min(idx, len(r_sorted) - 1)])
+        elif ee_fraction is not None and per_stamp:
+            # keep the per-stamp array aligned with the cube
+            radii.append(np.nan)
 
     if per_stamp:
         # one value per stamp, in cube order, for callers that need a per-region

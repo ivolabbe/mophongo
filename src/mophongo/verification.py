@@ -1322,7 +1322,10 @@ def run_pipeline_extension_scenario(
         max_scenes=scene_diagnostic_count,
     )
 
-    noise = float(np.nanmedian(1.0 / np.sqrt(ivar_770[ivar_770 > 0])))
+    # Residual in units of each pixel's own sigma, over covered pixels only:
+    # uncovered pixels (zero weight) would dilute the std by the covered
+    # fraction, or add model flux where nothing was observed.
+    covered = ivar_770 > 0
     ratio_1 = np.asarray(source_table["ratio_1"], dtype=float)[sel]
     ratio_2 = np.asarray(source_table["ratio_2"], dtype=float)[sel]
     pull_2 = np.asarray(source_table["pull_2_pred"], dtype=float)[sel]
@@ -1338,7 +1341,7 @@ def run_pipeline_extension_scenario(
         "p84_lo": float(np.nanpercentile(ratio_2, 84)),
         "pull_lo_median": float(np.nanmedian(pull_2)),
         "pull_lo_std": float(np.nanstd(pull_2)),
-        "resid_std_over_noise": float(np.nanstd(residual_native) / noise),
+        "resid_std_over_noise": float(np.nanstd(residual_native[covered] * np.sqrt(ivar_770[covered]))),
     }
     if f770w_position_shift_xy is not None:
         native_dx = float(f770w_position_shift_xy[0])

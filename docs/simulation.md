@@ -256,7 +256,9 @@ All four are frozen dataclasses; follow the links for field-level detail.
   recovery statistics downstream scripts consume: `med_hi`/`med_lo` and
   `p16_lo`/`p84_lo` (recovered/true flux medians and quantiles),
   `pull_lo_median`/`pull_lo_std` (error-normalized pulls),
-  `resid_std_over_noise`, plus run bookkeeping (`template_extension`,
+  `resid_std_over_noise` (standard deviation of the low-resolution
+  residual in units of each pixel's sigma, over pixels with weight; 1 for a
+  noise-limited fit), plus run bookkeeping (`template_extension`,
   `n_fit`, `n_position_mismatched`, `wiener_lambda`,
   `n_source_diagnostics`).
 

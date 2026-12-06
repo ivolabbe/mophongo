@@ -339,6 +339,20 @@ def _scenario_pair(
     return paths, truth, psf_maps
 
 
+def test_resid_std_over_noise_ignores_pixels_without_coverage(tmp_path):
+    """F197: half of the low-resolution image has no coverage; the summary
+    statistic must still read about 1 for a noise-limited fit, not
+    sqrt(0.5) = 0.71."""
+    paths, truth, psf_maps = _scenario_pair(tmp_path, uncovered_cols=64, sig_lo=2.0)
+    res = ver.run_pipeline_extension_scenario(
+        "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=truth, psf_maps=psf_maps,
+        source_diagnostic_count=0, full_diagnostic_highres_size=None, scene_diagnostic_count=0,
+    )
+    ivar = fits.getdata(paths["f770w"]["fits"].with_name("mock_f770w_wht.fits"))
+    covered = ivar > 0
+    direct = float(np.nanstd(res.residual_native[covered] * np.sqrt(ivar[covered])))
+    assert 0.95 < direct < 1.05  # the fit is noise-limited on the covered pixels
+    assert res.summary["resid_std_over_noise"] == pytest.approx(direct, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------

@@ -312,11 +312,12 @@ class PSFFactory:
         use_detsampled_psf: bool | None = None,
         mjd: float | None = None,
         fov_arcsec: float | None = None,
+        oversample: int | None = None,
     ) -> str:
         """Build canonical PSF filename.
 
         Order:
-        ``{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS4|DET}.fits``.
+        ``{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS<N>|DET}.fits``.
         The MJD slot sits between the physical-identity prefix
         (project/detector/filter/epoch) and the sampling tail
         (FOV / grid layout / oversampling factor). Stripping ``_MJD\\d+``
@@ -327,7 +328,8 @@ class PSFFactory:
         """
         n = num_psfs if num_psfs is not None else self.num_psfs
         det_samp = use_detsampled_psf if use_detsampled_psf is not None else self.use_detsampled_psf
-        sampling = "DET" if det_samp else "OS4"
+        os_ = oversample if oversample is not None else self.oversample
+        sampling = "DET" if det_samp else f"OS{int(os_)}"
         fov = fov_arcsec if fov_arcsec is not None else self.fov_arcsec
         if fov is None:
             # unset means stpsf's own pixel-based default, which is a field of
@@ -389,7 +391,8 @@ class PSFFactory:
         if save:
             mjd = float(date.mjd) if isinstance(date, Time) else (float(date) if date is not None else None)
             self._save(grid, detector=detector or instrument, filt=filter,
-                       num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd)
+                       num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd,
+                       oversample=os_)
         return grid
 
     # ── high-level: drive everything from a CSV listing ───────────────
@@ -483,7 +486,8 @@ class PSFFactory:
         for det in det_list:
             for mjd in mjds:
                 outpath = self._outpath(detector=det, filt=filt, num_psfs=n,
-                                        use_detsampled_psf=det_samp, mjd=mjd)
+                                        use_detsampled_psf=det_samp, mjd=mjd,
+                                        oversample=os_)
                 if save and outpath is not None and outpath.exists() and not self.overwrite:
                     logger.info("Skipping existing %s", outpath)
                     continue
@@ -544,7 +548,7 @@ class PSFFactory:
             grids.append(grid)
             if save:
                 self._save(grid, detector=det, filt=filt, num_psfs=n,
-                           use_detsampled_psf=det_samp, mjd=mjd)
+                           use_detsampled_psf=det_samp, mjd=mjd, oversample=os_)
         return grids
 
     # ── internals ──────────────────────────────────────────────────────

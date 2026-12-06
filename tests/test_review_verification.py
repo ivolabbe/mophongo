@@ -461,3 +461,18 @@ def test_flux_ratio_scales_the_painted_flux_and_truth_of_a_filter(monkeypatch, t
         _inject(mock, paths, xy, ref_filter="f770w", flux_ratio={"f770w": 0.5})
 
 
+def test_aperture_truth_is_centered_on_the_painted_source(monkeypatch, tmp_path):
+    """F060: the truth aperture fluxes measure the painted source at its own
+    position, matching an exact aperture on the truth image."""
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p, p]}, noise_seed=42, apertures_arcsec=(0.32, 0.7))
+    paths = mock.write()
+    mock.inject_noise_all(paths)
+    monkeypatch.setattr(mm.MockMosaic, "get_filter_psf_radec", _fake_psf_at_source({"f770w": 26}))
+    xy = np.array([[100.0, 100.0], [150.3, 120.7], [80.6, 170.2]])
+    truth = _inject(mock, paths, xy, ref_filter="f770w")
+    painted = fits.getdata(paths["f770w"]["truth_fits"]).astype(float)
+    pscale = paths["f770w"]["pscale"]
+    for diam, col in ((0.32, "flux_aper_D032_f770w"), (0.7, "flux_aper_D070_f770w")):
+        exact = CircularAperture(xy, r=0.5 * diam / pscale).do_photometry(painted, method="exact")[0]
+        np.testing.assert_allclose(np.asarray(truth[col], dtype=float), exact, rtol=5e-3)

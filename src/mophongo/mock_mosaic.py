@@ -1393,7 +1393,11 @@ class MockMosaic:
             truth[f"flux_{filt}"] = flux_filt
             truth[f"flux_{filt}"].unit = self.bunit
             pscale = paths[filt]["pscale"]
-            fracs = _aper_fractions(psfs[filt], pscale, _apr, valid[filt])
+            # the source sits at its own position inside the stamp, which is
+            # pasted at the Cutout2D origin, not at the stamp center
+            sz = psfs[filt].shape[1]
+            centers = np.column_stack([xi - _paste_origin(xi, sz), yi - _paste_origin(yi, sz)])
+            fracs = _aper_fractions(psfs[filt], pscale, _apr, valid[filt], centers)
             for k, D in enumerate(_apr):
                 col = f"flux_aper_D{int(D * 100):03d}_{filt}"
                 truth[col] = (flux_filt * fracs[k]).astype(np.float32)
@@ -1575,15 +1579,25 @@ class MockMosaic:
 
 
 def _aper_fractions(psf_cube: np.ndarray, pscale_arcsec: float,
-                    diameters_arcsec, valid: np.ndarray) -> np.ndarray:
-    """Fraction of each unit-sum PSF inside circular apertures."""
-    N, ny, nx = psf_cube.shape
-    yy, xx = np.mgrid[:ny, :nx]
-    cy, cx = (ny - 1) / 2.0, (nx - 1) / 2.0
-    r_pix = np.hypot(xx - cx, yy - cy)
-    out = np.zeros((len(diameters_arcsec), N), dtype=np.float32)
+                    diameters_arcsec, valid: np.ndarray,
+                    centers_xy: np.ndarray) -> np.ndarray:
+    """Fraction of each stamp inside circular apertures on its source.
+
+    Args:
+        psf_cube: Painted unit-flux stamps, shape ``(N, ny, nx)``.
+        pscale_arcsec: Stamp pixel scale.
+        diameters_arcsec: Aperture diameters.
+        valid: Sources to measure; the others get NaN.
+        centers_xy: Source ``(x, y)`` inside each stamp, shape ``(N, 2)``;
+            the apertures are centered there, with exact pixel overlap.
+    """
+    from photutils.aperture import CircularAperture
+
+    N = psf_cube.shape[0]
+    out = np.full((len(diameters_arcsec), N), np.nan, dtype=np.float32)
     for k, D in enumerate(diameters_arcsec):
-        mask = r_pix <= 0.5 * D / pscale_arcsec
-        frac = (psf_cube * mask).reshape(N, -1).sum(axis=1)
-        out[k] = np.where(valid, frac, np.nan)
+        r = 0.5 * D / pscale_arcsec
+        for i in np.flatnonzero(valid):
+            aper = CircularAperture(centers_xy[i], r=r)
+            out[k, i] = aper.do_photometry(psf_cube[i], method="exact")[0][0]
     return out

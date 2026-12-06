@@ -364,6 +364,33 @@ REMOTE = {"sci.fits": b"1" * 2880, "cat.fits": b"c" * 5760}
 LOCAL = {"sci.fits": b"7" * 2880, "cat.fits": b"c" * 5760}
 
 
+def test_upload_local_stops_on_same_size_changed_input(tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch,
+                                                       oz: types.SimpleNamespace) -> None:
+    """F105: an input regenerated with the same byte count is not taken as staged; it asks for --replace."""
+    with pytest.raises(SystemExit, match="--replace"):
+        _upload(tmp_path, monkeypatch, oz, REMOTE, LOCAL, [])
+
+
+def test_upload_local_replace_sends_same_size_changed_input(tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch,
+                                                            oz: types.SimpleNamespace) -> None:
+    """F105: with --replace the regenerated same-size input is sent, and the unchanged one is not."""
+    sent, _ = _upload(tmp_path, monkeypatch, oz, REMOTE, LOCAL, ["--replace"])
+    assert sent == ["sci.fits"]
+
+
+def test_upload_local_hashes_only_equal_size_inputs(tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch,
+                                                    oz: types.SimpleNamespace) -> None:
+    """F105 companion: an identical input stays put, and a size mismatch is decided without hashing."""
+    remote = {"sci.fits": b"1" * 2880, "cat.fits": b"c" * 5760}
+    local = {"sci.fits": b"1" * 2880, "cat.fits": b"c" * 8640}
+    sent, commands = _upload(tmp_path, monkeypatch, oz, remote, local, ["--replace"])
+    assert sent == ["cat.fits"]
+    assert not any("cat.fits" in c for c in commands if "md5sum" in c)
+
+
 # ------------------------------------------------------------------ submit.py
 
 def _cluster_config(directory: Path, name: str, out_dir: str) -> None:

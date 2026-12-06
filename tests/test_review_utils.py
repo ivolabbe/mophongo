@@ -277,3 +277,56 @@ def test_write_wcs_csv_raises_and_keeps_existing_csv_when_no_header_is_read(
     with pytest.raises(RuntimeError):
         utils.write_wcs_csv(str(tmp_path / "bad*_cal.fits"), out_csv=str(out_csv))
     assert out_csv.read_text() == "existing table\n"
+
+
+# ---------------------------------------------------------------------------
+# F187: reconstruct_wcs
+# ---------------------------------------------------------------------------
+
+
+def _mosaic_and_filelist(tmp_path: Path, n: int) -> tuple[Path, Path]:
+    mosaic = tmp_path / "field-f770w_drz_sci.fits"
+    fits.PrimaryHDU(np.zeros((4, 4), dtype=np.float32)).writeto(mosaic)
+    filelist = tmp_path / "frames.txt"
+    filelist.write_text(
+        "\n".join(f"jw0123400100{i}_02101_00001_mirimage_rate.fits" for i in range(n)) + "\n"
+    )
+    return mosaic, filelist
+
+
+def test_reconstruct_wcs_writes_no_table_when_every_fetch_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F187: no header-only _wcs.csv is left behind when no frame header can be fetched.
+
+    DrizzlePSF.read_wcs_csv reconstructs only a missing table, so an empty one
+    written by a node without network access would be reused by every later run.
+    """
+    mosaic, filelist = _mosaic_and_filelist(tmp_path, 3)
+
+    def refuse(orig_name: str, source: str = "s3") -> dict:
+        raise OSError("no network")
+
+    monkeypatch.setattr(utils, "reconstruct_row", refuse)
+    out_csv = tmp_path / "field-f770w_wcs.csv"
+    with pytest.raises(RuntimeError, match="3"):
+        utils.reconstruct_wcs(mosaic, out_csv=out_csv, filelist=filelist, workers=2)
+    assert not out_csv.exists()
+
+
+def test_reconstruct_wcs_partial_fetch_still_writes_fetched_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F187 control: a partial fetch keeps its current behavior (rows written, no raise)."""
+    mosaic, filelist = _mosaic_and_filelist(tmp_path, 3)
+
+    def some(orig_name: str, source: str = "s3") -> dict:
+        if orig_name.startswith("jw01234001000"):
+            raise OSError("refused")
+        return {"file": orig_name, "ext": 1}
+
+    monkeypatch.setattr(utils, "reconstruct_row", some)
+    out_csv = tmp_path / "field-f770w_wcs.csv"
+    df = utils.reconstruct_wcs(mosaic, out_csv=out_csv, filelist=filelist, workers=2)
+    assert len(df) == 2
+    assert out_csv.exists()

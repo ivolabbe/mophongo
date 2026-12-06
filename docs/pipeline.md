@@ -469,7 +469,11 @@ and appending `_wcs.csv`), and when the file is missing and
 `auto_reconstruct=True` (the default) it calls
 {func}`mophongo.utils.reconstruct_wcs` to create it at that path. In
 config-driven runs the pipeline passes `csv_hi`/`csv_lo` explicitly, so a
-missing file is reconstructed at the configured path on first use.
+missing file is reconstructed at the configured path on first use. When no
+frame header can be fetched (no network, archive refusing every frame),
+`reconstruct_wcs` raises and writes no file. A file written after a partial
+fetch holds only the frames that were fetched and is reused as it is by
+later runs; delete it to fetch again.
 
 ### Step methods
 

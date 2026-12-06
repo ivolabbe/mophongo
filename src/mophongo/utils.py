@@ -2437,6 +2437,13 @@ def reconstruct_wcs(
         "done in %.1f s  (rows=%d  fails=%d)",
         _time.time() - t0, len(rows), len(fails),
     )
+    # A header-only table would be reused by every later run (read_wcs_csv
+    # reconstructs only a missing file), so write nothing when no fetch worked.
+    if fails and not rows:
+        raise RuntimeError(
+            f"header fetch failed for all {len(fails)} frames of {mosaic.name} "
+            f"(first: {fails[0][0]}: {fails[0][1]}); no CSV written to {out_csv}"
+        )
 
     df = _pd.DataFrame(rows, columns=list(RECON_COLS))
     out_csv.parent.mkdir(parents=True, exist_ok=True)

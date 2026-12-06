@@ -5824,7 +5824,8 @@ class Pipeline:
         sat_cols = [c for c in catalog.colnames if c.startswith("FLAG_SATURATED_")]
         keep_cols.extend(sat_cols)
         cat = cat[keep_cols]
-        if config.phot.aperture_catalog is not None:
+        # a number is a fixed diameter (_resolve_catalog_ap_radius_pix); only a name is a column
+        if isinstance(config.phot.aperture_catalog, str):
             cat[config.phot.aperture_catalog] = catalog[config.phot.aperture_catalog]
         return cat
 

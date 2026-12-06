@@ -331,6 +331,22 @@ class FitConfig:
             )
         if not (np.isfinite(self.floor_sigma) and self.floor_sigma >= 0):
             raise ValueError(f"floor_sigma must be finite and >= 0, got {self.floor_sigma!r}")
+        if str(self.astrom_model).lower() not in ("poly", "gp"):
+            raise ValueError(
+                f"astrom_model must be 'poly' or 'gp', got {self.astrom_model!r}"
+            )
+        if str(self.astrom_centroid).lower() not in ("centroid", "correlation"):
+            raise ValueError(
+                f"astrom_centroid must be 'centroid' or 'correlation', got "
+                f"{self.astrom_centroid!r}"
+            )
+        if not self.fit_astrometry_joint and self.fit_astrometry_niter > 0:
+            logger.warning(
+                "fit_astrometry_joint=False: the scene solve fits fluxes only and "
+                "applies no shift (fit_astrometry_niter=%d is ignored); the "
+                "separate AstroCorrect step is not part of the pipeline",
+                self.fit_astrometry_niter,
+            )
 
         # Coerce a JSON `phot` object into a PhotConfig, as RunConfig does for
         # `psf`. Unknown keys raise rather than being ignored: a misspelled
@@ -516,8 +532,9 @@ class SparseFitter:
             (x_i - mu_i)^2 / sigma_i^2  for i in sel.
 
         sel   : bool mask of length n or 1D integer indices
-        mu    : scalar or array broadcastable to n (or |sel|); prior mean(s)
-        sigma : scalar or array broadcastable to n (or |sel|); prior stddev(s)
+        mu    : scalar, length |sel| (paired with sel in order) or length n
+                (indexed by sel); prior mean(s)
+        sigma : same forms as mu; prior stddev(s)
         """
         import numpy as np
         import scipy.sparse as sp
@@ -532,16 +549,20 @@ class SparseFitter:
         n = b.shape[0]
 
         # normalize selection to integer indices
+        idx = np.asarray(idx)
+        idx = np.flatnonzero(idx) if idx.dtype == bool else idx.astype(int)
         if idx.size == 0:
             return
         nsel = len(idx)
 
-        # broadcast mu/sigma to selected size
-        mu_all = np.broadcast_to(mu, (nsel,)) if np.ndim(mu) else float(mu)
-        sig_all = np.broadcast_to(sigma, (nsel,)) if np.ndim(sigma) else float(sigma)
-
-        mu_sel = (mu_all if np.ndim(mu_all) else np.full(nsel, mu_all))[idx]
-        sig_sel = (sig_all if np.ndim(sig_all) else np.full(nsel, sig_all))[idx]
+        # broadcast mu/sigma to selected size: a length-n array is indexed by
+        # the selection, anything else pairs with idx in the order given
+        mu_all = np.asarray(mu, float)
+        sig_all = np.asarray(sigma, float)
+        full_mu = mu_all.ndim > 0 and len(mu_all) == n != nsel
+        full_sig = sig_all.ndim > 0 and len(sig_all) == n != nsel
+        mu_sel = mu_all[idx] if full_mu else np.broadcast_to(mu_all, (nsel,))
+        sig_sel = sig_all[idx] if full_sig else np.broadcast_to(sig_all, (nsel,))
 
         # guards
         sig_sel = np.maximum(np.asarray(sig_sel, float), floor)

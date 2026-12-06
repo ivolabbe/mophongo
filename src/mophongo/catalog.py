@@ -526,7 +526,6 @@ def calibrate_ivar_with_bg_median(
 
     # Median filter detrending on DET
     k_med = max(5, N)
-    bg_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=float(bg_smooth_sigma_bin), truncate=3.0)
 
     det_trend = median_filter(det_bin, size=k_med, mode="nearest")
     det0 = det_bin - det_trend

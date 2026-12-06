@@ -195,8 +195,7 @@ scatter of background pixels after subtraction, and returns the background
 interpolated back to full resolution together with the weight map rescaled
 so it is a calibrated inverse variance. A related function,
 `calibrate_ivar_with_bg_median`, appears in the module but is not called by
-`Catalog` and, as of this writing, raises a `NameError` when invoked; use
-`get_bg_and_ivar`.
+`Catalog`; use `get_bg_and_ivar`.
 
 ## Segmentation-map helpers
 

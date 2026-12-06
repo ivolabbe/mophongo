@@ -3748,6 +3748,14 @@ class Pipeline:
 
         if self.table is None:
             raise RuntimeError("run() first")
+        if self.scenes is None:
+            # load_fit restores no scene objects: going on would rewrite the
+            # fit table without SCENES and the templates table with id_scene
+            # 0, then fail in the scene loop below
+            raise RuntimeError(
+                "write_outputs needs the scenes of run(); a fit restored with "
+                "load_fit has none, and its tables would be rewritten without them"
+            )
         cfg = self.run_config
         stem = self.out_dir / cfg.name
         # residual is on the hi-res reference grid (upsample path)

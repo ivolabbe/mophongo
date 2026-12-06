@@ -166,3 +166,28 @@ def test_photometry_pass_accepts_the_stamps_of_its_own_fit(tmp_path: Path) -> No
     redone = fresh().rerun_photometry()
     np.testing.assert_allclose(redone.table["ap_model_1"], a.table["ap_model_1"],
                                rtol=2e-5, atol=1e-6, equal_nan=True)
+
+
+# --- F086 ---
+
+
+def test_write_outputs_of_a_restored_fit_refuses_before_writing(tmp_path: Path) -> None:
+    """F086: write_outputs after load_fit leaves the run's products intact.
+
+    load_fit restores no scene objects; write_outputs rewrote the fit table
+    without its SCENES extension and the templates table with id_scene 0,
+    then failed with a TypeError on the scene loop.
+    """
+    fresh = _mock_factory(tmp_path)
+    a = fresh()
+    a.run()
+    a.write_outputs()
+    products = (a.f_fit_table, a.f_templates, a.f_residual)
+    before = [p.read_bytes() for p in products]
+
+    again = fresh()
+    again.load_fit()
+    with pytest.raises(RuntimeError, match="load_fit"):
+        again.write_outputs()
+    for p, data in zip(products, before):
+        assert p.read_bytes() == data, p.name

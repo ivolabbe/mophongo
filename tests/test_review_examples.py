@@ -300,3 +300,17 @@ def test_run_bcgsub_reports_a_failed_subtraction(tmp_path: Path) -> None:
 #: Script -> fixed aperture diameter it asks for, in arcsec.
 RUN_SCRIPTS = {"run_1280.py": 1.20, "run_1500.py": 1.20, "run_1800.py": 1.50,
                "run_mock.py": 0.5, "run_mock_hisnr.py": 0.5}
+
+
+@pytest.mark.parametrize("script", sorted(RUN_SCRIPTS))
+def test_example_run_script_fit_config_is_current(script: str) -> None:
+    """F245: the FitConfig call in the example script is accepted by the current FitConfig."""
+    from mophongo.fit import FitConfig
+
+    tree = ast.parse((EXAMPLES / script).read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and getattr(node.func, "id", None) == "FitConfig"]
+    assert len(calls) == 1
+    kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in calls[0].keywords}
+    config = FitConfig(**kwargs)
+    assert config.phot.aperture_diam == RUN_SCRIPTS[script]

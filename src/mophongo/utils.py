@@ -2779,7 +2779,9 @@ def lw_detection_coadd(
                 )
             reg = float(result.reg)
             score = float(result.score)
-            sci_match = _scipy_fftconvolve(
+            # the package wrapper: SciPy's mode="same" crop is one pixel off
+            # for even-sized (centered) kernels
+            sci_match = fftconvolve(
                 sci, kernel.astype(sci.dtype, copy=False), mode="same"
             )
             wht_match = wht / sum_k2

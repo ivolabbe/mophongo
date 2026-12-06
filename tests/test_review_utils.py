@@ -330,3 +330,41 @@ def test_reconstruct_wcs_partial_fetch_still_writes_fetched_rows(
     df = utils.reconstruct_wcs(mosaic, out_csv=out_csv, filelist=filelist, workers=2)
     assert len(df) == 2
     assert out_csv.exists()
+
+
+# ---------------------------------------------------------------------------
+# F016: lw_detection_coadd
+# ---------------------------------------------------------------------------
+
+
+def _coadd_bands(
+    psf_size: int, truth: np.ndarray, sigmas: tuple[float, ...] = (1.2, 1.8, 2.5)
+) -> tuple[list[dict], np.ndarray]:
+    """Noise-free bands of ``truth`` seen through centered Gaussian PSFs."""
+    bands = []
+    for i, s in enumerate(sigmas):
+        psf = _centered_gauss(psf_size, s)
+        sci = utils.fftconvolve(truth, psf, mode="same")
+        bands.append({"sci": sci, "wht": np.ones_like(sci), "psf": psf, "name": f"b{i}"})
+    return bands, bands[-1]["psf"]
+
+
+@pytest.mark.parametrize("psf_size", [20, 21])
+def test_lw_detection_coadd_keeps_source_position_for_even_and_odd_psfs(
+    psf_size: int,
+) -> None:
+    """F016: matched bands are convolved with the centered-kernel convention.
+
+    With even-sized PSF stamps SciPy's mode="same" moved every matched band by
+    one pixel, so the coadd of a point source at (48, 48) peaked near (49, 49).
+    """
+    truth = np.zeros((96, 96))
+    truth[48, 48] = 100.0
+    bands, target_psf = _coadd_bands(psf_size, truth)
+    out = utils.lw_detection_coadd(
+        bands, target_psf=target_psf, target_index=2, method="wiener",
+        reg_grid=np.logspace(-5, -2, 8),
+    )
+    stamp = out["sci"][38:59, 38:59]
+    xc, yc, _ = _moment_sigma(np.clip(stamp, 0.0, None))
+    assert abs(xc + 38 - 48) < 0.05 and abs(yc + 38 - 48) < 0.05

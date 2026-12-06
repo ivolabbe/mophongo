@@ -222,6 +222,11 @@ def test_band_psf_maps_hold_the_psf_of_their_own_regions(crossed_psf_maps):
         assert got == pytest.approx(true_sigma, rel=0.02), (dec, got)
 
 
+def test_wiener_psf_maps_carry_the_grid_pixel_scale(crossed_psf_maps):
+    """F198: all three maps are sampled on the source-band grid and must say
+    so, or an encircled-energy aperture falls back to 1.5 x FWHM."""
+    maps = crossed_psf_maps
+    assert [maps.source_map.pscale, maps.target_map.pscale, maps.kernel_map.pscale] == [0.04, 0.04, 0.04]
 
 
 # ---------------------------------------------------------------------------

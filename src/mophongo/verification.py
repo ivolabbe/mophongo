@@ -705,6 +705,10 @@ def build_wiener_psf_maps(
         _overlay_plane_per_region(kernel_map.regions["psf_key_2"], len(target_map.regions), target_map.name)
     ]
     kernel_map.psfs = np.asarray(kernels)
+    # All three cubes are sampled on the source-band grid. Without the scale
+    # the maps keep the 1.0 "unknown" default and an encircled-energy
+    # aperture cannot be sized from them.
+    source_map.pscale = target_map.pscale = kernel_map.pscale = float(paths[source_filter]["pscale"])
     source_map.to_file(out_dir / f"prm_{source_filter}_psf.geojson")
     target_map.to_file(out_dir / f"prm_{target_filter}_psf.geojson")
     kernel_map.to_file(out_dir / f"prm_{source_filter}_wiener_kernel_{target_filter}.geojson")

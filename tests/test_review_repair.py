@@ -180,3 +180,34 @@ def test_flag_catalog_refuses_colliding_output_names(tmp_path: Path) -> None:
             cat_path, seg_path, fit, sci=sci, psf_stamp=stamp, out_dir=tmp_path / "out",
             diagnostic=False, sky_noise=0.01,
         )
+
+
+# ---------------------------------------------------------------------------
+# F117 repair_star input reading and cutout size
+# ---------------------------------------------------------------------------
+
+
+def test_repair_star_reports_a_file_without_image_data(tmp_path: Path) -> None:
+    """F117: a file without a data HDU left sci_arr unbound (UnboundLocalError)."""
+    empty = tmp_path / "empty.fits"
+    fits.PrimaryHDU().writeto(empty)
+    dpsf = _write_pair(tmp_path / "sci.fits", tmp_path / "wht.fits")
+    with pytest.raises(ValueError, match="No image data"):
+        repair_mod.repair_star(
+            empty, tmp_path / "wht.fits", x=10, y=10, dpsf=dpsf, psf_pattern="TEST",
+        )
+
+
+def test_repair_star_returns_an_odd_cutout_of_the_requested_size(tmp_path: Path) -> None:
+    """F117: half = cutout // 2 on both sides gave 100 x 100 for cutout=101."""
+    sci_path, wht_path = tmp_path / "sci.fits", tmp_path / "wht.fits"
+    dpsf = _write_pair(sci_path, wht_path)
+
+    out = repair_mod.repair_star(
+        sci_path, wht_path, x=SIZE // 2, y=SIZE // 2, dpsf=dpsf, psf_pattern="TEST",
+        fwhm_pix=5.4, cutout=101, min_buffer_snr=5.0,
+    )
+
+    sly, slx = out["slices"]
+    assert out["sci"].shape == (101, 101)
+    assert (sly.stop - sly.start, slx.stop - slx.start) == (101, 101)

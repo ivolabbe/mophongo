@@ -458,13 +458,9 @@ def repair_star(
                 f"sci and wht are the same file ({sci_path}); pass separate science "
                 "and weight images"
             )
-        with fits.open(sci_path) as hdul:
-            for hdu in hdul:
-                if hdu.data is not None:
-                    sci_arr = np.asarray(hdu.data, dtype=np.float32)
-                    if wcs is None:
-                        wcs = WCS(hdu.header)
-                    break
+        sci_arr, sci_hdr = _read_image(sci_path)
+        if wcs is None:
+            wcs = WCS(sci_hdr)
         if dpsf is None:
             dpsf, psf_pattern = build_drizzle_psf(
                 sci_path, csv=csv, psf_dir=psf_dir,
@@ -487,8 +483,9 @@ def repair_star(
     half = int(cutout) // 2
     y0 = max(0, int(round(y)) - half)
     x0 = max(0, int(round(x)) - half)
-    sly = slice(y0, min(H, int(round(y)) + half))
-    slx = slice(x0, min(W, int(round(x)) + half))
+    # end at -half + cutout, so an odd cutout keeps its extra pixel
+    sly = slice(y0, min(H, int(round(y)) - half + int(cutout)))
+    slx = slice(x0, min(W, int(round(x)) - half + int(cutout)))
     sci_cut = sci_arr[sly, slx].astype(np.float32)
     wht_cut = wht_arr[sly, slx].astype(np.float32)
     sub_wcs = get_slice_wcs(wcs, slx, sly)

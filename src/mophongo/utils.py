@@ -2102,8 +2102,6 @@ def write_wcs_csv(mosaic_or_glob: Path | str, out_csv: str | None = None):
 
     rows = []
     for file_name, path_or_url in files:
-        print(f"Processing {path_or_url}...")
-        continue
         try:
             hdr, ext = open_remote_sci_header(path_or_url)  # SCI else [1]
         except Exception as e:
@@ -2111,6 +2109,8 @@ def write_wcs_csv(mosaic_or_glob: Path | str, out_csv: str | None = None):
             continue
         rows.append(row_from_header(file_name, ext, hdr))
 
+    if not rows:
+        raise RuntimeError(f"No frame header could be read for {mosaic_or_glob}; no CSV written.")
     out_csv_path = Path(out_csv) if out_csv else output_csv_path(base_for_csv)
     with out_csv_path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)

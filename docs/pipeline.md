@@ -459,10 +459,8 @@ are on local disk:
   `<stem>_wcs.csv` from the mosaic (or first matched frame) name by
   stripping any `_drz_wht`/`_drz_sci`/`_i2d`/`_wht`/`_sci` suffix.
 
-`write_wcs_csv` does not currently do that: a leftover debug `continue` in its
-per-frame loop skips every header read, so the CSV it writes holds the column
-header and no rows. Use {func}`~mophongo.utils.reconstruct_wcs` until that is
-fixed.
+It writes one row per frame whose header it can read, with the WCS that
+header carries, and raises, writing nothing, when it can read none.
 
 **Auto-reconstruction.** The CSVs need not exist before a run.
 {meth}`mophongo.psf.DrizzlePSF.read_wcs_csv` derives the CSV path from the

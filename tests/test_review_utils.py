@@ -232,3 +232,48 @@ def test_cli_verbose_flag_sets_log_level(tmp_path: Path, verbose: bool) -> None:
     assert out.exists()
     assert "info-record" in res.stderr
     assert ("debug-record" in res.stderr) is verbose
+
+
+# ---------------------------------------------------------------------------
+# F010: write_wcs_csv
+# ---------------------------------------------------------------------------
+
+
+def _write_frame(path: Path, crval1: float) -> None:
+    """Write a small stage-2-like frame with a SCI extension carrying a WCS."""
+    hdr = fits.Header()
+    hdr["CTYPE1"], hdr["CTYPE2"] = "RA---TAN", "DEC--TAN"
+    hdr["CRPIX1"], hdr["CRPIX2"] = 4.5, 4.5
+    hdr["CRVAL1"], hdr["CRVAL2"] = crval1, -5.0
+    hdr["CD1_1"], hdr["CD1_2"], hdr["CD2_1"], hdr["CD2_2"] = -1e-5, 0.0, 0.0, 1e-5
+    hdr["XPOSURE"] = 100.0
+    sci = fits.ImageHDU(np.zeros((8, 8), dtype=np.float32), header=hdr, name="SCI")
+    fits.HDUList([fits.PrimaryHDU(), sci]).writeto(path)
+
+
+def test_write_wcs_csv_writes_one_row_per_frame(tmp_path: Path) -> None:
+    """F010: write_wcs_csv reads every frame header instead of skipping the loop."""
+    for i in range(3):
+        _write_frame(tmp_path / f"jw0123400100{i}_02101_00001_mirimage_cal.fits", 34.4 + 0.001 * i)
+    out_csv = tmp_path / "frames_wcs.csv"
+    path, nrows = utils.write_wcs_csv(str(tmp_path / "*_cal.fits"), out_csv=str(out_csv))
+    assert Path(path) == out_csv
+    assert nrows == 3
+    lines = out_csv.read_text().splitlines()
+    assert len(lines) == 4
+    header = lines[0].split(",")
+    crval1 = [float(ln.split(",")[header.index("crval1")]) for ln in lines[1:]]
+    np.testing.assert_allclose(crval1, [34.4, 34.401, 34.402])
+
+
+def test_write_wcs_csv_raises_and_keeps_existing_csv_when_no_header_is_read(
+    tmp_path: Path,
+) -> None:
+    """F010: if no frame can be read, raise instead of writing a header-only table."""
+    for i in range(2):
+        (tmp_path / f"bad{i}_cal.fits").write_text("not a fits file")
+    out_csv = tmp_path / "frames_wcs.csv"
+    out_csv.write_text("existing table\n")
+    with pytest.raises(RuntimeError):
+        utils.write_wcs_csv(str(tmp_path / "bad*_cal.fits"), out_csv=str(out_csv))
+    assert out_csv.read_text() == "existing table\n"

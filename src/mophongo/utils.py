@@ -150,7 +150,6 @@ def downsample_psf(psf: np.ndarray, k: int) -> np.ndarray:
             order=3,
             mode="constant",
             cval=0.0,
-            prefilter=False,
         )
     return block_reduce(psf, k, func=np.sum)
 
@@ -199,24 +198,22 @@ def rebin_wcs(wcs: WCS, factor: int) -> WCS:
     ----------
     wcs : astropy.wcs.WCS
         Original WCS.
-    n : int
-        Power of two to scale by:
-          - n > 0 : down‐bin by 2**n  (pixels get larger)
-          - n < 0 : up‐sample by 2**|n| (pixels get smaller)
+    factor : int
+        Pixel-size factor: ``factor > 1`` down-bins (pixels get larger),
+        ``factor < 1`` up-samples (pixels get smaller).
 
     Returns
     -------
     new_wcs : astropy.wcs.WCS
         The rebinned WCS.
     """
-    factor = 2**n
     new_wcs = copy.deepcopy(wcs)
 
     # — scale the CD or CDELT matrix
     if getattr(new_wcs.wcs, "cd", None) is not None:
-        new_wcs.wcs.cd = new_wcs.wcs.cd / factor
+        new_wcs.wcs.cd = new_wcs.wcs.cd * factor
     else:
-        new_wcs.wcs.cdelt = new_wcs.wcs.cdelt / factor
+        new_wcs.wcs.cdelt = new_wcs.wcs.cdelt * factor
 
     # — shift CRPIX so that CRVAL stays fixed on the sky:
     #    new_crpix = (old_crpix - 0.5)/factor + 0.5
@@ -727,14 +724,19 @@ def _matching_kernel_forward(
 
 
 def retile_blocked(arr, B=64):
-    """Return a blocked copy with shape (nby, nbx, B, B), plus timings."""
+    """Return a block-contiguous copy of *arr*, plus timings.
+
+    The copy holds the ``(nby, nbx, B, B)`` block layout, returned reshaped to
+    ``arr.shape``, followed by the trimmed shape ``HH, WW``, the copy time in
+    seconds and the bytes moved.
+    """
     H, W = arr.shape
     if H % B != 0 or W % B != 0:
         raise ValueError(f"Array shape {H}x{W} must be divisible by block size {B}.")
     HH, WW = (H // B) * B, (W // B) * B
-    t0 = time.perf_counter()
+    t0 = _time.perf_counter()
     blocked = arr[:HH, :WW].reshape(HH // B, B, WW // B, B).swapaxes(1, 2).copy()
-    t = time.perf_counter() - t0
+    t = _time.perf_counter() - t0
     bytes_moved = blocked.nbytes * 2  # read + write
     return blocked.reshape(H, W), HH, WW, t, bytes_moved
 
@@ -1200,7 +1202,7 @@ class CircularApertureProfile(RadialProfile):
         mask = radii <= np.max(self.radii)
         self._data_indices = np.where(mask)
 
-        if self.pixel_scale is not None:
+        if self.pixel_scale is not None and norm_radius is not None:
             norm_radius = norm_radius / pixel_scale
 
         self.norm_radius = norm_radius  # Always set this attribute
@@ -1424,7 +1426,7 @@ class CircularApertureProfile(RadialProfile):
         self._plot_ratio(
             other_profile,
             ax[2],
-            ylabel=self.name + " / " + other_profile.name,
+            ylabel=f"{self.name or 'profile'} / {other_profile.name or 'other'}",
             color=color,
             **kwargs,
         )
@@ -1617,7 +1619,8 @@ def compare_psf_to_star(
     # shift align PSF to cutout centroid
     psf_data = psf_data_in.copy()
     if register_psf:
-        from scipy.ndimage import shift
+        # imported under another name: ``shift`` is a parameter of this function
+        from scipy.ndimage import shift as _nd_shift
         from photutils.centroids import centroid_quadratic
 
         psf_xycen = centroid_quadratic(
@@ -1627,7 +1630,8 @@ def compare_psf_to_star(
             cutout_data, xpeak=cutout_data.shape[1] // 2, ypeak=cutout_data.shape[0] // 2
         )
         print("shifting by", cutout_xycen - psf_xycen)
-        psf_data = shift(psf_data, psf_xycen - cutout_xycen, order=3)
+        dxy = cutout_xycen - psf_xycen  # (dx, dy); ndimage.shift takes (dy, dx)
+        psf_data = _nd_shift(psf_data, (dxy[1], dxy[0]), order=3)
 
     # --- Scale PSF to data ---
     if Rnorm is None:
@@ -1814,7 +1818,6 @@ import os, re, csv, logging, glob
 from pathlib import Path
 from astropy.io import fits
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 log = logging.getLogger("jwst_wcs")
 
 # --- CSV schema (note: no 'xposure' column; we map header XPOSURE/EXPTIME/EFFEXPTM -> exptime) ---
@@ -2099,8 +2102,6 @@ def write_wcs_csv(mosaic_or_glob: Path | str, out_csv: str | None = None):
 
     rows = []
     for file_name, path_or_url in files:
-        print(f"Processing {path_or_url}...")
-        continue
         try:
             hdr, ext = open_remote_sci_header(path_or_url)  # SCI else [1]
         except Exception as e:
@@ -2108,6 +2109,8 @@ def write_wcs_csv(mosaic_or_glob: Path | str, out_csv: str | None = None):
             continue
         rows.append(row_from_header(file_name, ext, hdr))
 
+    if not rows:
+        raise RuntimeError(f"No frame header could be read for {mosaic_or_glob}; no CSV written.")
     out_csv_path = Path(out_csv) if out_csv else output_csv_path(base_for_csv)
     with out_csv_path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
@@ -2434,6 +2437,13 @@ def reconstruct_wcs(
         "done in %.1f s  (rows=%d  fails=%d)",
         _time.time() - t0, len(rows), len(fails),
     )
+    # A header-only table would be reused by every later run (read_wcs_csv
+    # reconstructs only a missing file), so write nothing when no fetch worked.
+    if fails and not rows:
+        raise RuntimeError(
+            f"header fetch failed for all {len(fails)} frames of {mosaic.name} "
+            f"(first: {fails[0][0]}: {fails[0][1]}); no CSV written to {out_csv}"
+        )
 
     df = _pd.DataFrame(rows, columns=list(RECON_COLS))
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -2737,6 +2747,15 @@ def lw_detection_coadd(
         name = str(band.get("name", f"band{i}"))
         sci = _load_array(band["sci"])
         wht = _load_array(band["wht"])
+        # one NaN (e.g. outside the coverage of a resampled mosaic) would
+        # spread through the FFT convolution to every pixel: give it zero weight
+        bad = ~np.isfinite(sci) | ~np.isfinite(wht)
+        if bad.any():
+            logger.warning(
+                "band %s: %d non-finite pixels set to zero weight", name, int(bad.sum())
+            )
+            sci = np.where(bad, 0.0, sci).astype(sci.dtype, copy=False)
+            wht = np.where(bad, 0.0, wht).astype(wht.dtype, copy=False)
         psf = np.asarray(band["psf"], dtype=float)
         psf = psf / psf.sum()
 
@@ -2769,7 +2788,9 @@ def lw_detection_coadd(
                 )
             reg = float(result.reg)
             score = float(result.score)
-            sci_match = _scipy_fftconvolve(
+            # the package wrapper: SciPy's mode="same" crop is one pixel off
+            # for even-sized (centered) kernels
+            sci_match = fftconvolve(
                 sci, kernel.astype(sci.dtype, copy=False), mode="same"
             )
             wht_match = wht / sum_k2

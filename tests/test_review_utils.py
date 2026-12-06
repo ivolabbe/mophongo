@@ -190,3 +190,45 @@ def test_compare_psf_to_star_registers_psf_onto_star(
     assert offset[0] > 0.9 and abs(offset[1]) < 0.01
     xr, yr, _ = _moment_sigma(captured["out"])
     np.testing.assert_allclose([xr, yr], [c + offset[0], c + offset[1]], atol=0.02)
+
+
+# ---------------------------------------------------------------------------
+# F186: no logging.basicConfig at import
+# ---------------------------------------------------------------------------
+
+
+def test_import_mophongo_leaves_root_logger_unconfigured() -> None:
+    """F186: importing mophongo adds no handler to the root logger."""
+    code = (
+        "import logging, mophongo, mophongo.utils, mophongo.pipeline, mophongo.cli\n"
+        "root = logging.getLogger()\n"
+        "print(len(root.handlers), root.level)\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env=_subprocess_env(), check=True,
+    )
+    n_handlers, level = res.stdout.split()[-2:]
+    assert int(n_handlers) == 0
+    assert int(level) == logging.WARNING
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_cli_verbose_flag_sets_log_level(tmp_path: Path, verbose: bool) -> None:
+    """F186: ``mophongo -v`` enables DEBUG records; without it INFO records still print."""
+    out = tmp_path / "default.json"
+    argv = (["-v"] if verbose else []) + ["config", str(out)]
+    code = (
+        "import logging\n"
+        "from mophongo.cli import main\n"
+        f"main({argv!r})\n"
+        "logging.getLogger('mophongo.cli').info('info-record')\n"
+        "logging.getLogger('mophongo.cli').debug('debug-record')\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env=_subprocess_env(), check=True, cwd=tmp_path,
+    )
+    assert out.exists()
+    assert "info-record" in res.stderr
+    assert ("debug-record" in res.stderr) is verbose

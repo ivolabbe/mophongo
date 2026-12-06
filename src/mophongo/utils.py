@@ -1818,7 +1818,6 @@ import os, re, csv, logging, glob
 from pathlib import Path
 from astropy.io import fits
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 log = logging.getLogger("jwst_wcs")
 
 # --- CSV schema (note: no 'xposure' column; we map header XPOSURE/EXPTIME/EFFEXPTM -> exptime) ---

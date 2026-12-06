@@ -355,3 +355,71 @@ def test_astromap_warns_when_no_source_passes_the_cut(caplog):
         amap.fit(img, shifted, cat)
     assert len(amap.pos) == 0
     assert any("no source" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# F237: solver branches the suite did not reach
+# ---------------------------------------------------------------------------
+
+
+def _blended_comb(seed: int, n: int = 30, npix: int = 120, sigma: float = 3.0):
+    """Design matrix of ``n`` Gaussians spaced closer than their width, and
+    noisy data from a sparse positive subset: the unconstrained solution rings
+    negative, so the active set changes many times."""
+    rng = np.random.default_rng(seed)
+    x = np.arange(npix)
+    centers = np.linspace(10, npix - 10, n)
+    M = np.exp(-0.5 * ((x[:, None] - centers[None, :]) / sigma) ** 2)
+    truth = np.where(rng.random(n) < 0.3, rng.uniform(1.0, 10.0, n), 0.0)
+    d = M @ truth + rng.normal(0.0, 0.3, npix)
+    return M, d
+
+
+def test_fnnls_walk_back_matches_scipy_nnls():
+    """F237: on blended combs that send fnnls through its walk back to
+    feasibility, the solution matches scipy.optimize.nnls in chi-square and
+    lsq_linear in x, and the walk-back line is executed."""
+    from scipy.optimize import lsq_linear, nnls
+
+    from mophongo.scene_fitter import SceneFitter
+
+    walked = 0
+    for seed in range(20):
+        M, d = _blended_comb(seed)
+        A, b = M.T @ M, M.T @ d
+        out: dict[str, np.ndarray] = {}
+
+        def run() -> None:
+            out["x"], out["passive"] = SceneFitter.fnnls(A, b)
+
+        walked += _lines_hit(SceneFitter.fnnls, "bad = np.where(check & (s <= 0))[0]", run)
+        x = out["x"]
+        assert np.all(x >= 0)
+        np.testing.assert_array_equal(out["passive"], x > 0)
+        x_ref = nnls(M, d)[0]
+        chi2, chi2_ref = np.sum((M @ x - d) ** 2), np.sum((M @ x_ref - d) ** 2)
+        assert chi2 <= chi2_ref * (1 + 1e-9)
+        x_bvls = lsq_linear(M, d, bounds=(0, np.inf), method="bvls", tol=1e-12).x
+        np.testing.assert_allclose(x, x_bvls, atol=1e-6)
+    assert walked > 0  # 11 of the 20 combs enter it
+
+
+def test_flux_errors_sparse_branch_matches_dense_inverse():
+    """F237: above dense_threshold a sparse matrix takes the splu branch of
+    _flux_errors, which must agree with sqrt(diag(inv(A)))."""
+    from mophongo.scene_fitter import SceneFitter
+
+    n = 620
+    rng = np.random.default_rng(1)
+    off1 = -0.3 * rng.random(n - 1)
+    off2 = -0.1 * rng.random(n - 2)
+    A = sp.diags([off2, off1, np.ones(n), off1, off2], [-2, -1, 0, 1, 2], format="csr")
+    ref = np.sqrt(np.diag(np.linalg.inv(A.toarray())))
+
+    assert _lines_hit(
+        SceneFitter._flux_errors, "factor = splu(Acsc)",
+        lambda: np.testing.assert_allclose(SceneFitter._flux_errors(A), ref, rtol=1e-10),
+    )
+    np.testing.assert_allclose(
+        SceneFitter._flux_errors(A, dense_threshold=n), ref, rtol=1e-10
+    )

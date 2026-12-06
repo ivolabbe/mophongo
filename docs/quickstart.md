@@ -132,7 +132,8 @@ A minimal config:
 ```
 
 Lines starting with `#` are treated as comments and stripped, so configs can
-be annotated. Unknown keys raise an error, so typos fail loudly.
+be annotated; a `#` after a value on the same line is not a comment and fails
+to parse. Unknown keys raise an error, so typos fail loudly.
 
 One input stays implicit above: every run needs a detection-band weight map.
 `wht_hi` names it; left unset, the run looks for the standard
@@ -153,10 +154,10 @@ full-field run — looks like:
   "catalog": "data/catalog.fits",
   "csv_hi": "data/mosaic-40mas-f444w_wcs.csv",
 
-  # low-resolution fit side
+  # low-resolution fit side; wht_lo is a 1-sigma noise map, read as 1/rms**2
   "sci_lo": "data/mosaic-80mas-f770w_drz_sci.fits",
-  "wht_lo": "data/mosaic-80mas-f770w_drz_rms.fits",   # 1-sigma noise map...
-  "wht_lo_kind": "rms",                                 # ...read as 1/rms**2
+  "wht_lo": "data/mosaic-80mas-f770w_drz_rms.fits",
+  "wht_lo_kind": "rms",
   "csv_lo": "data/mosaic-80mas-f770w_wcs.csv",
 
   # MJD-tagged ePSF grids; psf.size in arcsec
@@ -174,8 +175,8 @@ full-field run — looks like:
   "trial": {"center": [34.35, -5.27], "radius": 0.6},
   "bg_filter_sigma": 64.0,
 
-  # FitConfig overrides
-  "fit": {"fit_astrometry_joint": true, "aperture_diam": 0.5}
+  # FitConfig overrides; the aperture settings live in its phot block
+  "fit": {"fit_astrometry_joint": true, "phot": {"aperture_diam": 0.5}}
 }
 ```
 

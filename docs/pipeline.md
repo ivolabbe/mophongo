@@ -293,7 +293,7 @@ Required fields:
   ids.
 - `catalog` (*str*) — source catalog, in any format `Table.read` infers from
   the extension (FITS, ECSV, CSV). Needs `id`, `x`, `y` on the hi-res pixel
-  grid, plus `ra`, `dec` when `r_trial` cuts a trial patch. Column names are
+  grid, plus `ra`, `dec` when `trial` cuts a trial patch. Column names are
   matched literally; see "Running with an external input catalog" in
   {doc}`catalog` for the optional and configuration-named columns.
 - `sci_lo` (*str*) — low-resolution science mosaic to fit.
@@ -341,10 +341,13 @@ Optional fields:
   lo-res science image minus this background.
 - `footprint_filter` (*bool*, default `True`) — keep only catalog sources
   where `wht_lo > 0`.
-- `r_trial` (*float*, default `0.0`) — trial-patch radius in arcmin; `0`
-  fits the full catalog. Requires `trial_center` when positive.
-- `trial_center` (*list[float] | None*, default `None`) — `[ra, dec]` in
-  degrees of the trial patch.
+- `trial` (*dict | None*, default `None`): trial patch for fast
+  iteration: `{"center": [ra, dec], "radius": 1.5}` (degrees, arcmin),
+  optionally `"margin"` in arcsec (default 60). `None` or a radius of 0 fits
+  the full field. Only the patch plus the margin is read off disk and only
+  sources inside `radius` are fitted; the background and noise calibration are
+  measured on the patch, so the errors differ from a full-field run. The
+  former `r_trial` and `trial_center` keys raise.
 - `fit` (*dict*, default `{}`) — keyword arguments forwarded to
   {class}`mophongo.fit.FitConfig`. The template build scheme is one of them
   (`fit: {"extend_mode": ...}`); there is no separate config field for it.
@@ -354,9 +357,29 @@ Optional fields:
   half the budget on the worst `chi2_dof`, half on the largest
   `astrom_floor`. `0` or negative writes one per scene, which on a full field
   is ~1600 figures.
-- `save_stamps` (*bool*, default `True`) — write the per-source stamps FITS
-  (native-size hi/lo templates plus fit metadata; see
+- `save_stamps` (*bool*, default `True`): write the per-source stamps file
+  `<name>_stamps.h5` (native-size hi/lo templates plus fit metadata; see
   {meth}`~mophongo.pipeline.Pipeline.write_stamps`).
+- `fitsmap_url` (*str | None*, default `None`): FITSMap root for the
+  `minerva_link` column of the scene catalog ({doc}`outputs`); unset or empty
+  drops the column.
+- `repair_saturated` (*bool*, default `False`): repair saturated star cores
+  in memory at load time and flag the star-dominated segments ({doc}`repair`).
+- `repair_kwargs` (*dict*, default `{}`): tuning options forwarded to the
+  repair, e.g. `min_buffer_snr`.
+- `repair_psf_pattern` (*str*, default `""`): large-FOV STDPSF pattern of
+  the repair's halo model; empty derives
+  `{prefix}_{det}_{filt}_MJD\d+_FOV30_GRID1_OS4` from `psf.pattern_hi`.
+- `repair_reuse` (*bool*, default `True`): reuse a previous repair from
+  the cache file when its recorded inputs (`sci_hi`/`wht_hi` paths and
+  modification times, patterns, `repair_kwargs`) match; the PSF fit is then
+  skipped.
+- `repair_cache_path` (*str | None*, default `".."`): the repair cache.
+  Relative paths resolve against `out_dir`, and a directory gets
+  `repair_cache.fits` appended, so the default is
+  `<out_dir>/../repair_cache.fits`, shared by every band whose `out_dir` sits
+  in the same field directory. `None` keeps a per-run cache in
+  `out_dir/repaired/`.
 
 ### The `psf` block
 
@@ -379,13 +402,26 @@ their defaults.
 
 - `dir` (*str*, default `"data/PSF"`) — directory of STDPSF grid files;
   generated grids are cached here too.
-- `pattern_hi`, `pattern_lo` (*str*, default `""`) — STDPSF filename regex
-  for each band, of the form
-  `{prefix}_{DET}_{FILT}[_MJD..]_GRID{N}_{OS4|DET}`.
+- `pattern_hi` (*str*, default `"STDPSF_NRC.._F444W_MJD\d+_GRID25_OS4"`):
+  STDPSF filename regex of the high-resolution band, of the form
+  `{prefix}_{DET}_{FILT}[_MJD..][_FOV..]_GRID{N}_{OS4|DET}` (a JSON string
+  writes the backslash twice, as in the example above).
+- `pattern_lo` (*str*, default `"STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4"`): the
+  same for the low-resolution band. The defaults are the MINERVA pair; change
+  the filter token for another band.
 - `size` (*float | None*, default `4.0`) — PSF stamp size in arcsec; `None`
   keeps the full native ePSF stamp.
 - `autobuild` (*bool*, default `True`) — generate missing PSF grids with
   {class}`mophongo.psf_factory.PSFFactory` (see caching below).
+- `ee_anchor` (*str*, default `"crds"`): absolute scale of the PSF stamps,
+  whose sums turn fitted amplitudes and aperture fluxes into totals.
+  `"crds"` rescales every stamp of a band by one factor so that the encircled
+  energy at the largest CRDS aperture-correction radius inside the stamp
+  equals the CRDS value (reference curves in
+  `src/mophongo/data/ee_reference.ecsv`); a JWST band the reference lacks is
+  an error, a band of another telescope is left alone with a warning.
+  `"none"` keeps the grids' own scale. The factor is recorded in the fit
+  table header ({doc}`outputs`).
 - `provenance` (*str*, default `"warn"`) — what to do when the exposure list
   implies epochs no grid provides and `autobuild` is off: `"warn"` names them
   and fits with the grids that exist, `"error"` refuses to run, `"off"` skips
@@ -628,9 +664,16 @@ fields come from the `fit` dict of the JSON config.
 
 Solver:
 
-- `positivity` (*bool*, default `True`) — constrain fitted amplitudes to be
-  non-negative.
-- `reg_flux` (*float*, default `0.0`) — flux regularization strength.
+- `fit_method` (*str*, default `"floor"`): how the flux block is solved:
+  `"lls"` keeps negative fluxes, `"clip"` clamps them to zero after an
+  unconstrained solve, `"nnls"` re-solves under `x >= 0`, and `"floor"`
+  re-solves under `x >= -floor_sigma * err_pred`. Any other value raises.
+- `floor_sigma` (*float*, default `1.5`): lower bound of `"floor"`, in units
+  of each flux's covariance-free error `err_pred`; ignored by the other
+  methods.
+- `reg_flux` (*float | None*, default `None`): ridge added to the flux block
+  diagonal: `None` is adaptive (`1e-6` times the median positive diagonal of
+  the normal matrix), `0.0` none at all, a positive value that value.
 - `bad_value` (*float*, default `np.nan`) — fill value for catalog entries of
   sources that were not fitted.
 - `normal` (*str*, default `"tree"`) — normal-matrix assembly strategy. Only
@@ -666,6 +709,10 @@ Astrometry:
   0.7 to ~2. `astrom_robust` does not replace it — a blended anchor's implied
   shift is shrunk toward zero *coherently*, so blended anchors agree with one
   another and a robust estimator follows them instead of rejecting them.
+- `astrom_leverage_cap` (*float | None*, default `0.9`): cap each anchor's
+  leverage at this quantile of the scene's anchor information, so one bright
+  source cannot carry the shift field; `None` leaves the weights alone.
+  Applies only in scenes `astrom_robust` declines to judge.
 - `astrom_robust` (*bool*, default `True`) — weight each anchor by its
   agreement with the shift field its neighbours define, and by how well its
   own stamp fits once it is allowed to move. Catches the bright extended
@@ -808,9 +855,10 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
   {class}`~mophongo.psf_map.PSFRegionMap` objects: exposure-overlap regions
   with a PSF drizzled at each region centroid. The lo-res map already
   includes the configured Gaussian broadening.
-- `<name>_kernel.geojson` — the matching-kernel map on the hi/lo region
-  overlay, with kernels built from PSF pairs drizzled at the overlay
-  centroids.
+- `<name>_kernel.geojson`: the matching-kernel map on the hi/lo region
+  overlay. Each overlay region lies inside one hi and one lo region, and its
+  kernel is matched between those regions' PSF stamps (`psf_key_1`,
+  `psf_key_2`); nothing is drizzled again.
 
 Each cached map carries provenance columns recording what produced it. PSF
 maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
@@ -835,7 +883,7 @@ again. This step is slow (it generates PSFs with stpsf). With
 `psf.autobuild` false a missing grid raises `FileNotFoundError` instead of
 letting the run continue without a PSF. See {doc}`psf`.
 
-Other cached state: the stamps file (`<name>_stamps.fits`) records the grid
+Other cached state: the stamps file (`<name>_stamps.h5`) records the grid
 shapes it was written for, and {meth}`~mophongo.pipeline.Pipeline.load_fit`
 rejects a stamps file whose grids no longer match the loaded images.
 

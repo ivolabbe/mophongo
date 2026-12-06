@@ -296,7 +296,7 @@ Optional columns the pipeline consumes when present:
 
 `ra`, `dec` : `float`, degrees
 : Not read by the fit itself. The run-config driver needs them only when the
-  `r_trial` patch cut is enabled.
+  `trial` patch cut is enabled.
 
 Columns named by the configuration rather than by convention. These are read
 only when the corresponding `FitConfig.phot` field names them, and the name is

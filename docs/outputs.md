@@ -8,9 +8,10 @@ file prefixed with the run `name` from the JSON config:
 | `<name>_fit_table.fits` | {meth}`~mophongo.pipeline.Pipeline.write_outputs` | the photometry catalog (see below) |
 | `<name>_residual.fits` | `write_outputs` | data minus model on the reference grid |
 | `<name>_templates.fits` | `write_outputs` | per-template fit state: amplitudes, applied shifts, scene membership |
-| `<name>_stamps.fits` | {meth}`~mophongo.pipeline.Pipeline.write_stamps` (when `save_stamps` is set) | per-source template stamps and fit metadata |
+| `<name>_stamps.h5` | {meth}`~mophongo.pipeline.Pipeline.write_stamps` (when `save_stamps` is set) | per-source template stamps and fit metadata (HDF5) |
 | `<name>_scene_catalog.csv` | `write_outputs` | one row per fitted scene: position and total astrometric shift |
 | `scenes/<name>_scene_<id>.png` | `write_outputs` (when `scene_plots` is set) | per-scene diagnostic figures |
+| `<name>_scenes.png` | `write_outputs` (when `scene_plots` is set) | the scene partition of the whole field |
 | `<name>_shift_field.png` | `write_outputs` (when astrometry was solved) | map of the fitted astrometric shift field |
 | `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson`, `<name>_kernel.geojson` | `build_psfs` / `build_kernels` | cached PSF and kernel region maps ({doc}`psf_maps`) |
 | `<name>.json` | {meth}`~mophongo.pipeline.Pipeline.save_config`, called by `run` | fully explicit snapshot of the executed config |
@@ -117,9 +118,10 @@ copied through.
   no template. Convergence is a property of the scene (all its members came
   out of the same solve/apply passes), so a `1` marks the whole group whose
   positions, and therefore fluxes, are the last iterate rather than a
-  converged solution. The run logs a warning naming the worst offenders, and
-  `<name>_scene_catalog.csv` carries the same verdict per scene along with
-  `astrom_niter` (passes used) and `astrom_step` (last increment, pixels).
+  converged solution. The run logs a warning naming the worst offenders,
+  `<name>_scene_catalog.csv` carries the same verdict per scene, and the
+  `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
+  `astrom_step` (last increment, pixels).
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from
@@ -439,6 +441,24 @@ the total-flux correction, per band `<i>`:
 All values are measured on the PSF stamps the fit actually used, after
 drizzling and any configured broadening.
 
+When the band's PSF is a region map, the header also records the absolute
+scale of its stamps (`psf.ee_anchor`, see {doc}`pipeline`), for the reference
+band `0` as well:
+
+`EEANC<i>`
+: The anchor mode, `crds` or `none`. With `none` the cards below are not
+  written.
+
+`EESCL<i>`
+: Factor applied to every PSF stamp of the band.
+
+`EERAD<i>`, `EEVAL<i>`
+: Anchor radius in arcsec, and the reference encircled energy within it that
+  the stamps were scaled to.
+
+`EEREF<i>`
+: The reference the encircled-energy curve comes from.
+
 ## Residual images
 
 `Pipeline.run()` produces one residual image per fitted band
@@ -458,7 +478,8 @@ astrometric anchor cuts (SNR, isolation, and optional star exclusion), so it
 counts more than brightness despite the older `is_bright` spelling), `ra`,
 `dec` of the scene center, the total astrometric shift `dx`, `dy` at that
 center in reference-grid pixels (NaN where the scene solved no astrometry),
-`sigma_shift`, `shift_rms`, `chi2_dof`, and a `minerva_link` column linking
+`sigma_shift`, `shift_rms`, `astrom_floor`, `chi2_dof`, `flag_astrom`, and a
+`minerva_link` column linking
 each position to an external sky viewer. That column is written only when
 `RunConfig.fitsmap_url` gives a FITSMap root: a full URL, or a bare
 `<field>/<release>` which gets the default host in front. Unset or empty drops
@@ -492,11 +513,12 @@ that walks rather than settles walks rigidly. At higher order it is the
 amplitude of the gradient the field actually carried, which is the direct way
 to see whether the extra terms did anything.
 
-Three columns record how the shift was reached: `astrom_niter` (solve/apply
-passes this scene used before it dropped out of the loop), `astrom_step`
-(its last shift increment in pixels) and `flag_astrom` (`0` converged, `1`
-still moving when the budget ran out, `-1` no verdict). Every source of the
-scene inherits `flag_astrom` as the fit table's `flag_astrom_<i>`.
+`flag_astrom` records how the shift ended: `0` converged, `1` still moving
+when the budget ran out, `-1` no verdict. Every source of the scene inherits it
+as the fit table's `flag_astrom_<i>`. How it got there is in the `SCENES`
+extension of the fit table, not in this file: `astrom_niter` (solve/apply
+passes this scene used before it dropped out of the loop), `astrom_step` (its
+last shift increment in pixels) and `astrom_converged`.
 
 `astrom_floor` is what `FitConfig.astrom_robust` measured, NaN where the pass
 never ran or declined. It is the **systematic error floor on an anchor's
@@ -540,15 +562,16 @@ by default the 100 worst by `chi2_dof` and the 100 with the largest
 `astrom_floor`, since a full field solves ~1600 scenes and rendering all of
 them costs the better part of an hour. Each figure is sampled to its own
 scene rather than drawn at a fixed size, so the PNG is as large as the scene
-needs and no larger. The partition as a whole gets
-`<name>_scene_map.png` in `out_dir`: the full field with every segment
-colored by the scene that fitted it, and each scene's bounding box drawn in
-the same color. Fields wider than 4000 pixels are decimated for the display,
+needs and no larger. The partition as a whole gets `<name>_scenes.png` in
+`out_dir`, two panels in one figure that share one color per scene. The left
+panel is the full field with every segment colored by the scene that fitted
+it, and each scene's bounding box drawn in the same color. Fields wider than
+4000 pixels are decimated for the display,
 reducing each block by its largest label so single-pixel segments survive
 rather than falling between samples; the title states the ratio. Bounding
 boxes are drawn for up to 250 scenes, past which they overlap into noise.
 
-Alongside it, `<name>_scene_blobs.png` draws the same partition from the other
+The right panel draws the same partition from the other
 direction: each scene as the convex hull of its template positions, filled in
 its own colour and labelled with its scene id in grey. It never touches the
 mosaic or the segmentation map, so it is a vector figure whose cost is the
@@ -609,8 +632,8 @@ amplitudes and shifts when it has to regenerate the stamps.
 
 ## The stamps file
 
-`<name>_stamps.fits` stores every fitted template at its native, per-source
-size, plus the metadata needed to restore the post-run state with
+`<name>_stamps.h5` (HDF5) stores every fitted template at its native,
+per-source size, plus the metadata needed to restore the post-run state with
 {meth}`~mophongo.pipeline.Pipeline.load_fit`. Data that already have their own
 files are not duplicated: PSFs stay in the cached geojson region maps and each
 source carries only a lookup key into them; the run configuration stays in its
@@ -618,17 +641,24 @@ JSON file.
 
 ### Layout
 
-- **Primary HDU**, header only:
-  - `NSRC`: number of `SOURCES` rows
+- **File attributes**:
+  - `NSRC`: number of templates (rows of `sources`)
   - `IFILT`: fitted image index the `*_lo` columns belong to
   - `RUNNAME`: run name, pointing at the JSON/geojson files of the run
+    (config-driven runs only)
   - `NX_HI`, `NY_HI`: reference-grid width and height in pixels
   - `NX_LO`, `NY_LO`: fitting-grid width and height in pixels
 
   `load_fit` compares the grid shapes against the loaded images and rejects a
   stale stamps file.
 
-- **`SOURCES`**, one binary-table row per fitted template:
+- **Groups `tmpl_hi` and `tmpl_lo`**, the template pixels of each band: a
+  float32 dataset `pixels` holding every template flattened and concatenated,
+  and an int64 dataset `offset` of length `NSRC + 1`; template `j` is
+  `pixels[offset[j]:offset[j + 1]]`, reshaped to `(ny, nx)` from the
+  `sources` columns below.
+
+- **Group `sources`**, one dataset per column, one entry per fitted template:
 
   `id`, `x`, `y`
   : Source id and reference-grid position.
@@ -636,15 +666,14 @@ JSON file.
   `flux`, `err`
   : Fitted amplitude and solver uncertainty of this template.
 
-  `tmpl_hi`, `ny_hi`, `nx_hi`, `x0_hi`, `y0_hi`, `xs_hi`, `ys_hi`
-  : High-resolution template pixels as a flattened variable-length array
-    (reshape to `(ny_hi, nx_hi)`), the original-grid pixel coordinates of
-    `data[0, 0]` (`x0`, `y0`; may be negative for cutouts padded past the
-    image edge), and the source position on that grid (`xs`, `ys`). Empty
-    (`ny_hi = nx_hi = 0`, `x0 = y0 = -1`) when the source has no
-    high-resolution template.
+  `ny_hi`, `nx_hi`, `x0_hi`, `y0_hi`, `xs_hi`, `ys_hi`
+  : Shape of the high-resolution template in `tmpl_hi`, the original-grid
+    pixel coordinates of `data[0, 0]` (`x0`, `y0`; may be negative for
+    cutouts padded past the image edge), and the source position on that grid
+    (`xs`, `ys`). Empty (`ny_hi = nx_hi = 0`, `x0 = y0 = -1`) when the source
+    has no high-resolution template.
 
-  `tmpl_lo`, `ny_lo`, `nx_lo`, `x0_lo`, `y0_lo`, `xs_lo`, `ys_lo`
+  `ny_lo`, `nx_lo`, `x0_lo`, `y0_lo`, `xs_lo`, `ys_lo`
   : The same for the convolved template on the fitting grid.
 
   `key_psf_hi`, `key_psf_lo`
@@ -676,12 +705,18 @@ JSON file.
   `err_pred`
   : Predicted covariance-free uncertainty (as `err_pred_<i>`, per template).
 
+  `astrom_weight`
+  : Weight the template carried as an astrometric anchor (as
+    `astrom_weight_<i>`).
+
   `shift_x`, `shift_y`
   : Astrometric shift applied to the template during the fit, in fitting-grid
     pixels; 0 when astrometric fitting was disabled.
 
 {meth}`~mophongo.pipeline.Pipeline.read_stamps` reads the file back as a list
-of per-source dicts with the `tmpl_hi` / `tmpl_lo` arrays restored to 2D.
+of per-source dicts with the `tmpl_hi` / `tmpl_lo` arrays restored to 2D. It
+also reads a FITS stamps file written before the switch to HDF5 (a primary
+header with the same cards and a `SOURCES` binary table).
 
 ### Template flag bits
 
@@ -755,8 +790,8 @@ pipeline has no reference WCS). See [Shift field](#shift-field).
 ### `Pipeline.write_stamps(path=None, *, ifilt=1)`
 
 `path` : `str | os.PathLike | None`, default `None`
-: Output file. Defaults to `<out_dir>/<name>_stamps.fits` for config-driven
-  runs; required otherwise.
+: Output file. Defaults to `<out_dir>/<name>_stamps.h5` for config-driven
+  runs; required otherwise. A `.fits` or `.fit` suffix is replaced by `.h5`.
 
 `ifilt` : `int`, default `1`
 : Fitted image index (1-based). Must be between 1 and `len(images) - 1`.
@@ -768,7 +803,7 @@ Returns the `Path` of the written file.
 `path` : `str | os.PathLike`
 : A stamps file written by `write_stamps`.
 
-Returns a list of dicts, one per source, with the scalar `SOURCES` columns
+Returns a list of dicts, one per source, with the scalar `sources` columns
 plus `tmpl_hi` / `tmpl_lo` as 2D arrays. PSF stamps are looked up separately
 through `key_psf_hi` / `key_psf_lo` in the cached PSF region maps.
 
@@ -780,7 +815,7 @@ through `key_psf_hi` / `key_psf_lo` in the cached PSF region maps.
 Counterpart of `load_data` for the post-run state: loads the data when
 needed, reads the written products through
 {meth}`~mophongo.pipeline.Pipeline.load_outputs`, rebuilds the fitted
-templates from `<name>_stamps.fits`, and recreates the derived state (grid
+templates from `<name>_stamps.h5`, and recreates the derived state (grid
 upsampling, model image) so the instance matches a completed `run()` without
 refitting; the diagnostic methods in {doc}`diagnostics` then work as usual.
 Requires a config-driven pipeline; returns `self`.

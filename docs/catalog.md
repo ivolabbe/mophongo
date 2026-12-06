@@ -177,12 +177,11 @@ default, so the flag changes the astrometry only once that option is on.
 ### Display diagnostics
 
 {meth}`~mophongo.catalog.Catalog.show_stamp` displays a cutout of one source
-by catalog `id` with its segmentation footprint overlaid; pass an existing
-axis, since as of this writing a fresh figure is created but left empty when
-`ax=None`. {meth}`~mophongo.catalog.Catalog.plot_bg` is a four-panel
+by catalog `id` with its segmentation footprint overlaid, on a new figure
+when `ax=None`. {meth}`~mophongo.catalog.Catalog.plot_bg` is a four-panel
 diagnostic on a binned grid — image, segmentation overlay, fitted background,
-and background-subtracted noise-equalised image; pass `nbin` explicitly, as
-of this writing the documented `None` default raises `TypeError`.
+and background-subtracted noise-equalised image; `nbin=None` uses
+`Catalog.nbin`.
 
 ## Background and noise estimation
 
@@ -195,8 +194,7 @@ scatter of background pixels after subtraction, and returns the background
 interpolated back to full resolution together with the weight map rescaled
 so it is a calibrated inverse variance. A related function,
 `calibrate_ivar_with_bg_median`, appears in the module but is not called by
-`Catalog` and, as of this writing, raises a `NameError` when invoked; use
-`get_bg_and_ivar`.
+`Catalog`; use `get_bg_and_ivar`.
 
 ## Segmentation-map helpers
 

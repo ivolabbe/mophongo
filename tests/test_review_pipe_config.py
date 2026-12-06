@@ -214,3 +214,28 @@ def test_run_config_rejects_a_bad_fit_block_at_load(
     """
     with pytest.raises(exc):
         RunConfig.from_json(_write_run(tmp_path, fit=fit))
+
+
+# --- F003 ---
+
+
+@pytest.mark.parametrize("mode, other", [("wren", "classic_"), ("classic", "wren_")])
+def test_save_config_snapshot_keeps_every_setting_but_the_other_scheme(
+    tmp_path: Path, mode: str, other: str,
+) -> None:
+    """F003: a wren or classic snapshot keeps all settings it does not prune.
+
+    The scheme prefix was a bare string, so every character was used as a
+    prefix: a wren snapshot lost all astrom_* and scene_* settings, and a
+    classic snapshot lost extend_mode itself and reopened as psf_wings.
+    """
+    fit = {"extend_mode": mode, "astrom_shift_tol": 0.05, "scene_max_size": 500,
+           "reg_flux": 1e-5, "normal": "loop", "run_scene_solver": False}
+    pipe = Pipeline.from_config(_write_run(tmp_path, fit=fit))
+
+    snap = RunConfig.from_json(pipe.save_config()).fit
+
+    want = {f.name for f in fields(FitConfig) if not f.name.startswith(other)}
+    assert sorted(want - set(snap)) == []
+    assert set(snap) == want
+    assert {k: snap[k] for k in fit} == fit

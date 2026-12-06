@@ -2991,7 +2991,7 @@ class Pipeline:
             fit = asdict(_FitConfig(**self.run_config.fit))
         # drop settings of template build schemes this run did not use
         mode = fit.get("extend_mode", "default")
-        for prefix in {"wren": "classic_", "classic": "wren_"}.get(
+        for prefix in {"wren": ("classic_",), "classic": ("wren_",)}.get(
             mode, ("wren_", "classic_")
         ):
             fit = {k: v for k, v in fit.items() if not k.startswith(prefix)}

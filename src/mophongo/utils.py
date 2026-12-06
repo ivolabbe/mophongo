@@ -150,7 +150,6 @@ def downsample_psf(psf: np.ndarray, k: int) -> np.ndarray:
             order=3,
             mode="constant",
             cval=0.0,
-            prefilter=False,
         )
     return block_reduce(psf, k, func=np.sum)
 

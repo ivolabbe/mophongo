@@ -1322,7 +1322,7 @@ class SceneRefit:
 
         outside = [t for t in (getattr(self.pipeline, "templates", None) or [])
                    if int(t.id) not in set(int(i) for i in self.ids)
-                   and _bbox_overlaps(getattr(t, "bbox_original", None), self.variant.bbox)]
+                   and _bbox_overlaps(getattr(t, "bbox", None), self.variant.bbox)]
         if not outside:
             return float("nan")
         members = list(self.variant.templates)
@@ -1836,6 +1836,10 @@ class Pipeline:
             "templates_extracted": getattr(self, "templates_extracted", None),
             "templates_extended": getattr(self, "templates_extended", None),
             "extend_mode": getattr(self, "extend_mode", None),
+            # _convolved_templates also rebinds these: the fit's lo-band
+            # templates, and the native scale read off the rebound WCS
+            "templates": getattr(self, "templates", None),
+            "native_pscales": dict(getattr(self, "native_pscales", {})),
         }
         try:
             cat_ids = np.asarray(self.catalog["id"], int)
@@ -1891,8 +1895,9 @@ class Pipeline:
             if snapshot["weights"] is not None:
                 self.weights = snapshot["weights"]
             self.fit_bin_factors = snapshot["fit_bin_factors"]
+            self.native_pscales = snapshot["native_pscales"]
             for key in ("tmpls", "templates_extracted", "templates_extended",
-                        "extend_mode"):
+                        "extend_mode", "templates"):
                 if snapshot[key] is not None:
                     setattr(self, key, snapshot[key])
 
@@ -1908,6 +1913,8 @@ class Pipeline:
         pixels, and caching would make a config edited between calls -- which
         is what the tests and any interactive session do -- silently inert.
         """
+        from astropy.io import fits
+
         filt = ""
         sci_lo = getattr(self.run_config, "sci_lo", None)
         if sci_lo and Path(sci_lo).exists():
@@ -6710,9 +6717,12 @@ class Pipeline:
         for row, source_id in enumerate(source_ids):
             try:
                 before, after, final = self._rebuild_source_stage_templates(source_id, ifilt=ifilt)
-            except Exception:
-                if self.input_templates is None:
+            except Exception as exc:
+                # a config-driven run released the detection weight the build
+                # schemes need, so show the templates the run kept instead
+                if self.input_templates is None and not getattr(self, "_det_weight_released", False):
                     raise
+                logger.info("source %d: showing the run's stored templates (%s)", source_id, exc)
                 before = self._snapshot_template(
                     self._template_for_source(self.templates_extracted.templates, source_id)
                 )
@@ -6810,7 +6820,10 @@ class Pipeline:
             flux_column = f"flux_{ifilt}"
         if flux_column not in self.table.colnames:
             raise KeyError(f"{flux_column!r} not found in fitted catalog")
-        order = np.argsort(np.asarray(self.table[flux_column], dtype=float))[::-1]
+        flux = np.asarray(self.table[flux_column], dtype=float)
+        # unfitted rows hold NaN, which argsort puts last and the reversal first
+        good = np.flatnonzero(np.isfinite(flux))
+        order = good[np.argsort(flux[good])[::-1]]
         source_ids = [int(self.table["id"][idx]) for idx in order[: int(n)]]
         return self.diagnose_sources(source_ids, ifilt=ifilt, half_size=half_size, save=save)
 

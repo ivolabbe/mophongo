@@ -400,4 +400,28 @@ def _cluster_config(directory: Path, name: str, out_dir: str) -> None:
     (directory / f"{name}_stage.tsv").write_text(f"arc:projects/x/{name}.fits\t{name}.fits\n")
 
 
+def test_push_refuses_config_written_for_another_run(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch,
+                                                     oz: types.SimpleNamespace,
+                                                     cluster: dict) -> None:
+    """F209: a config ozified under run2 is not pushed into run3, where its jobs would overwrite run2."""
+    monkeypatch.setattr(oz.submit, "HERE", tmp_path)
+    _cluster_config(tmp_path, "uds_f770w", f"{BASE}/run2/uds/uds_f770w")
+    with pytest.raises(SystemExit, match="ozify"):
+        oz.submit.push(["uds_f770w"])
+    assert not any(dest == f"{BASE}/run3/config" for _, dest in cluster["upload"])
+
+
+def test_push_uploads_config_written_for_this_run(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch,
+                                                  oz: types.SimpleNamespace,
+                                                  cluster: dict) -> None:
+    """F209 companion: a config ozified under the current run is pushed as before."""
+    monkeypatch.setattr(oz.submit, "HERE", tmp_path)
+    _cluster_config(tmp_path, "uds_f770w_trial", f"{BASE}/run3/uds/uds_f770w_trial")
+    oz.submit.push(["uds_f770w_trial"])
+    files = [tmp_path / "uds_f770w_trial_ozstar.json", tmp_path / "uds_f770w_trial_stage.tsv"]
+    assert (files, f"{BASE}/run3/config") in cluster["upload"]
+
+
 # ---------------------------------------------------------------- campaign.py

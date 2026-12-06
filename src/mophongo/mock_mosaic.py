@@ -28,6 +28,7 @@ import dataclasses as _dc
 import json
 import logging
 import re
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -931,7 +932,11 @@ class MockMosaic:
             ).astype(np.float32)
         sigma_pix = (R * sigma_nom).astype(np.float32)
 
-        rng = np.random.default_rng(_seed)
+        # One stream per filter: with a shared seed, bands on the same grid
+        # would otherwise get the same standardized noise image.
+        rng = np.random.default_rng(
+            None if _seed is None else [int(_seed), zlib.crc32(filter_name.encode())]
+        )
         noise = rng.normal(
             scale=np.where(sigma_pix > 0, sigma_pix, 1.0),
             size=sigma_pix.shape,

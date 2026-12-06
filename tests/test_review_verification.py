@@ -403,6 +403,24 @@ def test_family_of_parses_medium_narrow_and_w2_filters(name, family):
     assert mm._family_of(name) == family
 
 
+def test_seeded_noise_differs_between_filters(tmp_path):
+    """F025: with a fixed noise_seed, two bands on the same grid must not get
+    the same standardized noise image."""
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p], "f1280w": [p]}, noise_seed=0)
+    paths = mock.write()
+    info = mock.inject_noise_all(paths)
+    z = {}
+    for f in ("f770w", "f1280w"):
+        sigma = info[f]["sigma_pix"]
+        cov = sigma > 0
+        z[f] = fits.getdata(paths[f]["fits"])[cov] / sigma[cov]
+    assert abs(np.corrcoef(z["f770w"], z["f1280w"])[0, 1]) < 0.05
+    # the same seed still reproduces the same realization
+    again = _miri_mock(tmp_path / "again", {"f770w": [p], "f1280w": [p]}, noise_seed=0)
+    paths2 = again.write()
+    again.inject_noise_all(paths2)
+    np.testing.assert_array_equal(fits.getdata(paths["f770w"]["fits"]), fits.getdata(paths2["f770w"]["fits"]))
 
 
 

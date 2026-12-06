@@ -198,24 +198,22 @@ def rebin_wcs(wcs: WCS, factor: int) -> WCS:
     ----------
     wcs : astropy.wcs.WCS
         Original WCS.
-    n : int
-        Power of two to scale by:
-          - n > 0 : down‐bin by 2**n  (pixels get larger)
-          - n < 0 : up‐sample by 2**|n| (pixels get smaller)
+    factor : int
+        Pixel-size factor: ``factor > 1`` down-bins (pixels get larger),
+        ``factor < 1`` up-samples (pixels get smaller).
 
     Returns
     -------
     new_wcs : astropy.wcs.WCS
         The rebinned WCS.
     """
-    factor = 2**n
     new_wcs = copy.deepcopy(wcs)
 
     # — scale the CD or CDELT matrix
     if getattr(new_wcs.wcs, "cd", None) is not None:
-        new_wcs.wcs.cd = new_wcs.wcs.cd / factor
+        new_wcs.wcs.cd = new_wcs.wcs.cd * factor
     else:
-        new_wcs.wcs.cdelt = new_wcs.wcs.cdelt / factor
+        new_wcs.wcs.cdelt = new_wcs.wcs.cdelt * factor
 
     # — shift CRPIX so that CRVAL stays fixed on the sky:
     #    new_crpix = (old_crpix - 0.5)/factor + 0.5
@@ -726,14 +724,19 @@ def _matching_kernel_forward(
 
 
 def retile_blocked(arr, B=64):
-    """Return a blocked copy with shape (nby, nbx, B, B), plus timings."""
+    """Return a block-contiguous copy of *arr*, plus timings.
+
+    The copy holds the ``(nby, nbx, B, B)`` block layout, returned reshaped to
+    ``arr.shape``, followed by the trimmed shape ``HH, WW``, the copy time in
+    seconds and the bytes moved.
+    """
     H, W = arr.shape
     if H % B != 0 or W % B != 0:
         raise ValueError(f"Array shape {H}x{W} must be divisible by block size {B}.")
     HH, WW = (H // B) * B, (W // B) * B
-    t0 = time.perf_counter()
+    t0 = _time.perf_counter()
     blocked = arr[:HH, :WW].reshape(HH // B, B, WW // B, B).swapaxes(1, 2).copy()
-    t = time.perf_counter() - t0
+    t = _time.perf_counter() - t0
     bytes_moved = blocked.nbytes * 2  # read + write
     return blocked.reshape(H, W), HH, WW, t, bytes_moved
 

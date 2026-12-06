@@ -74,3 +74,51 @@ def test_downsample_psf_half_pixel_shift_does_not_broaden_psf() -> None:
     xr, yr, sr = _moment_sigma(ref)
     assert abs(xo - xr) < 0.01 and abs(yo - yr) < 0.01
     assert so == pytest.approx(sr, rel=0.01)
+
+
+# ---------------------------------------------------------------------------
+# F009: rebin_wcs and retile_blocked
+# ---------------------------------------------------------------------------
+
+
+def _tan_wcs(use_cd: bool, shape: tuple[int, int] = (64, 96)) -> WCS:
+    """Small TAN WCS at 0.04 arcsec per pixel with array shape (ny, nx)."""
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = [34.0, -5.0]
+    w.wcs.crpix = [shape[1] / 2 + 0.5, shape[0] / 2 + 0.5]
+    s = 0.04 / 3600.0
+    if use_cd:
+        w.wcs.cd = np.array([[-s, 0.0], [0.0, s]])
+    else:
+        w.wcs.cdelt = [-s, s]
+    w.array_shape = shape
+    return w
+
+
+@pytest.mark.parametrize("use_cd", [True, False])
+def test_rebin_wcs_bins_pixels_on_the_same_sky(use_cd: bool) -> None:
+    """F009: rebin_wcs(wcs, 2) gives a 2x coarser WCS on the same sky (no NameError)."""
+    w = _tan_wcs(use_cd)
+    w2 = utils.rebin_wcs(w, 2)
+    np.testing.assert_allclose(
+        proj_plane_pixel_scales(w2), 2 * proj_plane_pixel_scales(w), rtol=1e-9
+    )
+    # new pixel (0, 0) is the center of the first 2 x 2 block of the old grid
+    np.testing.assert_allclose(
+        w2.pixel_to_world_values(0.0, 0.0), w.pixel_to_world_values(0.5, 0.5), atol=1e-9
+    )
+    assert tuple(w2.array_shape) == (32, 48)
+
+
+def test_retile_blocked_returns_block_contiguous_copy() -> None:
+    """F009: retile_blocked runs (no NameError) and returns the blocks in order."""
+    B = 4
+    arr = np.arange(8 * 12, dtype=np.float32).reshape(8, 12)
+    blocked, hh, ww, seconds, nbytes = utils.retile_blocked(arr, B)
+    assert (hh, ww) == (8, 12)
+    assert seconds >= 0.0 and nbytes == 2 * arr.nbytes
+    tiles = np.asarray(blocked).reshape(8 // B, 12 // B, B, B)
+    for i in range(8 // B):
+        for j in range(12 // B):
+            np.testing.assert_array_equal(tiles[i, j], arr[i * B : (i + 1) * B, j * B : (j + 1) * B])

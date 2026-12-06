@@ -101,3 +101,45 @@ def test_generate_scenes_empty_template_list_returns_no_scenes():
     scenes, labels = generate_scenes([], img, wht, minimum_bright=1)
     assert scenes == []
     assert labels.shape == (0,)
+
+
+# ---------------------------------------------------------------------------
+# F033: FitConfig validates the astrometry options
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"astrom_model": "bogus"}, {"astrom_centroid": "nonsense"}]
+)
+def test_fitconfig_rejects_unknown_astrometry_option(kwargs):
+    """F033: an unsupported astrom_model or astrom_centroid raises at config
+    time instead of being stored and never checked."""
+    from mophongo.fit import FitConfig
+
+    with pytest.raises(ValueError, match=next(iter(kwargs))):
+        FitConfig(**kwargs)
+
+
+def test_fitconfig_accepts_documented_astrometry_options():
+    """F033: the documented values (any case, as AstroCorrect lowers them)
+    are still accepted."""
+    from mophongo.fit import FitConfig
+
+    for model in ("poly", "gp", "GP"):
+        for centroid in ("centroid", "correlation", "Correlation"):
+            cfg = FitConfig(astrom_model=model, astrom_centroid=centroid)
+            assert cfg.astrom_model == model and cfg.astrom_centroid == centroid
+
+
+def test_fitconfig_warns_that_non_joint_run_fits_no_shifts(caplog):
+    """F033: fit_astrometry_joint=False with astrometry passes requested logs
+    that the scene solve then fits fluxes only; the joint default does not."""
+    from mophongo.fit import FitConfig
+
+    with caplog.at_level(logging.WARNING, logger="mophongo.fit"):
+        FitConfig()
+        FitConfig(fit_astrometry_joint=False, fit_astrometry_niter=0)
+    assert not caplog.records
+    with caplog.at_level(logging.WARNING, logger="mophongo.fit"):
+        FitConfig(fit_astrometry_joint=False)
+    assert any("fit_astrometry_joint" in r.getMessage() for r in caplog.records)

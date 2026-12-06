@@ -331,6 +331,22 @@ class FitConfig:
             )
         if not (np.isfinite(self.floor_sigma) and self.floor_sigma >= 0):
             raise ValueError(f"floor_sigma must be finite and >= 0, got {self.floor_sigma!r}")
+        if str(self.astrom_model).lower() not in ("poly", "gp"):
+            raise ValueError(
+                f"astrom_model must be 'poly' or 'gp', got {self.astrom_model!r}"
+            )
+        if str(self.astrom_centroid).lower() not in ("centroid", "correlation"):
+            raise ValueError(
+                f"astrom_centroid must be 'centroid' or 'correlation', got "
+                f"{self.astrom_centroid!r}"
+            )
+        if not self.fit_astrometry_joint and self.fit_astrometry_niter > 0:
+            logger.warning(
+                "fit_astrometry_joint=False: the scene solve fits fluxes only and "
+                "applies no shift (fit_astrometry_niter=%d is ignored); the "
+                "separate AstroCorrect step is not part of the pipeline",
+                self.fit_astrometry_niter,
+            )
 
         # Coerce a JSON `phot` object into a PhotConfig, as RunConfig does for
         # `psf`. Unknown keys raise rather than being ignored: a misspelled

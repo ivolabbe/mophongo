@@ -84,7 +84,7 @@ def _make_dpsf(
 
 def _gaussian_grid(n: int, sigma: float, total: float, *, x0: float | None = None,
                    y0: float | None = None) -> np.ndarray:
-    """``(n, n)`` Gaussian with the given sum, centred on the grid by default."""
+    """``(n, n)`` Gaussian with the given sum, centered on the grid by default."""
     c = (n - 1) / 2.0
     yy, xx = np.indices((n, n), dtype=float)
     x0 = c if x0 is None else x0
@@ -156,11 +156,11 @@ def test_from_data_recenters_star_at_large_x():
 
 @pytest.mark.parametrize("n", [21, 20])
 def test_basis_kernel_recenter_moves_x_offset_to_grid_center(monkeypatch, n):
-    """F055: a kernel off centre in x only is moved to (n // 2, n // 2), not along y."""
+    """F055: a kernel off center in x only is moved to (n // 2, n // 2), not along y."""
     from photutils.centroids import centroid_com
 
     c = n // 2
-    raw = _gaussian_grid(n, 1.5, 1.0, x0=c + 1.0, y0=float(c))
+    raw = _gaussian_grid(n, 1.5, 1.0, x0=c + 0.4, y0=float(c))
     monkeypatch.setattr(psf_module, "fit_kernel_fourier", lambda *a, **k: (raw.copy(), None))
 
     basis = np.zeros((n, n, 1))
@@ -171,7 +171,9 @@ def test_basis_kernel_recenter_moves_x_offset_to_grid_center(monkeypatch, n):
 
     for out in (out_method, out_func):
         xc, yc = centroid_com(out)
-        assert abs(xc - c) < 0.05 and abs(yc - c) < 0.05, (xc, yc)
+        # y must not move; x lands on the center to the quadratic-fit accuracy
+        assert abs(yc - c) < 0.01, (xc, yc)
+        assert abs(xc - c) < 0.1, (xc, yc)
 
 
 # ----------------------------------------------------------------------

@@ -1738,11 +1738,13 @@ class PSF:
 
         kernel, _ = fit_kernel_fourier(psf_hi, psf_lo, basis, method=method)
         if recenter:
-            ycen, xcen = centroid_quadratic(kernel, fit_boxsize=5)
+            # centroid_quadratic returns (x, y); the kernel center is n // 2
+            xcen, ycen = centroid_quadratic(kernel, fit_boxsize=5)
             if not np.isnan(ycen) and not np.isnan(xcen):
-                cy = (kernel.shape[0] - 1) / 2
-                cx = (kernel.shape[1] - 1) / 2
-                kernel = shift(kernel, (cy - ycen, cx - xcen), order=3, mode="nearest")
+                cy = kernel.shape[0] // 2
+                cx = kernel.shape[1] // 2
+                kernel = shift(kernel, (cy - ycen, cx - xcen), order=3,
+                               mode="constant", cval=0.0)
         return kernel
 
 
@@ -1758,11 +1760,13 @@ def psf_matching_kernel_basis(
 
     kernel, _ = fit_kernel_fourier(psf_hi, psf_lo, basis)
     if recenter:
-        cy = (kernel.shape[0] - 1) / 2
-        cx = (kernel.shape[1] - 1) / 2
-        ycen, xcen = centroid_quadratic(kernel, xpeak=cx, ypeak=cy, fit_boxsize=5)
+        # centroid_quadratic returns (x, y); the kernel center is n // 2
+        cy = kernel.shape[0] // 2
+        cx = kernel.shape[1] // 2
+        xcen, ycen = centroid_quadratic(kernel, xpeak=cx, ypeak=cy, fit_boxsize=5)
         if not np.isnan(ycen) and not np.isnan(xcen):
-            kernel = shift(kernel, (cy - ycen, cx - xcen), order=3, mode="nearest")
+            kernel = shift(kernel, (cy - ycen, cx - xcen), order=3,
+                           mode="constant", cval=0.0)
         else:
             logger.warning("Centroiding failed, kernel not recentered.")
     return kernel

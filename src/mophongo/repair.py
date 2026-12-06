@@ -304,6 +304,11 @@ def repair_image(
         raise ValueError(f"mode must be 'repair' or 'subtract', got {mode!r}")
     sci_path = Path(sci_path)
     wht_path = Path(wht_path)
+    if sci_path.resolve() == wht_path.resolve():
+        raise ValueError(
+            f"sci and wht are the same file ({sci_path}); pass separate science "
+            "and weight images"
+        )
     out_dir = Path(out_dir) if out_dir is not None else sci_path.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -444,6 +449,11 @@ def repair_star(
 
     if isinstance(sci, (str, Path)):
         sci_path = Path(sci)
+        if isinstance(wht, (str, Path)) and Path(wht).resolve() == sci_path.resolve():
+            raise ValueError(
+                f"sci and wht are the same file ({sci_path}); pass separate science "
+                "and weight images"
+            )
         with fits.open(sci_path) as hdul:
             for hdu in hdul:
                 if hdu.data is not None:
@@ -800,7 +810,10 @@ def flag_catalog(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cat = Table.read(catalog_path)
-    seg = np.asarray(fits.getdata(segmap_path)).astype(np.int32)
+    # header from the HDU that holds the pixels, so a segmap stored in an
+    # extension keeps its WCS on output
+    seg_data, seg_hdr = fits.getdata(segmap_path, header=True)
+    seg = np.asarray(seg_data).astype(np.int32)
     flag_col = f"FLAG_SATURATED_{filter_name.upper()}"
 
     if merge:
@@ -834,7 +847,7 @@ def flag_catalog(
     new_cat.write(catalog_out, overwrite=True)
     fits.writeto(
         segmap_out, new_seg.astype(np.int32),
-        fits.getheader(segmap_path), overwrite=True,
+        seg_hdr, overwrite=True,
     )
     log.write(log_out, format="csv", overwrite=True)
     logger.info(

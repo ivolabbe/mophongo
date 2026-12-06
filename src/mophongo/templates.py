@@ -2071,7 +2071,13 @@ class Templates:
         """
 
         if not self._templates:
-            raise ValueError("No templates to convolve. Run extract_templates first.")
+            raise ValueError(
+                "No templates to convolve: the template list is empty. Either "
+                "extract_templates was not run, or no source got a template: an "
+                "empty catalog (or none inside the footprint or trial box), every "
+                "position on segmentation background, or no positive weight under "
+                "any source in this band."
+            )
 
         tmpls = self._templates
 

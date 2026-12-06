@@ -197,3 +197,18 @@ def test_extract_templates_zeroes_nan_pixels_and_flags_the_template() -> None:
     # the clean template is untouched
     assert not t2.flag & Template.FLAG_HAS_NAN
     assert t2.data.sum() == pytest.approx(1.0)
+
+
+# ---------------------------------------------------------------------------
+# F035: convolve_templates on an empty list
+# ---------------------------------------------------------------------------
+
+
+def test_convolve_templates_on_an_empty_list_names_the_likely_causes() -> None:
+    """F035: an empty template list says why it may be empty, not only "run extract_templates"."""
+    tmpls = Templates()
+    tmpls._templates = []
+    with pytest.raises(ValueError) as exc:
+        tmpls.convolve_templates(np.ones((3, 3)) / 9.0)
+    msg = str(exc.value)
+    assert "catalog" in msg and "weight" in msg and "segmentation" in msg

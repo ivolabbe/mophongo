@@ -81,7 +81,12 @@ done < "$TMP/dirs.txt"
 sort -u -o "$TMP/remote.txt" "$TMP/remote.txt"
 echo "    $(wc -l < "$TMP/remote.txt") entries already on arc"
 
-comm -23 "$TMP/local.txt" "$TMP/remote.txt" > "$TMP/missing.txt"
+# A name already on arc does not mean the same bytes: a photometry pass
+# rewrites the fit table, the log, the PSF maps and the JSON and README files
+# in place (MANUAL.md 3.6). They are small, so send them again every time.
+{ comm -23 "$TMP/local.txt" "$TMP/remote.txt"
+  grep -E '_fit_table\.fits$|\.log$|\.json$|_psf_(hi|lo)\.(fits|geojson)$|README\.md$' "$TMP/local.txt"
+} | sort -u > "$TMP/missing.txt"
 n=$(wc -l < "$TMP/missing.txt")
 bytes=$(while read -r f; do stat -c %s "$f"; done < "$TMP/missing.txt" | awk '{t+=$1} END {print t+0}')
 printf "=== to send: %d file(s), %.1f GB\n" "$n" "$(echo "$bytes" | awk '{print $1/1073741824}')"

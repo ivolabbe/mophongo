@@ -500,7 +500,8 @@ def write_default_config(path: str | Path, *, force: bool = False) -> Path:
         "# is listed at its default value.\n"
         "#\n"
         "# The <angle bracket> entries have no default and must be filled in\n"
-        "# before this will run. Paths are resolved relative to the config.\n"
+        "# before this will run. Relative paths resolve against the directory\n"
+        "# the command is run from, not the config's; absolute paths are safest.\n"
         "#\n"
         "# Lines starting with '#' are comments and are stripped on load.\n"
     )

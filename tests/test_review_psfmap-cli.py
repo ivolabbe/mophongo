@@ -170,3 +170,20 @@ def test_psf_cli_position_on_the_map_is_unchanged(tmp_path, caplog):
     hdr = fits.getheader(out)
     assert hdr["PSFKEY"] == 1 and "PSFNEAR" not in hdr
     np.testing.assert_allclose(fits.getdata(out), _gauss(2.5), rtol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# F085: the config template states how relative paths resolve
+# ---------------------------------------------------------------------------
+
+
+def test_config_template_says_relative_paths_follow_the_working_directory(tmp_path):
+    """F085: the header of `mophongo config` no longer claims that paths are
+    resolved relative to the config; the pipeline resolves them against the
+    working directory."""
+    from mophongo.cli import write_default_config
+
+    text = write_default_config(tmp_path / "run.json").read_text()
+    header = " ".join(line.lstrip("# ") for line in text.splitlines() if line.startswith("#"))
+    assert "resolved relative to the config" not in header
+    assert "directory the command is run from" in header

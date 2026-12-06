@@ -169,6 +169,7 @@ def test_deblend_label_info_matches_per_label_reference(seed: int) -> None:
 def test_deblend_label_info_scales_with_pixels_not_labels() -> None:
     """F178: one full-image mask per label made the cost pixels x labels
     (about 20 s here at 860fe2a); a single pass takes well under a second.
+    The 8 s bound leaves room for slow CI runners and still fails the old code.
     """
     n, block = 1024, 4
     lab = np.arange((n // block) ** 2, dtype=np.int32).reshape(n // block, n // block) + 1
@@ -180,7 +181,7 @@ def test_deblend_label_info_scales_with_pixels_not_labels() -> None:
     elapsed = time.perf_counter() - t0
 
     assert len(info) == lab.size and info[2] == (1, 2, True)
-    assert elapsed < 3.0, f"{elapsed:.2f} s for {lab.size} labels"
+    assert elapsed < 8.0, f"{elapsed:.2f} s for {lab.size} labels"
 
 
 # ---------------------------------------------------------------------------

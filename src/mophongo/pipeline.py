@@ -2072,7 +2072,14 @@ class Pipeline:
         it is one epoch present and the rest missing.
         """
         cfg = self.run_config
-        kw = _psf_factory_kwargs(pattern)
+        try:
+            kw = _psf_factory_kwargs(pattern)
+        except ValueError:
+            # the parse only serves building missing grids; a grid on disk
+            # under another name (a library STDPSF) loads without it
+            if cfg.psf.autobuild:
+                raise
+            kw = {}
         fov = kw.get("fov_arcsec", cfg.psf.fov_arcsec)
         if fov is None:
             fov = self._existing_grid_fov(pattern)

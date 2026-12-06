@@ -320,3 +320,54 @@ def test_load_data_accepts_nested_single_hdu_mosaics(tmp_path: Path) -> None:
     run = _stage_mosaics(tmp_path / "single", mef=False, displaced=False)
     pipe = Pipeline.from_config(run).load_data(kernels=False)
     assert bin_factor_from_wcs(pipe.wcs[0], pipe.wcs[1]) == 2
+
+
+# --- F132 ---
+
+
+def _stub_dpsf(loaded: list[str]):
+    """A DrizzlePSF stand-in whose grid loader records the pattern."""
+
+    class _Dpsf:
+        class epsf_obj:
+            epsf = {"one": object()}
+            epsf_meta = {"one": {"fov": 6.35}}
+
+            @staticmethod
+            def load_jwst_stdpsf(**kw):
+                loaded.append(kw["filter_pattern"])
+
+    return _Dpsf()
+
+
+def test_load_epsf_reads_a_grid_named_outside_the_factory_grammar(
+    tmp_path: Path,
+) -> None:
+    """F132: with autobuild off, a library STDPSF name loads without parsing.
+
+    The pattern was parsed into PSFFactory settings before autobuild was
+    consulted, so ``STDPSF_MIRI_F770W`` raised although nothing was built.
+    """
+    psf_dir = tmp_path / "PSF"
+    psf_dir.mkdir()
+    pipe = Pipeline.from_config(_write_run(tmp_path, psf={
+        "dir": str(psf_dir), "autobuild": False, "provenance": "off"}))
+    loaded: list[str] = []
+
+    pipe._load_epsf(_stub_dpsf(loaded), "STDPSF_MIRI_F770W",
+                    str(tmp_path / "lo_wcs.csv"), "lo")
+    assert loaded == ["STDPSF_MIRI_F770W"]
+
+
+def test_load_epsf_still_refuses_an_unparseable_pattern_with_autobuild(
+    tmp_path: Path,
+) -> None:
+    """F132 control: with autobuild on, the parse error still stops the run."""
+    psf_dir = tmp_path / "PSF"
+    psf_dir.mkdir()
+    pipe = Pipeline.from_config(_write_run(tmp_path, psf={
+        "dir": str(psf_dir), "autobuild": True, "provenance": "off"}))
+
+    with pytest.raises(ValueError, match="cannot derive PSFFactory settings"):
+        pipe._load_epsf(_stub_dpsf([]), "STDPSF_MIRI_F770W",
+                        str(tmp_path / "lo_wcs.csv"), "lo")

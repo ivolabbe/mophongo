@@ -2557,7 +2557,7 @@ class DrizzlePSF:
             ``size_native``.
         size_native : float, optional
             Cutout side in detector pixels; ``None`` uses the native ePSF
-            stamp size assuming 4x oversampling.
+            stamp size at the grid's recorded oversampling (4 if unknown).
         recenter : bool, optional
             Recenter on the local quadratic centroid before cutting.
         search_boxsize, fit_boxsize : int, optional
@@ -2571,15 +2571,17 @@ class DrizzlePSF:
         if size is None:
             if size_native is None:  # get from the first filter
                 first_key, first_value = next(iter(self.epsf_obj.epsf.items()))
-                # NOTE: hard-coded 4× oversampling. DET-sampled grids are upsampled
+                # NOTE: the grid's recorded oversampling, 4 if unknown. DET-sampled grids are upsampled
                 # to OS4 in examples/make_stpsfs.ipynb to fit this assumption — see
                 # the "Oversample DETECTOR-sampled PSFs to OS4" caveat there: that
                 # upsample is spline interpolation, not a true optical OS4, so
                 # drizzling via this path does not fully preserve sub-pixel phase.
-                size_native = first_value.shape[0] / 4
+                meta = getattr(self.epsf_obj, "epsf_meta", {}).get(first_key, {})
+                oversample = int(meta.get("oversample", 4))
+                size_native = first_value.shape[0] / oversample
                 if verbose:
                     print(
-                        f"Using native size {size_native} from {first_key} assuming 4x oversampling."
+                        f"Using native size {size_native} from {first_key} assuming {oversample}x oversampling."
                     )
 
             size = size_native * self.wcs[self.flt_keys[0]].pscale / self.driz_pscale
@@ -3054,7 +3056,9 @@ class DrizzlePSF:
         # fall back to assuming OS4 against the input detector pscale of the
         # first flt if nothing else is known.
         p_native = self.wcs[self.flt_keys[0]].pscale
-        oversample = 4   # hard-coded alongside get_driz_cutout; see make_stpsfs.ipynb caveat
+        # the grid's recorded oversampling, 4 when unknown; see make_stpsfs.ipynb caveat
+        meta = getattr(self.epsf_obj, "epsf_meta", {}).get(key, {})
+        oversample = int(meta.get("oversample", 4))
         p_os = p_native / oversample
 
         ny, nx = psf.shape

@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 import logging
 import numpy as np
 from collections import defaultdict
@@ -1479,14 +1479,17 @@ class Pipeline:
         if config is None:
             config = _FitConfig()
 
-        self.images = images
+        # Own lists, not the caller's: the multi-resolution path assigns the
+        # upsampled band and the reference WCS into them, which fails on a tuple
+        # and would rewrite the caller's list.
+        self.images = list(images)
         self.segmap = segmap
         self.catalog = catalog
         self.psfs = psfs
-        self.weights = weights
-        self.kernels = kernels
+        self.weights = None if weights is None else list(weights)
+        self.kernels = None if kernels is None else list(kernels)
         self.psf_throughputs = psf_throughputs
-        self.wcs = wcs
+        self.wcs = None if wcs is None else list(wcs)
         self.window = window
         # Constructor override; None -> FitConfig.extend_mode decides (see
         # _resolve_extend_mode). The resolved scheme lives in self.extend_mode.
@@ -5228,11 +5231,11 @@ class Pipeline:
         always in arcsec, since that is what the PSF stamp measures.
         """
         diam = None
-        if isinstance(cfg.phot.aperture_diam, (int, float)):
+        if isinstance(cfg.phot.aperture_diam, (int, float, np.integer, np.floating)):
             diam = float(cfg.phot.aperture_diam)
-        elif isinstance(cfg.phot.aperture_diam, np.ndarray):
-            # array corresponds to images[1:], so use [idx-1]
-            if cfg.phot.aperture_diam.size != (len(self.images) - 1):
+        elif isinstance(cfg.phot.aperture_diam, (np.ndarray, list, tuple)):
+            # array (or the list a JSON config gives) corresponds to images[1:], so use [idx-1]
+            if np.size(cfg.phot.aperture_diam) != (len(self.images) - 1):
                 raise ValueError("aperture_diam array must have len(images)-1 elements")
             diam = float(cfg.phot.aperture_diam[idx - 1])  # idx>=1 by construction here
 
@@ -5844,7 +5847,8 @@ class Pipeline:
         sat_cols = [c for c in catalog.colnames if c.startswith("FLAG_SATURATED_")]
         keep_cols.extend(sat_cols)
         cat = cat[keep_cols]
-        if config.phot.aperture_catalog is not None:
+        # a number is a fixed diameter (_resolve_catalog_ap_radius_pix); only a name is a column
+        if isinstance(config.phot.aperture_catalog, str):
             cat[config.phot.aperture_catalog] = catalog[config.phot.aperture_catalog]
         return cat
 
@@ -6043,6 +6047,8 @@ class Pipeline:
                     ]
 
                     if isinstance(kernel, PSFRegionMap):
+                        # a copy: the map is the caller's, and is read again by later calls
+                        kernel = copy(kernel)
                         kernel.psfs = np.array([downsample_psf(psf, k) for psf in kernel.psfs])
                     else:
                         kernel = downsample_psf(kernel, k)
@@ -6211,7 +6217,7 @@ class Pipeline:
                 ras, decs = [], []
                 for s in scenes:
                     xy_mean = np.mean([t.position_original for t in s.templates], axis=0)
-                    if wcs[0] is not None:
+                    if wcs is not None and wcs[0] is not None:
                         ra, dec = wcs[0].wcs_pix2world([xy_mean], 0)[0]
                     else:
                         ra, dec = np.nan, np.nan
@@ -6327,7 +6333,13 @@ class Pipeline:
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]
             with self._phase("catalog update"):
-                err_pred = Templates.predicted_errors(templates, weights_i)
+                err_pred = Templates.predicted_errors(
+                    templates,
+                    # no weight map for this band: unit weights, as Scene.set_band
+                    # assumed for the solve
+                    weights_i if weights_i is not None
+                    else np.ones(images[ifilt].shape, dtype=np.float32),
+                )
 
             throughput = _filter_psf_throughput(
                 psfs[ifilt] if psfs is not None else None,

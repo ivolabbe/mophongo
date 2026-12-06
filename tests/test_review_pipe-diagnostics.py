@@ -116,3 +116,20 @@ def test_diagnose_sources_after_config_run_with_released_weight(tmp_path):
     fig, axes = pipe.diagnose_sources([source_id])
     assert axes.shape == (1, 8)
     plt.close(fig)
+
+
+# --------------------------------------------------------------------------
+# F142: diagnose_bright_sources picks the brightest fitted sources
+# --------------------------------------------------------------------------
+def test_diagnose_bright_sources_skips_unfitted_rows(monkeypatch):
+    """F142: rows with a NaN flux are not taken as the brightest."""
+    pipe = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    pipe.table = Table({
+        "id": [1, 2, 3, 4, 5, 6],
+        "flux_1": [5.0, np.nan, 10.0, np.nan, 1.0, 7.0],
+    })
+    picked: list[list[int]] = []
+    monkeypatch.setattr(pipe, "diagnose_sources",
+                        lambda ids, **_kwargs: picked.append(list(ids)))
+    pipe.diagnose_bright_sources(n=3)
+    assert picked == [[3, 6, 1]]

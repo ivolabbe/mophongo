@@ -6806,7 +6806,10 @@ class Pipeline:
             flux_column = f"flux_{ifilt}"
         if flux_column not in self.table.colnames:
             raise KeyError(f"{flux_column!r} not found in fitted catalog")
-        order = np.argsort(np.asarray(self.table[flux_column], dtype=float))[::-1]
+        flux = np.asarray(self.table[flux_column], dtype=float)
+        # unfitted rows hold NaN, which argsort puts last and the reversal first
+        good = np.flatnonzero(np.isfinite(flux))
+        order = good[np.argsort(flux[good])[::-1]]
         source_ids = [int(self.table["id"][idx]) for idx in order[: int(n)]]
         return self.diagnose_sources(source_ids, ifilt=ifilt, half_size=half_size, save=save)
 

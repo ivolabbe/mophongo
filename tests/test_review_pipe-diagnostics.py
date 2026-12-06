@@ -100,3 +100,19 @@ def test_refit_scene_restores_templates_and_reports_leakage(tmp_path):
     assert [id(t) for t in pipe.templates] == [id(t) for t in templates_before]
     assert dict(getattr(pipe, "native_pscales", {})) == pscales_before
     assert np.isfinite(res.leakage)
+
+
+# --------------------------------------------------------------------------
+# F141: diagnose_sources works in the session of a config-driven run
+# --------------------------------------------------------------------------
+def test_diagnose_sources_after_config_run_with_released_weight(tmp_path):
+    """F141: with the detection weight released, the run's templates are shown."""
+    pipe = _config_pipe(tmp_path)  # default extend_mode: psf_wings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pipe.run()
+    assert pipe._det_weight_released
+    source_id = int(pipe.table["id"][0])
+    fig, axes = pipe.diagnose_sources([source_id])
+    assert axes.shape == (1, 8)
+    plt.close(fig)

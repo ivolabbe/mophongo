@@ -6703,9 +6703,12 @@ class Pipeline:
         for row, source_id in enumerate(source_ids):
             try:
                 before, after, final = self._rebuild_source_stage_templates(source_id, ifilt=ifilt)
-            except Exception:
-                if self.input_templates is None:
+            except Exception as exc:
+                # a config-driven run released the detection weight the build
+                # schemes need, so show the templates the run kept instead
+                if self.input_templates is None and not getattr(self, "_det_weight_released", False):
                     raise
+                logger.info("source %d: showing the run's stored templates (%s)", source_id, exc)
                 before = self._snapshot_template(
                     self._template_for_source(self.templates_extracted.templates, source_id)
                 )

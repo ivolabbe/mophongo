@@ -333,7 +333,7 @@ def test_reconstruct_wcs_partial_fetch_still_writes_fetched_rows(
 
 
 # ---------------------------------------------------------------------------
-# F016: lw_detection_coadd
+# F016 and F190: lw_detection_coadd
 # ---------------------------------------------------------------------------
 
 
@@ -368,3 +368,29 @@ def test_lw_detection_coadd_keeps_source_position_for_even_and_odd_psfs(
     stamp = out["sci"][38:59, 38:59]
     xc, yc, _ = _moment_sigma(np.clip(stamp, 0.0, None))
     assert abs(xc + 38 - 48) < 0.05 and abs(yc + 38 - 48) < 0.05
+
+
+def test_lw_detection_coadd_ignores_nan_pixels() -> None:
+    """F190: a NaN input pixel is treated as zero weight instead of poisoning the coadd."""
+    truth = np.zeros((64, 64))
+    truth[32, 32] = 100.0
+    bands, target_psf = _coadd_bands(21, truth, sigmas=(1.5, 2.5))
+    kw = dict(target_psf=target_psf, target_index=1, method="wiener",
+              reg_grid=np.logspace(-5, -2, 8))
+
+    with_nan = [dict(b) for b in bands]
+    with_nan[0]["sci"] = bands[0]["sci"].copy()
+    with_nan[0]["sci"][10, 50] = np.nan
+    out_nan = utils.lw_detection_coadd(with_nan, **kw)
+
+    masked = [dict(b) for b in bands]
+    masked[0]["sci"] = bands[0]["sci"].copy()
+    masked[0]["sci"][10, 50] = 0.0
+    masked[0]["wht"] = bands[0]["wht"].copy()
+    masked[0]["wht"][10, 50] = 0.0
+    out_masked = utils.lw_detection_coadd(masked, **kw)
+
+    assert np.isfinite(out_nan["sci"]).all()
+    assert np.isfinite(out_nan["wht"]).all()
+    np.testing.assert_array_equal(out_nan["sci"], out_masked["sci"])
+    np.testing.assert_array_equal(out_nan["wht"], out_masked["wht"])

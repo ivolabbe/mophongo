@@ -2747,6 +2747,15 @@ def lw_detection_coadd(
         name = str(band.get("name", f"band{i}"))
         sci = _load_array(band["sci"])
         wht = _load_array(band["wht"])
+        # one NaN (e.g. outside the coverage of a resampled mosaic) would
+        # spread through the FFT convolution to every pixel: give it zero weight
+        bad = ~np.isfinite(sci) | ~np.isfinite(wht)
+        if bad.any():
+            logger.warning(
+                "band %s: %d non-finite pixels set to zero weight", name, int(bad.sum())
+            )
+            sci = np.where(bad, 0.0, sci).astype(sci.dtype, copy=False)
+            wht = np.where(bad, 0.0, wht).astype(wht.dtype, copy=False)
         psf = np.asarray(band["psf"], dtype=float)
         psf = psf / psf.sum()
 

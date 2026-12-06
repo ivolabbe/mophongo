@@ -423,6 +423,21 @@ def test_seeded_noise_differs_between_filters(tmp_path):
     np.testing.assert_array_equal(fits.getdata(paths["f770w"]["fits"]), fits.getdata(paths2["f770w"]["fits"]))
 
 
+def test_edge_skipped_source_is_invalid_in_that_filter(monkeypatch, tmp_path):
+    """F027: a source whose larger stamp crosses the mosaic edge in a
+    non-reference filter is not painted there, so its truth row must say
+    valid=False and flux=NaN for that filter."""
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p, p, p, p], "f1280w": [p, p, p, p]}, noise_seed=42)
+    paths = mock.write()
+    mock.inject_noise_all(paths)
+    monkeypatch.setattr(mm.MockMosaic, "get_filter_psf_radec", _fake_psf_at_source({"f770w": 26, "f1280w": 80}))
+    truth = _inject(mock, paths, np.array([[128.0, 128.0], [20.0, 128.0]]), ref_filter="f770w")
+    assert list(truth["valid_f770w"]) == [True, True]
+    assert list(truth["valid_f1280w"]) == [True, False]
+    assert np.isfinite(truth["flux_f1280w"][0]) and np.isnan(truth["flux_f1280w"][1])
+    painted = fits.getdata(paths["f1280w"]["truth_fits"])
+    assert painted[118:139, 10:31].sum() == 0.0
 
 
 

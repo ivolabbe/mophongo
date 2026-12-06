@@ -1338,6 +1338,7 @@ class MockMosaic:
                 y0, y1 = yi0[i], yi0[i] + sz
                 x0, x1 = xi0[i], xi0[i] + sz
                 if y0 < 0 or x0 < 0 or y1 > ny_f or x1 > nx_f:
+                    valid[filt][i] = False  # not painted in this filter
                     continue
                 unit_model = psfs[filt][i]
                 source_img = fluxes[i] * unit_model

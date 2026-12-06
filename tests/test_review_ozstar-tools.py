@@ -205,6 +205,19 @@ def test_push_arc_resends_tables_rewritten_in_place(arc: dict) -> None:
     assert "projects/test/run3/uds/uds_f770w/stamps/s1.fits" not in _sent(arc)
 
 
+def test_push_arc_compressed_push_resumes(arc: dict) -> None:
+    """F216: with COMPRESS=1 a resubmitted push skips files already stored as <name>.gz."""
+    first = _push(arc, COMPRESS="1")
+    assert first.returncode == 0, first.stderr
+    stamps = arc["arc"] / "uds" / "uds_f770w" / "stamps"
+    assert sorted(p.name for p in stamps.iterdir()) == ["s1.fits.gz", "s2.fits.gz"]
+
+    second = _push(arc, COMPRESS="1")
+    assert second.returncode == 0, second.stderr
+    resent = [f for f in _sent(arc) if "/stamps/" in f]
+    assert resent == [], f"resent on resume: {resent}"
+
+
 # ------------------------------------------------------------- constraints
 
 

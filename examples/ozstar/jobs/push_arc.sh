@@ -78,6 +78,12 @@ while read -r d; do
             >> "$TMP/remote.txt"
     fi
 done < "$TMP/dirs.txt"
+# With COMPRESS a file is stored as <name>.gz. List it under the local name as
+# well, or a resubmitted job finds none of them and starts over.
+if [[ $COMPRESS == 1 ]]; then
+    sed -n 's|\.gz$||p' "$TMP/remote.txt" > "$TMP/remote_gz.txt"
+    cat "$TMP/remote_gz.txt" >> "$TMP/remote.txt"
+fi
 sort -u -o "$TMP/remote.txt" "$TMP/remote.txt"
 echo "    $(wc -l < "$TMP/remote.txt") entries already on arc"
 

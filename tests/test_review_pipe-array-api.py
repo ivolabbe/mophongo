@@ -98,3 +98,18 @@ def test_numeric_aperture_catalog_is_a_fixed_diameter(field, value):
         by_number["ap_flux_catap_1"], by_column["ap_flux_catap_1"],
         rtol=1e-12, equal_nan=True,
     )
+
+
+# --------------------------------------------------------------------------
+# F002: weights are optional; a band without one is fitted with unit weights
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("which", ["omitted", "band_none"])
+def test_missing_weight_map_gives_unit_weight_errors(field, which):
+    """F002: no weight map for the fitted band returns a table, as unit weights."""
+    images = field[0]
+    unit = [None, np.ones(images[1].shape, dtype=np.float32)]
+    ref, _, _ = _run(field, weights=unit)
+    weights = None if which == "omitted" else [field[4][0].copy(), None]
+    table, _, _ = _run(field, weights=weights)
+    for col in ("flux_1", "err_1", "err_pred_1"):
+        np.testing.assert_allclose(table[col], ref[col], rtol=1e-6, err_msg=col)

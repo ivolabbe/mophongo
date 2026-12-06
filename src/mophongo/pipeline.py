@@ -6308,7 +6308,13 @@ class Pipeline:
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]
             with self._phase("catalog update"):
-                err_pred = Templates.predicted_errors(templates, weights_i)
+                err_pred = Templates.predicted_errors(
+                    templates,
+                    # no weight map for this band: unit weights, as Scene.set_band
+                    # assumed for the solve
+                    weights_i if weights_i is not None
+                    else np.ones(images[ifilt].shape, dtype=np.float32),
+                )
 
             throughput = _filter_psf_throughput(
                 psfs[ifilt] if psfs is not None else None,

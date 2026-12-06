@@ -296,3 +296,62 @@ def test_fit_polynomial_field_determined_fit_recovers_constant_shift():
     dx, dy = predict(np.array([[75.0, 75.0], [10.0, 140.0]]))
     np.testing.assert_allclose(dx, -0.3, atol=1e-12)
     np.testing.assert_allclose(dy, 0.4, atol=1e-12)
+
+
+# ---------------------------------------------------------------------------
+# F054: AstroMap reads its own snr_threshold and handles a missing SNR column
+# ---------------------------------------------------------------------------
+
+
+def _astromap_images():
+    """25 Gaussian sources on a grid, and the image shifted by (0.4, -0.3) px."""
+    from astropy.table import Table
+    from scipy.ndimage import shift as nd_shift
+
+    size = 151
+    grid = np.linspace(25.0, 125.0, 5)
+    xs, ys = (v.ravel() for v in np.meshgrid(grid, grid))
+    img = _paint((size, size), [(x, y, 100.0) for x, y in zip(xs, ys)], 2.0)
+    shifted = nd_shift(img, (-0.3, 0.4))
+    return img, shifted, Table({"x": xs, "y": ys}), (0.4, -0.3)
+
+
+def test_astromap_uses_its_snr_threshold():
+    """F054: AstroMap(snr_threshold=3) measures sources of SNR 4 instead of
+    applying _measure's own 5.0 and returning a zero field."""
+    from mophongo.astrometry import AstroMap
+
+    img, shifted, cat, (shx, shy) = _astromap_images()
+    cat["snr"] = 4.0
+    amap = AstroMap(order=0, snr_threshold=3.0)
+    amap.fit(img, shifted, cat)
+    assert len(amap.pos) == len(cat)
+    dx, dy = amap(np.array([[75.0, 75.0]]))
+    assert abs(dx[0] - shx) < 0.05 and abs(dy[0] - shy) < 0.05
+
+
+def test_astromap_without_snr_column_measures_all_and_leaves_catalog_alone():
+    """F054: a catalog with no SNR column is measured with unit weights, and
+    the caller's table does not gain an 'snr' column."""
+    from mophongo.astrometry import AstroMap
+
+    img, shifted, cat, (shx, shy) = _astromap_images()
+    amap = AstroMap(order=0)
+    amap.fit(img, shifted, cat)
+    assert cat.colnames == ["x", "y"]
+    assert len(amap.pos) == len(cat)
+    dx, dy = amap(np.array([[75.0, 75.0]]))
+    assert abs(dx[0] - shx) < 0.05 and abs(dy[0] - shy) < 0.05
+
+
+def test_astromap_warns_when_no_source_passes_the_cut(caplog):
+    """F054: a cut that no source passes leaves the zero field and says so."""
+    from mophongo.astrometry import AstroMap
+
+    img, shifted, cat, _ = _astromap_images()
+    cat["snr"] = 10.0
+    amap = AstroMap(order=0, snr_threshold=50.0)
+    with caplog.at_level(logging.WARNING, logger="mophongo.astrometry"):
+        amap.fit(img, shifted, cat)
+    assert len(amap.pos) == 0
+    assert any("no source" in r.getMessage() for r in caplog.records)

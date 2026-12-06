@@ -90,10 +90,15 @@ def staged_name(name: str) -> str:
 
 
 def catalog_key(version: str) -> tuple:
-    """Order catalogs by NIRCam version, then catalog number, a MIRI-added release first on a tie."""
+    """Order catalogs by NIRCam version, then catalog number, a MIRI-added release first on a tie.
+
+    The MIRI version comes last, so one catalog reissued against two MIRI
+    reductions orders by the reduction rather than by arc's listing order.
+    """
     parts = dict((p[0], p[1:]) for p in version.split("_"))
     num = tuple(int(x) for x in parts["v"].split("."))
-    return (tuple(int(x) for x in parts["n"].split(".")), num[:2], "m" in parts, num[2:])
+    miri = tuple(int(x) for x in parts.get("m", "0").split("."))
+    return (tuple(int(x) for x in parts["n"].split(".")), num[:2], "m" in parts, num[2:], miri)
 
 
 def newest(names: list[str], shape: tuple[str, ...]) -> str | None:

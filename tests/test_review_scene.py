@@ -211,3 +211,47 @@ def test_scene_plot_draws_shift_arrows_on_a_thin_scene():
         assert any(isinstance(c, Quiver) for c in axes[2].collections)
     finally:
         plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# F040: SparseFitter.add_flux_priors applies each prior to its own template
+# ---------------------------------------------------------------------------
+
+
+def _three_template_fitter():
+    from mophongo.fit import SparseFitter
+
+    shape = (60, 60)
+    pos = [(15.0, 30.0), (30.0, 30.0), (45.0, 30.0)]
+    tmpls = [_gauss_template(x, y, 2.0, k + 1, shape, half=8) for k, (x, y) in enumerate(pos)]
+    img = _paint(shape, [(x, y, 50.0) for x, y in pos], 2.0)
+    fitter = SparseFitter(tmpls, img, np.ones(shape))
+    return fitter, fitter.ata.diagonal().copy(), np.asarray(fitter.atb, float).copy()
+
+
+@pytest.mark.parametrize(
+    "idx, mu, sigma, diag_inc, atb_inc",
+    [
+        # one integer index, scalar prior
+        (np.array([2]), 1.0, 0.1, [0.0, 0.0, 100.0], [0.0, 0.0, 100.0]),
+        # a list is accepted, as the docstring's "integer indices" says
+        ([2], 1.0, 0.1, [0.0, 0.0, 100.0], [0.0, 0.0, 100.0]),
+        # values pair with indices in the order given
+        (np.array([1, 0]), np.array([10.0, 20.0]), np.array([1.0, 0.5]),
+         [4.0, 1.0, 0.0], [80.0, 10.0, 0.0]),
+        # boolean mask with per-template (length-n) values
+        (np.array([True, False, True]), np.array([1.0, 2.0, 3.0]), 1.0,
+         [1.0, 0.0, 1.0], [1.0, 0.0, 3.0]),
+        # boolean mask with per-selection (length-|sel|) values
+        (np.array([True, False, True]), np.array([5.0, 7.0]), np.array([1.0, 0.5]),
+         [1.0, 0.0, 4.0], [5.0, 0.0, 28.0]),
+    ],
+)
+def test_add_flux_priors_targets_the_selected_templates(idx, mu, sigma, diag_inc, atb_inc):
+    """F040: priors land on the templates named by ``idx``, whether ``idx``
+    is integer indices (array or list) or a boolean mask, and ``mu``/``sigma``
+    may be scalar, per-selection or per-template."""
+    fitter, d0, b0 = _three_template_fitter()
+    fitter.add_flux_priors(idx, mu, sigma)
+    np.testing.assert_allclose(fitter.ata.diagonal() - d0, diag_inc, atol=1e-9)
+    np.testing.assert_allclose(np.asarray(fitter.atb, float) - b0, atb_inc, atol=1e-9)

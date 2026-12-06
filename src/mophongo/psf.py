@@ -2121,7 +2121,8 @@ class EffectivePSF:
             self.eval_psf_type = "MIRI"
             psf_xy = self._interp_grid(epsf, filter, x, y).T
 
-        elif "NRC" in filter:
+        elif "NRC" in filter or filter in self.epsf_meta:
+            # a grid loaded by load_jwst_stdpsf has metadata, whatever its name
             self.eval_psf_type = "NRC"
             psf_xy = self._interp_grid(epsf, filter, x, y).T
         else:

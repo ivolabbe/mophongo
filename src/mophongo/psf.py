@@ -2679,8 +2679,8 @@ class DrizzlePSF:
         kernel : str, optional
             Drizzle kernel, used exactly as passed (see ``pixfrac``).
         wcs_slice : astropy.wcs.WCS, optional
-            Output WCS defining the stamp footprint; ``None`` uses the full
-            mosaic WCS.
+            Output WCS defining the stamp footprint, with ``pixel_shape`` set;
+            ``None`` uses the full mosaic WCS.
         get_extended : bool, optional
             Add the extended halo model if one is loaded for the filter.
         npix : int, optional
@@ -2699,6 +2699,8 @@ class DrizzlePSF:
         """
         if wcs_slice is None:
             wcs_slice = self.driz_wcs.copy()
+        if not hasattr(wcs_slice, "pscale"):
+            get_wcs_pscale(wcs_slice)  # drizzlepac reads output_wcs.pscale
 
         # default: adopt the filter pattern used to load the ePSF models
         if filter is None:

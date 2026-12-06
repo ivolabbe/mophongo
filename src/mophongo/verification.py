@@ -26,8 +26,8 @@ DEFAULT_WIENER_REG_GRID = np.array(
     [1e-6, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1],
     dtype=float,
 )
-DEFAULT_F444W_PATTERN = "STDPSF_NRC.._F444W_OS4_GRID1"
-DEFAULT_F770W_PATTERN = "STDPSF_MIRI_F770W_OS4_GRID1"
+DEFAULT_F444W_PATTERN = "STDPSF_NRC.._F444W_FOV4_GRID1_OS4"
+DEFAULT_F770W_PATTERN = "STDPSF_MIRI_F770W_FOV8_GRID1_OS4"
 DEFAULT_NIRCAM_LW_DETECTORS = ("NRCA5", "NRCB5")
 DEFAULT_MIRI_DETECTOR = ("MIRIM",)
 
@@ -471,6 +471,32 @@ def psf_centroid_info(psf: np.ndarray, prefix: str) -> dict[str, float]:
     }
 
 
+def _overlay_plane_per_region(overlay_keys: Iterable[int], n_regions: int, label: str) -> np.ndarray:
+    """Index of the first overlay region inside each of ``n_regions`` band regions.
+
+    Args:
+        overlay_keys: The band's region key (``psf_key_1`` or ``psf_key_2``)
+            of every overlay region, in overlay order.
+        n_regions: Number of regions of the band map (keys ``0..n-1``).
+        label: Band map name for the error message.
+
+    Raises:
+        ValueError: If a band region overlaps no region of the other band, so
+            no PSF was evaluated inside it.
+    """
+    keys = np.asarray(list(overlay_keys), dtype=int)
+    index = []
+    for key in range(int(n_regions)):
+        rows = np.flatnonzero(keys == key)
+        if rows.size == 0:
+            raise ValueError(
+                f"PSF region {key} of {label!r} overlaps no region of the other band; "
+                "no PSF was evaluated inside it"
+            )
+        index.append(int(rows[0]))
+    return np.asarray(index, dtype=int)
+
+
 def build_wiener_psf_maps(
     mock: Any,
     paths: dict[str, dict[str, Any]],
@@ -669,9 +695,20 @@ def build_wiener_psf_maps(
             }
         )
 
-    source_map.psfs = np.asarray(source_shapes)
-    target_map.psfs = np.asarray(target_shapes)
+    # The PSFs above are evaluated per overlay region; source_map and
+    # target_map index their own regions, so each gets the plane of an
+    # overlay region inside it.
+    source_map.psfs = np.asarray(source_shapes)[
+        _overlay_plane_per_region(kernel_map.regions["psf_key_1"], len(source_map.regions), source_map.name)
+    ]
+    target_map.psfs = np.asarray(target_shapes)[
+        _overlay_plane_per_region(kernel_map.regions["psf_key_2"], len(target_map.regions), target_map.name)
+    ]
     kernel_map.psfs = np.asarray(kernels)
+    # All three cubes are sampled on the source-band grid. Without the scale
+    # the maps keep the 1.0 "unknown" default and an encircled-energy
+    # aperture cannot be sized from them.
+    source_map.pscale = target_map.pscale = kernel_map.pscale = float(paths[source_filter]["pscale"])
     source_map.to_file(out_dir / f"prm_{source_filter}_psf.geojson")
     target_map.to_file(out_dir / f"prm_{target_filter}_psf.geojson")
     kernel_map.to_file(out_dir / f"prm_{source_filter}_wiener_kernel_{target_filter}.geojson")
@@ -1065,6 +1102,19 @@ def run_pipeline_extension_scenario(
     from mophongo.fit import FitConfig
     from mophongo.pipeline import Pipeline
 
+    # Built first, so a bad fit_overrides key fails before the detection step.
+    fit_kwargs: dict[str, Any] = dict(
+        reg_flux=0.0,
+        fit_astrometry_niter=int(fit_astrometry_niter),
+        fit_astrometry_joint=True,
+        astrom_minimum_snr=0.0,
+        scene_minimum_anchors=10,
+        phot={"aperture_diam": 0.5},
+        template_dilate_segmap=int(template_dilate_segmap),
+    )
+    fit_kwargs.update(fit_overrides or {})
+    config = FitConfig(**fit_kwargs)
+
     scenario_dir = Path(out_dir) / f"template_extension_{scenario}"
     scenario_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1093,17 +1143,6 @@ def run_pipeline_extension_scenario(
     wcs_444 = WCS(fits.getheader(sci_444))
     wcs_770 = WCS(fits.getheader(sci_770))
 
-    fit_kwargs: dict[str, Any] = dict(
-        reg_flux=0.0,
-        fit_astrometry_niter=int(fit_astrometry_niter),
-        fit_astrometry_joint=True,
-        astrom_minimum_snr=0.0,
-        scene_minimum_anchors=10,
-        phot={"aperture_diam": 0.5},
-        template_dilate_segmap=int(template_dilate_segmap),
-    )
-    fit_kwargs.update(fit_overrides or {})
-    config = FitConfig(**fit_kwargs)
     pipe = Pipeline(
         [img_444, img_444, img_770 - bg_770],
         segmap,
@@ -1283,7 +1322,10 @@ def run_pipeline_extension_scenario(
         max_scenes=scene_diagnostic_count,
     )
 
-    noise = float(np.nanmedian(1.0 / np.sqrt(ivar_770[ivar_770 > 0])))
+    # Residual in units of each pixel's own sigma, over covered pixels only:
+    # uncovered pixels (zero weight) would dilute the std by the covered
+    # fraction, or add model flux where nothing was observed.
+    covered = ivar_770 > 0
     ratio_1 = np.asarray(source_table["ratio_1"], dtype=float)[sel]
     ratio_2 = np.asarray(source_table["ratio_2"], dtype=float)[sel]
     pull_2 = np.asarray(source_table["pull_2_pred"], dtype=float)[sel]
@@ -1299,7 +1341,7 @@ def run_pipeline_extension_scenario(
         "p84_lo": float(np.nanpercentile(ratio_2, 84)),
         "pull_lo_median": float(np.nanmedian(pull_2)),
         "pull_lo_std": float(np.nanstd(pull_2)),
-        "resid_std_over_noise": float(np.nanstd(residual_native) / noise),
+        "resid_std_over_noise": float(np.nanstd(residual_native[covered] * np.sqrt(ivar_770[covered]))),
     }
     if f770w_position_shift_xy is not None:
         native_dx = float(f770w_position_shift_xy[0])
@@ -1392,8 +1434,6 @@ def save_diagnostic_image(
 
     import matplotlib.pyplot as plt
 
-    n_sources = len(np.unique(segmap[np.asarray(segmap) > 0])) if segmap is not None else 5
-    cov_img = np.eye(n_sources) * 0.1
     panels = [
         (0, 0, truth, "truth", "gray", diagnostic_lupton_norm(truth)),
         (0, 1, hires, "hires", "gray", diagnostic_lupton_norm(hires)),
@@ -1449,17 +1489,11 @@ def save_diagnostic_image(
     else:
         ax_stamp.axis("off")
 
+    # No covariance reaches this function; the panel used to show a
+    # placeholder 0.1 x identity under a covariance title.
     ax_cov = axes[1, 3]
-    vmax = np.abs(cov_img).max()
-    if vmax > 0:
-        im = ax_cov.imshow(cov_img, cmap="RdBu_r", origin="lower", vmin=-vmax, vmax=vmax)
-    else:
-        im = ax_cov.imshow(cov_img, cmap="gray", origin="lower")
-    ax_cov.set_title(f"Covariance Matrix ({cov_img.shape[0]}x{cov_img.shape[1]})")
-    ax_cov.set_xlabel("Source Index")
-    ax_cov.set_ylabel("Source Index")
-    cbar = fig.colorbar(im, ax=ax_cov, fraction=0.046, pad=0.04)
-    cbar.set_label("Covariance", rotation=270, labelpad=15)
+    ax_cov.axis("off")
+    ax_cov.text(0.5, 0.5, "covariance not available", ha="center", va="center", transform=ax_cov.transAxes)
 
     if caption:
         fig.text(0.01, 0.012, fill(caption, width=150), fontsize=8, ha="left", va="bottom")

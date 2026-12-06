@@ -166,6 +166,14 @@ def test_build_psfs_copies_are_identical() -> None:
 
 # --------------------------------------------------------- minerva/default.json (F106)
 
+def test_minerva_default_config_loads() -> None:
+    """F106: the tracked default config loads, fit block included."""
+    from mophongo.fit import FitConfig
+    from mophongo.pipeline import RunConfig
+
+    cfg = RunConfig.from_json(EXAMPLES / "minerva" / "default.json")
+    assert isinstance(FitConfig(**cfg.fit), FitConfig)
+
 
 # -------------------------------------------------- make_mmiri_catalog.py (F102)
 

@@ -280,7 +280,9 @@ For inspection, {meth}`~mophongo.scene.Scene.model_image` and
 {meth}`~mophongo.scene.Scene.residual` render the scene model and
 image-minus-model over the scene bounding box,
 {meth}`~mophongo.scene.Scene.shift_at` evaluates the applied shift at
-arbitrary positions by nearest-template lookup, and
+arbitrary positions by nearest-template lookup (it returns zeros until a
+{meth}`~mophongo.scene.Scene.solve` has rebuilt the scene's normal matrix
+itself, so not after the first pass on a scene from `generate_scenes`), and
 {meth}`~mophongo.scene.Scene.plot` draws the six-panel scene diagnostic
 (template, image, model, segmap, residual, color composite) with the fitted
 shift field as arrows on the model panel — see {doc}`diagnostics`. The

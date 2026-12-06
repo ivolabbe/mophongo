@@ -1963,7 +1963,8 @@ class Scene:
         if self.shifts is None or self.shift_basis is None or self.tree is None:
             return np.zeros_like(x), np.zeros_like(y)
 
-        # Ensure x, y are arrays
+        # Ensure x, y are arrays, remembering whether they were scalars
+        scalar = np.ndim(x) == 0 and np.ndim(y) == 0
         x = np.atleast_1d(x)
         y = np.atleast_1d(y)
 
@@ -1985,7 +1986,7 @@ class Scene:
                 shifts[i] = [0.0, 0.0]
 
         # If input was scalar, return scalars
-        if np.isscalar(x) and np.isscalar(y):
+        if scalar:
             return float(shifts[0, 0]), float(shifts[0, 1])
         return shifts[:, 0], shifts[:, 1]
 

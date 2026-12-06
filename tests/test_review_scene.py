@@ -143,3 +143,50 @@ def test_fitconfig_warns_that_non_joint_run_fits_no_shifts(caplog):
     with caplog.at_level(logging.WARNING, logger="mophongo.fit"):
         FitConfig(fit_astrometry_joint=False)
     assert any("fit_astrometry_joint" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# F049 / F151: a thin chain of coupled sources with a fitted shift field
+# ---------------------------------------------------------------------------
+
+
+def _thin_chain_scene(n: int = 20, spacing: float = 8.0):
+    """One scene of ``n`` sources in a row, 11 px tall and ~160 px wide, after
+    two joint flux+shift passes (the second rebuilds the scene's tree)."""
+    from mophongo.fit import FitConfig
+    from mophongo.scene import generate_scenes
+
+    sigma, half, yc = 2.5, 5, 15.0
+    xs = 15 + spacing * np.arange(n)
+    shape = (31, int(xs.max()) + 16)
+    rng = np.random.default_rng(0)
+    img = _paint(shape, [(x + 0.3, yc, 100.0) for x in xs], sigma)
+    img = (img + rng.normal(0.0, 0.01, shape)).astype(np.float32)
+    wht = np.full(shape, 1e4, np.float32)
+    seg = np.zeros(shape, np.int32)
+    for k, x in enumerate(xs):
+        seg[int(yc) - 2 : int(yc) + 3, int(x) - 2 : int(x) + 3] = k + 1
+    tmpls = [_gauss_template(x, yc, sigma, k + 1, shape, half=half) for k, x in enumerate(xs)]
+    scenes, _ = generate_scenes(tmpls, img, wht, minimum_bright=0)
+    assert len(scenes) == 1
+    scene = scenes[0]
+    cfg = FitConfig(astrom_isolation_thresh=0.0)
+    scene.set_band(img, wht, config=cfg)
+    scene.solve(config=cfg, apply_shifts=True)
+    scene.solve(config=cfg)
+    assert scene.shifts is not None and scene.tree is not None
+    return scene, img, seg
+
+
+def test_shift_at_returns_floats_for_scalar_input():
+    """F049: a scalar (x, y) gives two Python floats, as the code comment
+    promises, and array input still gives arrays of the same length."""
+    scene, _, _ = _thin_chain_scene()
+    x0, y0 = scene.templates[3].position_original
+    dx, dy = scene.shift_at(x0, y0)
+    assert type(dx) is float and type(dy) is float
+    np.testing.assert_allclose((dx, dy), scene.templates[3].shifted[:2])
+
+    dxa, dya = scene.shift_at(np.array([x0, x0 + 8.0]), np.array([y0, y0]))
+    assert dxa.shape == (2,) and dya.shape == (2,)
+    assert dxa[0] == dx and dya[0] == dy

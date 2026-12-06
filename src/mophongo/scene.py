@@ -1189,9 +1189,9 @@ def generate_scenes(
         fraction.
     minimum_bright : int, optional
         Minimum bright anchors per scene, forwarded to
-        :func:`merge_small_scenes`. Pass an integer (the pipeline passes
-        ``FitConfig.scene_minimum_anchors``): the ``None`` default is
-        forwarded unchanged and fails inside ``merge_small_scenes``.
+        :func:`merge_small_scenes`. The pipeline passes
+        ``FitConfig.scene_minimum_anchors``; the ``None`` default means 0,
+        which merges nothing.
     max_merge_radius : float
         The scene length scale in pixels (pipeline passes
         ``FitConfig.scene_max_merge_radius``, 1500 px). One limit, read three
@@ -1218,6 +1218,10 @@ def generate_scenes(
     import scipy.sparse as sp
     from .scene_fitter import build_normal as build_normal_tree
 
+    if len(templates) == 0:
+        return [], np.zeros(0, dtype=int)
+    if minimum_bright is None:
+        minimum_bright = 0
     if weight is None:
         weight = np.ones_like(image, dtype=np.float32)
 

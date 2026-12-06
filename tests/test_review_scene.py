@@ -1,0 +1,103 @@
+"""Regression tests for the scene group of the 2026-12-06 pre-release review.
+
+Covers `scene.py`, `scene_fitter.py`, `fit.py` and `astrometry.py`: crash
+guards on public helpers, input validation, and tests for solver branches the
+suite did not reach. Each test names its review finding in the docstring.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import sys
+
+import numpy as np
+import pytest
+import scipy.sparse as sp
+
+from mophongo.templates import Template
+
+
+def _gauss_template(
+    xc: float, yc: float, sigma: float, label: int, shape: tuple[int, int], half: int = 12
+) -> Template:
+    """Unit-sum Gaussian template on a ``(2 * half + 1)`` square stamp."""
+    n = 2 * half + 1
+    x0, y0 = int(round(xc)) - half, int(round(yc)) - half
+    yy, xx = np.mgrid[y0 : y0 + n, x0 : x0 + n]
+    g = np.exp(-0.5 * (((xx - xc) / sigma) ** 2 + ((yy - yc) / sigma) ** 2))
+    return Template.from_stamp(
+        (g / g.sum()).astype(np.float32), (x0, y0), (xc, yc), shape, label=label
+    )
+
+
+def _paint(
+    shape: tuple[int, int], sources: list[tuple[float, float, float]], sigma: float
+) -> np.ndarray:
+    """Image of unit-sum Gaussians ``(x, y, flux)``, unclipped."""
+    yy, xx = np.indices(shape)
+    img = np.zeros(shape, dtype=float)
+    for x, y, f in sources:
+        g = np.exp(-0.5 * (((xx - x) / sigma) ** 2 + ((yy - y) / sigma) ** 2))
+        img += f * g / (2 * np.pi * sigma**2)
+    return img
+
+
+def _lines_hit(func, marker: str, call) -> bool:
+    """Run ``call()`` and report whether the source line of ``func`` holding
+    ``marker`` was executed."""
+    src, start = inspect.getsourcelines(func)
+    target = start + next(i for i, line in enumerate(src) if marker in line)
+    fname = inspect.getsourcefile(func)
+    hit: list[int] = []
+
+    def tracer(frame, event, arg):
+        if frame.f_code.co_filename != fname:
+            return None
+        if event == "line" and frame.f_lineno == target:
+            hit.append(target)
+        return tracer
+
+    old = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        call()
+    finally:
+        sys.settrace(old)
+    return bool(hit)
+
+
+# ---------------------------------------------------------------------------
+# F034: generate_scenes on its own defaults and on an empty template list
+# ---------------------------------------------------------------------------
+
+
+def _two_isolated_sources():
+    shape = (120, 120)
+    img = _paint(shape, [(30.0, 30.0, 100.0), (80.0, 80.0, 100.0)], 2.0).astype(np.float32)
+    wht = np.ones(shape, np.float32)
+    tmpls = [_gauss_template(30, 30, 2.0, 1, shape), _gauss_template(80, 80, 2.0, 2, shape)]
+    return tmpls, img, wht
+
+
+def test_generate_scenes_runs_with_default_minimum_bright():
+    """F034: the documented call with defaults partitions two isolated sources
+    into two scenes instead of raising TypeError from merge_small_scenes."""
+    from mophongo.scene import generate_scenes
+
+    tmpls, img, wht = _two_isolated_sources()
+    scenes, labels = generate_scenes(tmpls, img, wht)
+    _, labels0 = generate_scenes(tmpls, img, wht, minimum_bright=0)
+    assert len(scenes) == 2
+    np.testing.assert_array_equal(labels, labels0)
+
+
+def test_generate_scenes_empty_template_list_returns_no_scenes():
+    """F034: an empty template list gives no scenes and an empty label array
+    instead of a ValueError from labels.max()."""
+    from mophongo.scene import generate_scenes
+
+    _, img, wht = _two_isolated_sources()
+    scenes, labels = generate_scenes([], img, wht, minimum_bright=1)
+    assert scenes == []
+    assert labels.shape == (0,)

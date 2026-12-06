@@ -2252,6 +2252,24 @@ def stamp_encircled_energy(
             # keep the per-stamp array aligned with the cube
             radii.append(np.nan)
 
+    # Encircled energy is absolute, so a stamp misses a fraction larger than
+    # the flux it holds inside r_circ (MIRI 4" stamps hold 0.85-0.92). Say so:
+    # the per-stamp r_ee is NaN there, and the scalar r_ee averages only the
+    # stamps that reach the fraction.
+    n_stamps = len(ee_circ)
+    n_miss = (
+        sum(1 for e in ee_circ if not e >= ee_fraction) if ee_fraction is not None else 0
+    )
+    if n_miss:
+        logger.warning(
+            'ee_fraction=%.3f is not enclosed within r_circ=%.3f" by %d of %d '
+            "stamps (inscribed circle holds %.4f to %.4f); %s",
+            ee_fraction, r_circ, n_miss, n_stamps, min(ee_circ), max(ee_circ),
+            "their per-stamp r_ee is NaN" if per_stamp
+            else "r_ee averages the stamps that enclose it" if n_miss < n_stamps
+            else "r_ee is NaN",
+        )
+
     if per_stamp:
         # one value per stamp, in cube order, for callers that need a per-region
         # lookup rather than a filter-level average

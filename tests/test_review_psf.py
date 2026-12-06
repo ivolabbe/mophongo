@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import OrderedDict
 
 import numpy as np
@@ -251,6 +252,30 @@ def test_stamp_encircled_energy_per_stamp_r_ee_aligned_with_cube():
     # the scalar mean over the stamps that reach the fraction is unchanged
     scalar = stamp_encircled_energy(cube, 0.04, ee_fraction=0.6)
     assert scalar["r_ee"] == pytest.approx(float(np.nanmean(per["r_ee"])))
+
+
+def test_stamp_encircled_energy_warns_with_the_count_of_stamps_that_miss(caplog):
+    """F056: stamps that miss ee_fraction are counted in a warning, not dropped silently."""
+    n = 15
+    reach = np.zeros((n, n))
+    reach[n // 2, n // 2] = 1.0
+    short = np.zeros((n, n))
+    short[n // 2, n // 2] = 0.5
+    short[0, 0] = 0.5  # corner: outside the inscribed circle
+    cube = np.stack([short, reach, short, reach])
+
+    for per_stamp in (True, False):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="mophongo.psf"):
+            stamp_encircled_energy(cube, 0.04, ee_fraction=0.6, per_stamp=per_stamp)
+        msgs = [r.getMessage() for r in caplog.records if r.name == "mophongo.psf"]
+        assert any("by 2 of 4 stamps" in m for m in msgs), msgs
+
+    # every stamp reaches 0.4: no warning
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mophongo.psf"):
+        stamp_encircled_energy(cube, 0.04, ee_fraction=0.4)
+    assert not [r for r in caplog.records if r.name == "mophongo.psf"]
 
 
 # ----------------------------------------------------------------------

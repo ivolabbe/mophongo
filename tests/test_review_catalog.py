@@ -88,3 +88,96 @@ def test_find_saturated_stars_returns_full_resolution_center(nbin: int) -> None:
     assert len(sat) == 1
     assert abs(float(sat["x"][0]) - x0) < 0.25
     assert abs(float(sat["y"][0]) - y0) < 0.25
+
+
+# ---------------------------------------------------------------------------
+# F178 / F118 Catalog defaults, private import, _deblend_label_info
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_default_columns_are_per_instance() -> None:
+    """F118: every Catalog shared the module-level DEFAULT_COLUMNS list."""
+    sci = np.zeros((8, 8), dtype=np.float32)
+    module_cols = list(mcat.DEFAULT_COLUMNS)
+    a = Catalog(sci, np.ones_like(sci))
+    a.default_columns.append("fwhm")
+    b = Catalog(sci, np.ones_like(sci))
+
+    assert "fwhm" not in b.default_columns
+    assert mcat.DEFAULT_COLUMNS == module_cols
+
+
+def test_catalog_import_does_not_need_private_photutils_default_columns() -> None:
+    """F118: importing mophongo.catalog required the private name
+    ``photutils.segmentation.catalog.DEFAULT_COLUMNS``, which it then overwrote.
+    """
+    src = str(Path(mophongo.__file__).resolve().parents[1])
+    code = (
+        "import photutils.segmentation.catalog as c\n"
+        "del c.DEFAULT_COLUMNS\n"
+        "import mophongo.catalog\n"
+    )
+    env = dict(os.environ, PYTHONPATH=src)
+    proc = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr[-400:]
+
+
+def _deblend_label_info_reference(final: np.ndarray, parent: np.ndarray) -> dict:
+    """The per-label implementation at 860fe2a, kept here as the reference."""
+    labels = np.unique(final)
+    labels = labels[labels > 0]
+    parent_by_label: dict[int, int] = {}
+    for label in labels:
+        parents = parent[final == label]
+        parents = parents[parents > 0]
+        if parents.size == 0:
+            parent_by_label[int(label)] = int(label)
+            continue
+        vals, counts = np.unique(parents, return_counts=True)
+        parent_by_label[int(label)] = int(vals[np.argmax(counts)])
+    child_counts: dict[int, int] = {}
+    for p in parent_by_label.values():
+        child_counts[p] = child_counts.get(p, 0) + 1
+    return {lbl: (p, child_counts[p], child_counts[p] > 1) for lbl, p in parent_by_label.items()}
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_deblend_label_info_matches_per_label_reference(seed: int) -> None:
+    """F178: the one-pass rewrite returns exactly the old per-label result,
+    including count ties (lowest parent wins) and labels without a parent.
+    """
+    rng = np.random.default_rng(seed)
+    final = rng.integers(0, 40, (60, 70))
+    parent = rng.integers(0, 6, (60, 70))
+    parent[final == 7] = 0  # a final label with no positive parent
+    final[:2, :2] = 99
+    parent[0, :2] = 3
+    parent[1, :2] = 5  # a 2-2 tie between parents 3 and 5
+
+    got = mcat._deblend_label_info(final, parent)
+
+    assert got == _deblend_label_info_reference(final, parent)
+    assert got[99][0] == 3 and got[7][0] == 7
+    no_parents = np.zeros_like(parent)
+    assert mcat._deblend_label_info(final, no_parents) == _deblend_label_info_reference(
+        final, no_parents
+    )
+
+
+def test_deblend_label_info_scales_with_pixels_not_labels() -> None:
+    """F178: one full-image mask per label made the cost pixels x labels
+    (about 20 s here at 860fe2a); a single pass takes well under a second.
+    """
+    n, block = 1024, 4
+    lab = np.arange((n // block) ** 2, dtype=np.int32).reshape(n // block, n // block) + 1
+    final = np.kron(lab, np.ones((block, block), dtype=np.int32))
+    parent = np.kron((lab + 1) // 2, np.ones((block, block), dtype=np.int32))
+
+    t0 = time.perf_counter()
+    info = mcat._deblend_label_info(final, parent)
+    elapsed = time.perf_counter() - t0
+
+    assert len(info) == lab.size and info[2] == (1, 2, True)
+    assert elapsed < 3.0, f"{elapsed:.2f} s for {lab.size} labels"

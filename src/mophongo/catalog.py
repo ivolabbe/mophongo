@@ -19,7 +19,6 @@ from photutils.segmentation import (
     detect_sources,
     SegmentationImage,
 )
-from photutils.segmentation.catalog import DEFAULT_COLUMNS
 from photutils.segmentation import deblend_sources
 from skimage.morphology import binary_dilation, dilation, disk  # , square
 from skimage.measure import label
@@ -835,15 +834,20 @@ def _deblend_label_info(
         return {int(label): (int(label), 1, False) for label in labels}
 
     parent_data = np.asarray(parent_segmap.data if isinstance(parent_segmap, SegmentationImage) else parent_segmap)
-    parent_by_label: dict[int, int] = {}
-    for label in labels:
-        parents = parent_data[final_data == label]
-        parents = parents[parents > 0]
-        if parents.size == 0:
-            parent_by_label[int(label)] = int(label)
-            continue
-        vals, counts = np.unique(parents, return_counts=True)
-        parent_by_label[int(label)] = int(vals[np.argmax(counts)])
+    # A label without a positive parent is its own parent. The others take
+    # their most frequent positive parent, the lowest one on a count tie,
+    # from one pass over the (final, parent) pixel pairs: a full-image mask
+    # per label made the cost pixels x labels.
+    parent_by_label: dict[int, int] = {int(label): int(label) for label in labels}
+    both = (final_data > 0) & (parent_data > 0)
+    pairs, counts = np.unique(
+        np.stack([final_data[both], parent_data[both]]), axis=1, return_counts=True
+    )
+    pairs = pairs[:, np.lexsort((pairs[1], -counts, pairs[0]))]
+    first = np.ones(pairs.shape[1], dtype=bool)  # first pair of each final label
+    first[1:] = pairs[0, 1:] != pairs[0, :-1]
+    for label, parent in zip(pairs[0, first].tolist(), pairs[1, first].tolist()):
+        parent_by_label[int(label)] = int(parent)
 
     child_counts: dict[int, int] = {}
     for parent in parent_by_label.values():
@@ -956,7 +960,7 @@ class Catalog:
     params: dict[str, float | int] = field(default_factory=dict)
     header: fits.Header | None = None
     wcs: WCS | None = None
-    default_columns: list[str] = field(default_factory=lambda: DEFAULT_COLUMNS)
+    default_columns: list[str] = field(default_factory=lambda: list(DEFAULT_COLUMNS))
 
     def __post_init__(self) -> None:
         defaults = {

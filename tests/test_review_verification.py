@@ -384,6 +384,23 @@ def test_diagnostic_image_has_no_placeholder_covariance_panel(monkeypatch, tmp_p
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "name, family",
+    [
+        ("f150w", "nircam_sw"),
+        ("f182m", "nircam_sw"),
+        ("f444w", "nircam_lw"),
+        ("f410m", "nircam_lw"),
+        ("f470n", "nircam_lw"),
+        ("f322w2", "nircam_lw"),
+        ("f300m", "nircam_lw"),
+        ("f770w", "miri"),
+        ("f1280w", "miri"),
+    ],
+)
+def test_family_of_parses_medium_narrow_and_w2_filters(name, family):
+    """F026: NIRCam medium, narrow and W2 filters are NIRCam, not MIRI."""
+    assert mm._family_of(name) == family
 
 
 

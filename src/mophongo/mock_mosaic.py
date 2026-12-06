@@ -27,6 +27,7 @@ from __future__ import annotations
 import dataclasses as _dc
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -409,10 +410,11 @@ def gaussian_blur_psf(
 
 # F0xx/F1xx ≤ 212 → SW, ≤ 480 → LW, else MIRI.
 def _family_of(filter_name: str) -> str:
-    """Map filter name (e.g. ``'f444w'``) to aperture-group key."""
+    """Map filter name (e.g. ``'f444w'``, ``'f410m'``, ``'f322w2'``) to aperture-group key."""
     name = filter_name.lower().strip()
-    if name.startswith("f") and name[1:].rstrip("w").isdigit():
-        num = int(name[1:].rstrip("w"))
+    m = re.match(r"f(\d{3,4})", name)
+    if m:
+        num = int(m.group(1))
         if num <= 212:
             return "nircam_sw"
         if num <= 480:

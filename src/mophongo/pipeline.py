@@ -1913,6 +1913,8 @@ class Pipeline:
         pixels, and caching would make a config edited between calls -- which
         is what the tests and any interactive session do -- silently inert.
         """
+        from astropy.io import fits
+
         filt = ""
         sci_lo = getattr(self.run_config, "sci_lo", None)
         if sci_lo and Path(sci_lo).exists():

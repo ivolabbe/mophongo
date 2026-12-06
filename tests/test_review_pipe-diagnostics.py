@@ -133,3 +133,24 @@ def test_diagnose_bright_sources_skips_unfitted_rows(monkeypatch):
                         lambda ids, **_kwargs: picked.append(list(ids)))
     pipe.diagnose_bright_sources(n=3)
     assert picked == [[3, 6, 1]]
+
+
+# --------------------------------------------------------------------------
+# F082: the FILTER card of sci_lo is read
+# --------------------------------------------------------------------------
+def test_filter_lo_reads_the_mosaic_header(tmp_path):
+    """F082: an empty filter_lo falls back to the FILTER card, and the blur follows."""
+    from mophongo.mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
+
+    sci_lo = tmp_path / "lo.fits"
+    header = fits.Header()
+    header["FILTER"] = "F770W"
+    fits.writeto(sci_lo, np.zeros((4, 4), dtype=np.float32), header)
+    pipe = pipeline.Pipeline.__new__(pipeline.Pipeline)
+    pipe.run_config = pipeline.RunConfig(
+        name="t", out_dir=str(tmp_path), sci_hi="hi.fits", segmap="seg.fits",
+        catalog="cat.fits", sci_lo=str(sci_lo), wht_lo="wht.fits",
+        csv_hi="hi.csv", csv_lo="lo.csv", filter_lo="",
+    )
+    assert pipe._filter_lo() == "f770w"
+    assert pipe._blur_fwhm() == DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC["f770w"]

@@ -335,6 +335,10 @@ def repair_image(
     suffix = "_repaired" if mode == "repair" else "_subtracted"
     sci_out = out_dir / f"{sci_path.stem}{suffix}.fits"
     wht_out = out_dir / f"{wht_path.stem}{suffix}.fits"
+    if sci_out == wht_out:
+        raise ValueError(
+            f"sci and wht outputs collide: {sci_out}; give the inputs different names"
+        )
     # Mode-specific names so a repair pass and a subtract pass in the
     # same directory do not overwrite each other's fit tables.
     csv_out = out_dir / f"{sci_path.stem}_saturate_{mode}.csv"
@@ -843,6 +847,11 @@ def flag_catalog(
 
     catalog_out = out_dir / f"{catalog_path.stem}{suffix}.fits"
     segmap_out = out_dir / f"{segmap_path.stem}{suffix}.fits"
+    if catalog_out == segmap_out:
+        raise ValueError(
+            f"catalog and segmap outputs collide: {catalog_out}; give the inputs "
+            "different names"
+        )
     log_out = out_dir / f"{catalog_path.stem}_{log_name}.csv"
     new_cat.write(catalog_out, overwrite=True)
     fits.writeto(

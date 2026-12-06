@@ -149,3 +149,34 @@ def test_flag_catalog_keeps_the_header_of_a_segmap_in_an_extension(tmp_path: Pat
     hdr = fits.getheader(out["segmap_out"])
     assert hdr.get("CRVAL1") == pytest.approx(34.5)
     assert WCS(hdr).has_celestial
+
+
+# ---------------------------------------------------------------------------
+# F024 output names that collide
+# ---------------------------------------------------------------------------
+
+
+def test_repair_image_refuses_colliding_output_names(tmp_path: Path) -> None:
+    """F024: sci/uds.fits and wht/uds.fits both became uds_repaired.fits, and the
+    weight map overwrote the repaired science image.
+    """
+    sci_path, wht_path = tmp_path / "sci" / "uds.fits", tmp_path / "wht" / "uds.fits"
+    dpsf = _write_pair(sci_path, wht_path)
+    with pytest.raises(ValueError, match="collide"):
+        repair_mod.repair_image(
+            sci_path, wht_path, dpsf=dpsf, psf_pattern="TEST", fwhm_pix=5.4,
+            out_dir=tmp_path / "out", min_buffer_snr=5.0,
+        )
+
+
+def test_flag_catalog_refuses_colliding_output_names(tmp_path: Path) -> None:
+    """F024: cat/uds.fits and seg/uds.fits both became uds_flagged.fits, and the
+    segmentation image overwrote the flagged catalog.
+    """
+    cat_path, seg_path = tmp_path / "cat" / "uds.fits", tmp_path / "seg" / "uds.fits"
+    fit, sci, stamp = _flag_inputs(cat_path, seg_path)
+    with pytest.raises(ValueError, match="collide"):
+        repair_mod.flag_catalog(
+            cat_path, seg_path, fit, sci=sci, psf_stamp=stamp, out_dir=tmp_path / "out",
+            diagnostic=False, sky_noise=0.01,
+        )

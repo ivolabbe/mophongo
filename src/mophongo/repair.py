@@ -941,6 +941,10 @@ def main(argv: list[str] | None = None) -> None:
 
     if bool(args.catalog) != bool(args.segmap):
         ap.error("--catalog and --segmap must be given together")
+    if args.catalog and args.mode == "subtract":
+        # the flag compares the star model with the repaired image; on the
+        # subtracted image real neighbors have no flux left
+        ap.error("--catalog needs --mode repair")
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

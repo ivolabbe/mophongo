@@ -211,3 +211,28 @@ def test_repair_star_returns_an_odd_cutout_of_the_requested_size(tmp_path: Path)
     sly, slx = out["slices"]
     assert out["sci"].shape == (101, 101)
     assert (sly.stop - sly.start, slx.stop - slx.start) == (101, 101)
+
+
+# ---------------------------------------------------------------------------
+# F112 CLI: --catalog with --mode subtract
+# ---------------------------------------------------------------------------
+
+
+def test_cli_refuses_catalog_flagging_in_subtract_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F112: the flag compares the star model with the repaired image; on the
+    subtracted image a real neighbor has zero flux and was flagged.
+    """
+
+    def _no_repair(*args, **kwargs):
+        raise AssertionError("repair_image ran; the CLI accepted --catalog with subtract")
+
+    monkeypatch.setattr(repair_mod, "repair_image", _no_repair)
+    argv = [
+        str(tmp_path / "sci.fits"), str(tmp_path / "wht.fits"), "--mode", "subtract",
+        "--catalog", str(tmp_path / "cat.fits"), "--segmap", str(tmp_path / "seg.fits"),
+    ]
+    with pytest.raises(SystemExit) as exc:
+        repair_mod.main(argv)
+    assert exc.value.code == 2

@@ -258,6 +258,43 @@ exit 0
 """
 
 
+def _bcgsub(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """Run a copy of run_bcgsub.sh for F770W with a stub python and DATA in tmp_path."""
+    here = tmp_path / "examples" / "uncovered"
+    here.mkdir(parents=True)
+    script = here / "run_bcgsub.sh"
+    script.write_text((EXAMPLES / "uncovered" / "run_bcgsub.sh").read_text())
+    py = tmp_path / "python"
+    py.write_text(PY_STUB)
+    py.chmod(0o755)
+    data = tmp_path / "my data"
+    (data / "A2744" / "m0.2").mkdir(parents=True)
+    (data / "A2744" / "m0.2" / "abell2744clu-80mas-f770w_wcs.csv").write_text("")
+    calls = tmp_path / "calls.txt"
+    proc = subprocess.run(["bash", str(script), "f770w"], cwd=tmp_path, capture_output=True,
+                          text=True, timeout=60,
+                          env={**os.environ, "PY": str(py), "DATA": str(data),
+                               "CALLS": str(calls), **env})
+    return proc, here, calls
+
+
+def test_run_bcgsub_passes_its_data_tree_to_the_config_generator(tmp_path: Path) -> None:
+    """F205: the configs are generated against $DATA, not the generator's built-in path."""
+    proc, _, calls = _bcgsub(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    gen = [ln for ln in calls.read_text().splitlines() if "make_uncover_configs.py" in ln]
+    assert gen and f"--data {tmp_path / 'my data'}" in gen[0]
+    assert "4 pieces fitted" in proc.stdout and "wrote " in proc.stdout
+
+
+def test_run_bcgsub_reports_a_failed_subtraction(tmp_path: Path) -> None:
+    """F205: a failing subtraction step says so and keeps its traceback in a log."""
+    proc, here, _ = _bcgsub(tmp_path, BCGSUB_FAIL="1")
+    assert proc.returncode != 0
+    assert "bcgsub_a2744_f770w_bcgfit.log" in proc.stderr
+    assert "ValueError: no bCG pieces" in (here / "bcgsub_a2744_f770w_bcgfit.log").read_text()
+
+
 # ------------------------------------------------------- example run scripts (F245)
 
 #: Script -> fixed aperture diameter it asks for, in arcsec.

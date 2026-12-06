@@ -218,6 +218,23 @@ def test_push_arc_compressed_push_resumes(arc: dict) -> None:
     assert resent == [], f"resent on resume: {resent}"
 
 
+def test_push_arc_fails_when_a_file_was_not_sent(arc: dict) -> None:
+    """F217: a file vcp could not deliver makes the job exit non-zero without PUSH_DONE."""
+    proc = _push(arc, VCP_FAIL="s1.fits")
+    assert "FAILED uds/uds_f770w/stamps/s1.fits" in proc.stderr
+    assert proc.returncode != 0
+    assert "PUSH_DONE" not in proc.stdout
+    assert "PUSH_INCOMPLETE" in proc.stderr
+
+
+def test_push_arc_clean_push_reports_done(arc: dict) -> None:
+    """F217 companion: a push where every file arrives still exits 0 with PUSH_DONE."""
+    proc = _push(arc)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.rstrip().endswith("PUSH_DONE")
+    assert (arc["arc"] / "uds" / "uds_f770w" / "stamps" / "s1.fits").exists()
+
+
 # ------------------------------------------------------------- constraints
 
 

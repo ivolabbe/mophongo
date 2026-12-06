@@ -138,6 +138,7 @@ export SRCDIR DEST TMP COMPRESS
 start=$SECONDS
 xargs -d '\n' -a "$TMP/missing.txt" -P "$JOBS" -I {} bash -c 'send_one "$@"' _ {} \
     | awk -v n="$n" '{c++; if (c % 25 == 0) printf "  %d/%d\n", c, n} END {printf "  %d/%d\n", c, n}'
+rc=${PIPESTATUS[0]}   # xargs: non-zero when any send_one gave up
 elapsed=$((SECONDS - start))
 printf "=== %d file(s), %.1f GB in %d min (%.1f MB/s)\n" \
     "$n" "$(echo "$bytes" | awk '{print $1/1073741824}')" "$((elapsed / 60))" \
@@ -147,4 +148,10 @@ printf "=== %d file(s), %.1f GB in %d min (%.1f MB/s)\n" \
 # read is no use there. vcp leaves 0600, so open group/other read afterwards.
 echo "=== opening read permission"
 vchmod o+r "$DEST" > /dev/null 2>&1 || true
+# A failed file must fail the job: sacct should not show COMPLETED over a
+# partial copy. Resubmitting sends only what is still missing.
+if [[ $rc -ne 0 ]]; then
+    echo "PUSH_INCOMPLETE: some files failed (FAILED lines above); resubmit to resume" >&2
+    exit 1
+fi
 echo PUSH_DONE

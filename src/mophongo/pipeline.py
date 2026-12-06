@@ -367,6 +367,9 @@ class RunConfig:
             if unknown:
                 raise ValueError(f"unknown psf config keys: {sorted(unknown)}")
             self.psf = PsfConfig(**self.psf)
+        # Check the fit block now: it is first used at the end of load_data,
+        # after the PSF maps, the kernels and the mosaic reads of a run.
+        _FitConfig(**self.fit)
 
     @classmethod
     def from_json(cls, path: str | Path) -> "RunConfig":
@@ -433,6 +436,9 @@ class RunConfig:
         """
         if not self.trial:
             return None
+        unknown = set(self.trial) - {"center", "radius", "margin"}
+        if unknown:
+            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         center = self.trial.get("center")
         radius = float(self.trial.get("radius") or 0.0)
         margin = float(self.trial.get("margin", 60.0))
@@ -443,9 +449,6 @@ class RunConfig:
                 'trial needs {"center": [ra, dec], "radius": <arcmin>}; '
                 f"got center={center!r}"
             )
-        unknown = set(self.trial) - {"center", "radius", "margin"}
-        if unknown:
-            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         return (float(center[0]), float(center[1])), radius, margin
 
 
@@ -468,9 +471,9 @@ def _check_nested_grids(
     and accepted.
 
     Raises:
-        ValueError: the lo-res origin is ``_NEST_TOL`` hi-res pixels or more
-            from the hi-res origin, or the shapes are not in the ratio of the
-            pixel scales.
+        ValueError: the lo-res origin or far corner is ``_NEST_TOL`` hi-res
+            pixels or more from the hi-res one, or the shapes are not in the
+            ratio of the pixel scales.
     """
     k = bin_factor_from_wcs(wcs_hi, wcs_lo)
     # lower-left corner of lo-res pixel (0, 0), as a hi-res pixel-edge offset
@@ -478,12 +481,21 @@ def _check_nested_grids(
     x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
     off = (float(x) + 0.5, float(y) + 0.5)
     worst = max(abs(off[0]), abs(off[1]))
+    # upper-right corner of the last lo-res pixel: a rotation, a scale that
+    # differs on the second axis or another projection keeps the first corner
+    # and the shape, and shows only here
+    ra, dec = wcs_lo.all_pix2world([[shape_lo[1] - 0.5, shape_lo[0] - 0.5]], 0)[0]
+    x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
+    far = (float(x) - (shape_hi[1] - 0.5), float(y) - (shape_hi[0] - 0.5))
     want = (shape_lo[0] * k, shape_lo[1] * k)
-    if worst >= _NEST_TOL or tuple(shape_hi) != want:
+    if (worst >= _NEST_TOL or max(abs(far[0]), abs(far[1])) >= _NEST_TOL
+            or tuple(shape_hi) != want):
         raise ValueError(
             f"sci_lo is not sci_hi binned by {k} from a common origin: its "
             f"first pixel starts {off[0]:+.2f}, {off[1]:+.2f} hi-res pixels "
-            f"(x, y) from the first hi-res pixel, and its shape {shape_lo} "
+            f"(x, y) from the first hi-res pixel, its last pixel ends "
+            f"{far[0]:+.2f}, {far[1]:+.2f} from the last hi-res pixel, "
+            f"and its shape {shape_lo} "
             f"times {k} is {want} against {tuple(shape_hi)}. The fit reads no "
             "offset between the two mosaics, so put them on one nested pair "
             "of grids first (crop or pad, without resampling)."
@@ -948,6 +960,11 @@ def source_version() -> str:
     clone's HEAD. Falls back to the package version alone where the source is
     not a git checkout (a wheel, a tarball), rather than failing a run over
     provenance.
+
+    In a checkout the release is its last ``v<N>`` tag: an editable install
+    keeps the version it was installed at in its metadata, which then names
+    older code. ``+dirty`` means a modified file in the package itself, not
+    anywhere in the repository.
     """
     import subprocess
     from importlib.metadata import PackageNotFoundError, version as pkg_version
@@ -964,6 +981,15 @@ def source_version() -> str:
             capture_output=True, text=True, timeout=5,
         )
         sha = proc.stdout.strip() if proc.returncode == 0 else ""
+        # git searches parent directories: a wheel in a virtualenv inside
+        # someone else's repository would report that repository's commit
+        tracked = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent),
+             "ls-files", "--error-unmatch", Path(__file__).name],
+            capture_output=True, text=True, timeout=5,
+        )
+        if tracked.returncode != 0:
+            sha = ""
     except Exception:  # noqa: BLE001 - provenance is not worth failing a run
         sha = ""
     dirty = ""
@@ -971,7 +997,17 @@ def source_version() -> str:
         try:
             proc = subprocess.run(
                 ["git", "-C", str(Path(__file__).resolve().parent),
-                 "status", "--porcelain", "-uno"],
+                 "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                release = proc.stdout.strip().removeprefix("v")
+        except Exception:  # noqa: BLE001 - a tagless clone keeps the metadata
+            pass
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(Path(__file__).resolve().parent),
+                 "status", "--porcelain", "-uno", "--", "."],
                 capture_output=True, text=True, timeout=5,
             )
             dirty = "+dirty" if proc.stdout.strip() else ""
@@ -2047,7 +2083,14 @@ class Pipeline:
         it is one epoch present and the rest missing.
         """
         cfg = self.run_config
-        kw = _psf_factory_kwargs(pattern)
+        try:
+            kw = _psf_factory_kwargs(pattern)
+        except ValueError:
+            # the parse only serves building missing grids; a grid on disk
+            # under another name (a library STDPSF) loads without it
+            if cfg.psf.autobuild:
+                raise
+            kw = {}
         fov = kw.get("fov_arcsec", cfg.psf.fov_arcsec)
         if fov is None:
             fov = self._existing_grid_fov(pattern)
@@ -2715,10 +2758,19 @@ class Pipeline:
         cfg = self.run_config
         wcs_hi = WCS(fits.getheader(cfg.sci_hi))
         wcs_lo = WCS(fits.getheader(cfg.sci_lo))
+        # The WCS comes from the primary header (here, in DrizzlePSF and for
+        # the residual) while _read_image takes the first 2-D HDU, so a
+        # multi-extension mosaic would get a blank WCS and a bin factor of 1.
+        for key, w in (("sci_hi", wcs_hi), ("sci_lo", wcs_lo)):
+            if w.array_shape is None:
+                raise ValueError(
+                    f"{key}: {getattr(cfg, key)} has no 2-D image in its primary "
+                    "HDU. Write the image plane of a multi-extension mosaic as a "
+                    "single-HDU file first."
+                )
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
-        if wcs_hi.array_shape and wcs_lo.array_shape:
-            _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the
@@ -2970,7 +3022,7 @@ class Pipeline:
             fit = asdict(_FitConfig(**self.run_config.fit))
         # drop settings of template build schemes this run did not use
         mode = fit.get("extend_mode", "default")
-        for prefix in {"wren": "classic_", "classic": "wren_"}.get(
+        for prefix in {"wren": ("classic_",), "classic": ("wren_",)}.get(
             mode, ("wren_", "classic_")
         ):
             fit = {k: v for k, v in fit.items() if not k.startswith(prefix)}

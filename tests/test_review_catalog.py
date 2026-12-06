@@ -300,3 +300,20 @@ def test_fit_psf_stamp_skips_nan_and_zero_sigma_pixels() -> None:
     sigma_zero[4, 4] = 0.0
     flux, chi2 = mcat.fit_psf_stamp(data, sigma_zero, psf)
     assert flux == pytest.approx(100.0, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# F052 plot_bg default nbin
+# ---------------------------------------------------------------------------
+
+
+def test_plot_bg_default_nbin_uses_catalog_nbin() -> None:
+    """F052: plot_bg() divided by the raw ``nbin=None`` argument (TypeError)."""
+    cat, _ = _one_star_catalog()
+    fig, ax = cat.plot_bg()
+    fig4, ax4 = cat.plot_bg(nbin=cat.nbin)
+    try:
+        assert ax[0].images[0].get_clim() == ax4[0].images[0].get_clim()
+    finally:
+        plt.close(fig)
+        plt.close(fig4)

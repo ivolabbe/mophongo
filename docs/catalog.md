@@ -180,8 +180,8 @@ default, so the flag changes the astrometry only once that option is on.
 by catalog `id` with its segmentation footprint overlaid, on a new figure
 when `ax=None`. {meth}`~mophongo.catalog.Catalog.plot_bg` is a four-panel
 diagnostic on a binned grid — image, segmentation overlay, fitted background,
-and background-subtracted noise-equalised image; pass `nbin` explicitly, as
-of this writing the documented `None` default raises `TypeError`.
+and background-subtracted noise-equalised image; `nbin=None` uses
+`Catalog.nbin`.
 
 ## Background and noise estimation
 

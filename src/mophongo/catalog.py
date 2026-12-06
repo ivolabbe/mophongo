@@ -1401,7 +1401,7 @@ class Catalog:
             seg_overlay = _mean_downsample(seg, nb) > 0.0
 
         # plot
-        v = float(np.std(s_bin)) * fac / nbin
+        v = float(np.std(s_bin)) * fac / nb
         fig, ax = plt.subplots(2, 2, figsize=figsize)
         ax = ax.flatten()
 

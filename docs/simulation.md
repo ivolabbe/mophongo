@@ -151,7 +151,9 @@ mosaic FITS stubs), {meth}`~mophongo.mock_mosaic.MockMosaic.inject_noise_all`
 sources and returns the truth table. Per-source flux is set from a
 log-uniform target SNR via the matched filter on the reference-filter
 weight map, and the same true flux is painted in every filter through
-{meth}`~mophongo.mock_mosaic.MockMosaic.get_filter_psf_radec`. Positions are
+{meth}`~mophongo.mock_mosaic.MockMosaic.get_filter_psf_radec`, unless
+`flux_ratio` gives a filter a fraction of it (e.g. `{"f444w": 0.05}` for
+templates fainter than the fitted band). Positions are
 rejection-sampled inside the valid drizzled-PSF coverage
 ({meth}`~mophongo.mock_mosaic.MockMosaic.sample_positions`); keyword options
 select the sampling footprint, explicit positions, per-filter position

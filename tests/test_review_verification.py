@@ -440,5 +440,24 @@ def test_edge_skipped_source_is_invalid_in_that_filter(monkeypatch, tmp_path):
     assert painted[118:139, 10:31].sum() == 0.0
 
 
+def test_flux_ratio_scales_the_painted_flux_and_truth_of_a_filter(monkeypatch, tmp_path):
+    """F200: ``flux_ratio`` paints a filter at a fixed fraction of the
+    reference-filter flux and records that flux in the truth table; the
+    default leaves every filter at the reference flux."""
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p, p], "f1280w": [p, p]}, noise_seed=42)
+    paths = mock.write()
+    mock.inject_noise_all(paths)
+    monkeypatch.setattr(mm.MockMosaic, "get_filter_psf_radec", _fake_psf_at_source({"f770w": 26, "f1280w": 26}))
+    xy = np.array([[100.0, 100.0], [160.0, 150.0]])
+    truth = _inject(mock, paths, xy, ref_filter="f770w", flux_ratio={"f1280w": 0.05})
+    np.testing.assert_allclose(truth["flux_f1280w"], 0.05 * truth["flux_f770w"], rtol=1e-6)
+    np.testing.assert_allclose(
+        truth["flux_aper_D070_f1280w"], 0.05 * truth["flux_aper_D070_f770w"], rtol=1e-5
+    )
+    painted = {f: fits.getdata(paths[f]["truth_fits"]).sum() for f in ("f770w", "f1280w")}
+    assert painted["f1280w"] == pytest.approx(0.05 * painted["f770w"], rel=1e-5)
+    with pytest.raises(ValueError, match="ref_filter"):
+        _inject(mock, paths, xy, ref_filter="f770w", flux_ratio={"f770w": 0.5})
 
 

@@ -1068,12 +1068,14 @@ class MockMosaic:
                              positions_radec: tuple[np.ndarray, np.ndarray] | None = None,
                              filter_position_offsets_pix: dict[str, tuple[float, float]] | None = None,
                              seed: int | None = None,
+                             flux_ratio: dict[str, float] | None = None,
                              ) -> "Table":
         """Inject ``n`` sources with log-uniform matched-filter SNR.
 
         Positions are sampled inside the ``ref_filter`` coverage; per-source flux
         is set from the matched filter on the ``ref_filter`` wht map, and the
-        same true flux is painted in every filter. When ``source_sigma_pix`` is
+        same true flux is painted in every filter (times ``flux_ratio`` where
+        given). When ``source_sigma_pix`` is
         non-zero, each point-source PSF is convolved with a circular Gaussian of
         that intrinsic size before SNR calibration and painting.
 
@@ -1089,6 +1091,10 @@ class MockMosaic:
             filter_position_offsets_pix: Per-filter ``(dx, dy)`` pixel offsets
                 applied when painting, for astrometric-recovery tests.
             seed: Random seed overriding ``noise_seed``.
+            flux_ratio: Per-filter flux as a fraction of the ``ref_filter``
+                flux, e.g. ``{"f444w": 0.05}`` for faint templates. Filters
+                not listed get the reference flux; the reference filter
+                itself cannot be listed.
 
         Returns:
             Truth table with ``id``/``ra``/``dec``, source-profile metadata,
@@ -1097,6 +1103,11 @@ class MockMosaic:
         """
         if ref_filter not in dpsfs:
             raise KeyError(f"ref_filter {ref_filter!r} not in dpsfs ({list(dpsfs)})")
+        ratio = dict(flux_ratio or {})
+        if ref_filter in ratio:
+            raise ValueError(
+                f"flux_ratio cannot scale the ref_filter {ref_filter!r}; its flux sets the SNR"
+            )
         _snr = snr_range if snr_range is not None else self.snr_range
         _apr = apertures_arcsec if apertures_arcsec is not None else self.apertures_arcsec
         rng = np.random.default_rng(seed if seed is not None else self.noise_seed)
@@ -1341,7 +1352,7 @@ class MockMosaic:
                     valid[filt][i] = False  # not painted in this filter
                     continue
                 unit_model = psfs[filt][i]
-                source_img = fluxes[i] * unit_model
+                source_img = fluxes[i] * ratio.get(filt, 1.0) * unit_model
                 sci[y0:y1, x0:x1] += source_img
                 truth_img[y0:y1, x0:x1] += source_img
                 model_records.append(
@@ -1378,7 +1389,7 @@ class MockMosaic:
             xi, yi = per_filter_xy[filt]
             truth[f"x_{filt}"] = xi.astype(np.float32)
             truth[f"y_{filt}"] = yi.astype(np.float32)
-            flux_filt = np.where(valid[filt], fluxes, np.nan).astype(np.float32)
+            flux_filt = np.where(valid[filt], fluxes * ratio.get(filt, 1.0), np.nan).astype(np.float32)
             truth[f"flux_{filt}"] = flux_filt
             truth[f"flux_{filt}"].unit = self.bunit
             pscale = paths[filt]["pscale"]

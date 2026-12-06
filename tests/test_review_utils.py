@@ -147,3 +147,46 @@ def test_circular_aperture_profile_plot_other_without_names() -> None:
     ax = a.plot_other(b)
     assert len(ax) == 3
     matplotlib.pyplot.close("all")
+
+
+# ---------------------------------------------------------------------------
+# F188: compare_psf_to_star(register_psf=True)
+# ---------------------------------------------------------------------------
+
+
+def test_compare_psf_to_star_registers_psf_onto_star(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F188: register_psf=True completes and moves the PSF onto the star.
+
+    The PSF must move by the measured centroid offset (star minus PSF), in x
+    for a star offset in x. The code measures both centroids with
+    centroid_quadratic in a box at the stamp center, so the offset it applies
+    is that estimate (1.13 px here for a 1.0 px offset), not the true one.
+    """
+    n = 61
+    c = (n - 1) / 2
+    psf = utils.gaussian(n, fwhm=4.0, x0=c, y0=c)
+    star = 100.0 * utils.gaussian(n, fwhm=4.2, x0=c + 1.0, y0=c)  # star +1 px in x
+
+    captured: dict[str, np.ndarray] = {}
+    orig_shift = scipy.ndimage.shift
+
+    def spy(arr: np.ndarray, s: object, *args: object, **kwargs: object) -> np.ndarray:
+        res = orig_shift(arr, s, *args, **kwargs)
+        captured["out"] = res
+        return res
+
+    monkeypatch.setattr(scipy.ndimage, "shift", spy)
+    utils.compare_psf_to_star(
+        star, psf, pixel_scale=0.04, Rnorm=0.5, clean=False,
+        register_psf=True, to_file=str(tmp_path / "cmp.png"),
+    )
+    matplotlib.pyplot.close("all")
+
+    offset = centroid_quadratic(star, xpeak=n // 2, ypeak=n // 2) - centroid_quadratic(
+        psf, xpeak=n // 2, ypeak=n // 2
+    )
+    assert offset[0] > 0.9 and abs(offset[1]) < 0.01
+    xr, yr, _ = _moment_sigma(captured["out"])
+    np.testing.assert_allclose([xr, yr], [c + offset[0], c + offset[1]], atol=0.02)

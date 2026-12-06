@@ -1619,7 +1619,8 @@ def compare_psf_to_star(
     # shift align PSF to cutout centroid
     psf_data = psf_data_in.copy()
     if register_psf:
-        from scipy.ndimage import shift
+        # imported under another name: ``shift`` is a parameter of this function
+        from scipy.ndimage import shift as _nd_shift
         from photutils.centroids import centroid_quadratic
 
         psf_xycen = centroid_quadratic(
@@ -1629,7 +1630,8 @@ def compare_psf_to_star(
             cutout_data, xpeak=cutout_data.shape[1] // 2, ypeak=cutout_data.shape[0] // 2
         )
         print("shifting by", cutout_xycen - psf_xycen)
-        psf_data = shift(psf_data, psf_xycen - cutout_xycen, order=3)
+        dxy = cutout_xycen - psf_xycen  # (dx, dy); ndimage.shift takes (dy, dx)
+        psf_data = _nd_shift(psf_data, (dxy[1], dxy[0]), order=3)
 
     # --- Scale PSF to data ---
     if Rnorm is None:

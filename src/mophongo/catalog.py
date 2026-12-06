@@ -1014,8 +1014,10 @@ class Catalog:
         """
         # Load sci and wht if they are file paths, force float32
         if isinstance(sci, (str, Path)):
-            sci_data = fits.getdata(sci).astype(np.float32)
-            header = fits.getheader(sci)
+            # header from the HDU that holds the pixels (an i2d mosaic has an
+            # empty primary HDU and the image in an extension)
+            sci_data, header = fits.getdata(sci, header=True)
+            sci_data = sci_data.astype(np.float32)
         else:
             sci_data = np.asarray(sci).astype(np.float32)
 

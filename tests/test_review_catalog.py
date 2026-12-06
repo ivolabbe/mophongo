@@ -181,3 +181,37 @@ def test_deblend_label_info_scales_with_pixels_not_labels() -> None:
 
     assert len(info) == lab.size and info[2] == (1, 2, True)
     assert elapsed < 3.0, f"{elapsed:.2f} s for {lab.size} labels"
+
+
+# ---------------------------------------------------------------------------
+# F014 Catalog.from_fits on a multi-extension file
+# ---------------------------------------------------------------------------
+
+
+def _tan_wcs(crval: tuple[float, float]) -> WCS:
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = list(crval)
+    w.wcs.crpix = [64.5, 64.5]
+    w.wcs.cdelt = [-1e-5, 1e-5]
+    return w
+
+
+@pytest.mark.parametrize("primary_wcs", [False, True])
+def test_from_fits_takes_header_from_the_image_hdu(tmp_path: Path, primary_wcs: bool) -> None:
+    """F014: pixels came from the first HDU with data and the header from the
+    primary HDU; an empty primary (JWST i2d layout) crashed, and a primary with
+    its own WCS gave wrong ra/dec.
+    """
+    sci = _gauss_image((128, 128), [(40.3, 50.2, 1.0), (90.6, 80.1, 0.6)])
+    wcs = _tan_wcs((34.5, -5.2))
+    primary = fits.PrimaryHDU(header=_tan_wcs((150.1, 2.2)).to_header() if primary_wcs else None)
+    path = tmp_path / "mosaic_i2d.fits"
+    fits.HDUList([primary, fits.ImageHDU(sci, header=wcs.to_header(), name="SCI")]).writeto(path)
+
+    cat = Catalog.from_fits(path, np.full(sci.shape, 1e6, dtype=np.float32))
+
+    assert len(cat.table) == 2
+    sky = wcs.pixel_to_world(np.asarray(cat.table["x"]), np.asarray(cat.table["y"]))
+    np.testing.assert_allclose(cat.table["ra"], sky.ra.deg, atol=1e-9)
+    np.testing.assert_allclose(cat.table["dec"], sky.dec.deg, atol=1e-9)

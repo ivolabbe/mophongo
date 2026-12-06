@@ -191,3 +191,22 @@ def test_write_outputs_of_a_restored_fit_refuses_before_writing(tmp_path: Path) 
         again.write_outputs()
     for p, data in zip(products, before):
         assert p.read_bytes() == data, p.name
+
+
+# --- F137 ---
+
+
+def test_scene_chi2_dof_does_not_depend_on_scene_plots(tmp_path: Path) -> None:
+    """F137: chi2_dof is computed when no scene figures are drawn.
+
+    With scene_plots off, run() dropped the scene weights before the scene
+    tables were written, and every chi2_dof came out NaN.
+    """
+    chi2 = {}
+    for plots in (True, False):
+        pipe = _mock_factory(tmp_path / f"plots_{plots}")(scene_plots=plots)
+        pipe.run()
+        chi2[plots] = np.asarray(pipe._scene_fit_table()["chi2_dof"], float)
+
+    assert np.isfinite(chi2[True]).all()
+    np.testing.assert_array_equal(chi2[False], chi2[True])

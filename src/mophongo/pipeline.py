@@ -6400,16 +6400,11 @@ class Pipeline:
                 weights=weights_i,
             )
 
-            # Last read of the band's inverse variance: the aperture errors
-            # above. Nothing after this point -- write_outputs -- touches it
-            # except the scene figures, so a run that draws none can drop it
-            # here already; write_outputs releases it for the rest, after the
-            # figures and before the stamps. Holding it through the aperture
-            # pass does not raise the peak: it was already alive next to the
-            # residual when the predicted errors were computed.
-            if not self._scene_pixels_needed():
-                weights_i = None
-                self._release_scene_weights(scenes)
+            # Last read of the band's inverse variance in run(): the aperture
+            # errors above. The scenes keep it for write_outputs, whose scene
+            # tables need it for chi2_dof (NaN without it) with or without
+            # scene figures; write_outputs releases it after the figures and
+            # before the stamps.
 
             self.residuals.append(res)
             #            self.fit.append(fitter)

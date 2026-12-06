@@ -80,8 +80,8 @@ def _decode_jwst_filename(name: str) -> tuple[str, str]:
 
 
 def _filter_from_path(path: str | os.PathLike) -> str:
-    """Extract the ``Fxxx[xM|W|N]`` filter token from a filename/path."""
-    m = _FILTER_TOKEN.search(str(path).lower())
+    """Extract the ``Fxxx[xM|W|N]`` filter token from a path's file name."""
+    m = _FILTER_TOKEN.search(Path(path).name.lower())
     if not m:
         raise ValueError(f"Filter token not found in '{path}'")
     return m.group(1).upper()

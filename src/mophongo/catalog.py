@@ -709,7 +709,7 @@ def _expand_remap(pos_xy, k):
     # center-of-pixel convention (pixel centers at integers)
     shift = (k - 1) / 2.0
     x, y = pos_xy
-    return (x + shift) * k, (y + shift) * k
+    return x * k + shift, y * k + shift
 
 
 def find_saturated_stars(
@@ -762,8 +762,8 @@ def find_saturated_stars(
 
     # catalog on the binned grid
     cat = SourceCatalog(sci_b, seg)
-    xb = np.asarray(cat.xcentroid.value, dtype=np.float32)
-    yb = np.asarray(cat.ycentroid.value, dtype=np.float32)
+    xb = np.atleast_1d(np.asarray(cat.xcentroid, dtype=np.float32))
+    yb = np.atleast_1d(np.asarray(cat.ycentroid, dtype=np.float32))
 
     # min over ncen×ncen around each centroid (on binned weight map)
     if ncen is None or ncen < 1:

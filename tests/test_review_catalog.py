@@ -62,3 +62,29 @@ def test_calibrate_ivar_with_bg_median_returns_finite_maps() -> None:
 
     assert ivar.shape == sci.shape and bg.shape == sci.shape
     assert np.all(np.isfinite(ivar)) and np.all(np.isfinite(bg))
+
+
+# ---------------------------------------------------------------------------
+# F011 find_saturated_stars
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("nbin", [2, 4, 8])
+def test_find_saturated_stars_returns_full_resolution_center(nbin: int) -> None:
+    """F011: centroids were read with ``.value`` (AttributeError) and mapped
+    back to full resolution with ``(x + (k-1)/2) * k``, off by ``(k-1)**2/2``.
+    """
+    x0, y0 = 203.5, 147.5  # a binned-pixel center or edge for nbin 2, 4, 8
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[:384, :384]
+    r2 = (xx - x0) ** 2 + (yy - y0) ** 2
+    sci = (5000.0 * np.exp(-0.5 * r2 / 12.0**2) + rng.normal(0, 1, r2.shape)).astype(np.float32)
+    wht = np.ones_like(sci)
+    wht[r2 < 14.0**2] = 0.0  # saturated core
+
+    tab = mcat.find_saturated_stars(sci, wht, nbin=nbin)
+
+    sat = tab[np.asarray(tab["sat_flag"], dtype=bool)]
+    assert len(sat) == 1
+    assert abs(float(sat["x"][0]) - x0) < 0.25
+    assert abs(float(sat["y"][0]) - y0) < 0.25

@@ -2736,10 +2736,19 @@ class Pipeline:
         cfg = self.run_config
         wcs_hi = WCS(fits.getheader(cfg.sci_hi))
         wcs_lo = WCS(fits.getheader(cfg.sci_lo))
+        # The WCS comes from the primary header (here, in DrizzlePSF and for
+        # the residual) while _read_image takes the first 2-D HDU, so a
+        # multi-extension mosaic would get a blank WCS and a bin factor of 1.
+        for key, w in (("sci_hi", wcs_hi), ("sci_lo", wcs_lo)):
+            if w.array_shape is None:
+                raise ValueError(
+                    f"{key}: {getattr(cfg, key)} has no 2-D image in its primary "
+                    "HDU. Write the image plane of a multi-extension mosaic as a "
+                    "single-HDU file first."
+                )
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
-        if wcs_hi.array_shape and wcs_lo.array_shape:
-            _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the

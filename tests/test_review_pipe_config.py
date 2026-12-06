@@ -239,3 +239,84 @@ def test_save_config_snapshot_keeps_every_setting_but_the_other_scheme(
     assert sorted(want - set(snap)) == []
     assert set(snap) == want
     assert {k: snap[k] for k in fit} == fit
+
+
+# --- F013 ---
+
+_NH13, _NL13 = 64, 32
+
+
+def _stage_mosaics(root: Path, mef: bool, displaced: bool) -> Path:
+    """Nested (or displaced) hi/lo mosaics plus segmap, weights and catalog."""
+    root.mkdir()
+    s = 0.04 / 3600.0
+
+    def header(crpix: list[float], scale: float) -> fits.Header:
+        w = WCS(naxis=2)
+        w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        w.wcs.crval = [34.0, -5.0]
+        w.wcs.crpix = crpix
+        w.wcs.cdelt = [-scale, scale]
+        return w.to_header()
+
+    def write(name: str, data: np.ndarray, hdr: fits.Header) -> str:
+        path = root / name
+        if mef:  # a JWST i2d layout: empty primary, image in extension 1
+            fits.HDUList([fits.PrimaryHDU(),
+                          fits.ImageHDU(data, hdr, name="SCI")]).writeto(path)
+        else:
+            fits.writeto(path, data, hdr)
+        return str(path)
+
+    rng = np.random.default_rng(1)
+    yy, xx = np.indices((_NH13, _NH13))
+    pos = [(16, 16), (16, 48), (48, 16), (48, 48)]  # (y, x), hi-res
+    hi = rng.normal(0, 1e-3, (_NH13, _NH13)).astype(np.float32)
+    seg = np.zeros((_NH13, _NH13), np.int32)
+    for i, (y, x) in enumerate(pos, start=1):
+        r = np.hypot(yy - y, xx - x)
+        hi += np.exp(-0.5 * (r / 2.0) ** 2).astype(np.float32)
+        seg[r <= 4] = i
+    lo = hi.reshape(_NL13, 2, _NL13, 2).sum(axis=(1, 3)).astype(np.float32)
+    h_hi = header([_NH13 / 2 + 0.5, _NH13 / 2 + 0.5], s)
+    crpix_lo = (_NH13 / 2 + 1.0) / 2  # nested: (crpix_hi + 0.5) / 2
+    # displaced: 10 lo-res pixels, 20 hi-res pixels
+    h_lo = header([crpix_lo + (10.0 if displaced else 0.0), crpix_lo], 2 * s)
+    ra, dec = WCS(h_hi).all_pix2world([p[1] for p in pos], [p[0] for p in pos], 0)
+    Table({"id": np.arange(1, 5), "x": [float(p[1]) for p in pos],
+           "y": [float(p[0]) for p in pos], "ra": ra, "dec": dec}).write(
+        root / "cat.fits")
+    cfg = {
+        "name": "mosaics", "out_dir": str(root / "out"),
+        "sci_hi": write("hi.fits", hi, h_hi),
+        "wht_hi": write("hi_wht.fits", np.full_like(hi, 1e6), h_hi),
+        "segmap": write("seg.fits", seg, h_hi),
+        "catalog": str(root / "cat.fits"),
+        "sci_lo": write("lo.fits", lo, h_lo),
+        "wht_lo": write("lo_wht.fits", np.full_like(lo, 1e4), h_lo),
+        "csv_hi": str(root / "hi_wcs.csv"), "csv_lo": str(root / "lo_wcs.csv"),
+        "repair_saturated": False,
+    }
+    (root / "run.json").write_text(json.dumps(cfg))
+    return root / "run.json"
+
+
+def test_load_data_refuses_a_mosaic_without_a_primary_image(tmp_path: Path) -> None:
+    """F013: a multi-extension mosaic is refused instead of fitted blind.
+
+    The WCS came from the empty primary header while the pixels came from
+    the first image extension, so the nested-grid check was skipped and a
+    lo-res mosaic displaced by 20 hi-res pixels loaded with a blank WCS.
+    """
+    run = _stage_mosaics(tmp_path / "mef", mef=True, displaced=True)
+    with pytest.raises(ValueError, match="primary HDU"):
+        Pipeline.from_config(run).load_data(kernels=False)
+
+
+def test_load_data_accepts_nested_single_hdu_mosaics(tmp_path: Path) -> None:
+    """F013 control: single-HDU nested mosaics still load with bin factor 2."""
+    from mophongo.utils import bin_factor_from_wcs
+
+    run = _stage_mosaics(tmp_path / "single", mef=False, displaced=False)
+    pipe = Pipeline.from_config(run).load_data(kernels=False)
+    assert bin_factor_from_wcs(pipe.wcs[0], pipe.wcs[1]) == 2

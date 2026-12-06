@@ -1322,7 +1322,7 @@ class SceneRefit:
 
         outside = [t for t in (getattr(self.pipeline, "templates", None) or [])
                    if int(t.id) not in set(int(i) for i in self.ids)
-                   and _bbox_overlaps(getattr(t, "bbox_original", None), self.variant.bbox)]
+                   and _bbox_overlaps(getattr(t, "bbox", None), self.variant.bbox)]
         if not outside:
             return float("nan")
         members = list(self.variant.templates)
@@ -1836,6 +1836,10 @@ class Pipeline:
             "templates_extracted": getattr(self, "templates_extracted", None),
             "templates_extended": getattr(self, "templates_extended", None),
             "extend_mode": getattr(self, "extend_mode", None),
+            # _convolved_templates also rebinds these: the fit's lo-band
+            # templates, and the native scale read off the rebound WCS
+            "templates": getattr(self, "templates", None),
+            "native_pscales": dict(getattr(self, "native_pscales", {})),
         }
         try:
             cat_ids = np.asarray(self.catalog["id"], int)
@@ -1891,8 +1895,9 @@ class Pipeline:
             if snapshot["weights"] is not None:
                 self.weights = snapshot["weights"]
             self.fit_bin_factors = snapshot["fit_bin_factors"]
+            self.native_pscales = snapshot["native_pscales"]
             for key in ("tmpls", "templates_extracted", "templates_extended",
-                        "extend_mode"):
+                        "extend_mode", "templates"):
                 if snapshot[key] is not None:
                     setattr(self, key, snapshot[key])
 

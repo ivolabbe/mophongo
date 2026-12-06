@@ -77,14 +77,15 @@ def _detect_telescope(filename: str) -> str:
 # Date selection
 # ──────────────────────────────────────────────────────────────────────────
 def _modal_mjd(mjd: np.ndarray, span: float = 5.0) -> float:
-    """Centre of the densest ``span``-day window in ``mjd``."""
+    """Median MJD of the frames in the densest ``span``-day window in ``mjd``."""
     arr = np.sort(np.asarray(mjd, dtype=float))
     best_cnt, best_i = 0, 0
     for i, v in enumerate(arr):
         cnt = np.searchsorted(arr, v + span) - i
         if cnt > best_cnt:
             best_cnt, best_i = cnt, i
-    return float(arr[best_i] + span / 2)
+    # the window starts at an observation, so its midpoint lies after the data
+    return float(np.median(arr[best_i:best_i + best_cnt]))
 
 
 def _cluster_mjds(mjd: np.ndarray, delta_day: float = 2.0) -> list[float]:
@@ -124,7 +125,7 @@ def dates_from_csv(
     mode
         One of:
 
-        * ``'modal'``  -- centre of densest ``span``-day window (1 date)
+        * ``'modal'``  -- median of the frames in the densest ``span``-day window (1 date)
         * ``'median'`` / ``'mean'`` -- summary statistic (1 date)
         * ``'cluster'`` -- minimum number of dates such that every frame is
           within ``delta_day`` of some date (greedy 1-D interval cover)
@@ -181,6 +182,7 @@ def _build_and_save(job: dict) -> str:
 
     backend = BACKENDS[job["telescope"]]
     grid = backend.build(**job["build"])
+    Path(job["outpath"]).parent.mkdir(parents=True, exist_ok=True)  # as _save does
     write_stdpsf(job["outpath"], grid, overwrite=job["overwrite"], verbose=False)
     return job["outpath"]
 
@@ -310,11 +312,12 @@ class PSFFactory:
         use_detsampled_psf: bool | None = None,
         mjd: float | None = None,
         fov_arcsec: float | None = None,
+        oversample: int | None = None,
     ) -> str:
         """Build canonical PSF filename.
 
         Order:
-        ``{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS4|DET}.fits``.
+        ``{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS<N>|DET}.fits``.
         The MJD slot sits between the physical-identity prefix
         (project/detector/filter/epoch) and the sampling tail
         (FOV / grid layout / oversampling factor). Stripping ``_MJD\\d+``
@@ -325,7 +328,8 @@ class PSFFactory:
         """
         n = num_psfs if num_psfs is not None else self.num_psfs
         det_samp = use_detsampled_psf if use_detsampled_psf is not None else self.use_detsampled_psf
-        sampling = "DET" if det_samp else "OS4"
+        os_ = oversample if oversample is not None else self.oversample
+        sampling = "DET" if det_samp else f"OS{int(os_)}"
         fov = fov_arcsec if fov_arcsec is not None else self.fov_arcsec
         if fov is None:
             # unset means stpsf's own pixel-based default, which is a field of
@@ -385,9 +389,12 @@ class PSFFactory:
         )
 
         if save:
+            if isinstance(date, str):  # ISO date, as the docstring allows
+                date = Time(date)
             mjd = float(date.mjd) if isinstance(date, Time) else (float(date) if date is not None else None)
             self._save(grid, detector=detector or instrument, filt=filter,
-                       num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd)
+                       num_psfs=n, use_detsampled_psf=det_samp, mjd=mjd,
+                       oversample=os_, fov_arcsec=fov)
         return grid
 
     # ── high-level: drive everything from a CSV listing ───────────────
@@ -481,7 +488,8 @@ class PSFFactory:
         for det in det_list:
             for mjd in mjds:
                 outpath = self._outpath(detector=det, filt=filt, num_psfs=n,
-                                        use_detsampled_psf=det_samp, mjd=mjd)
+                                        use_detsampled_psf=det_samp, mjd=mjd,
+                                        oversample=os_, fov_arcsec=fov)
                 if save and outpath is not None and outpath.exists() and not self.overwrite:
                     logger.info("Skipping existing %s", outpath)
                     continue
@@ -496,6 +504,9 @@ class PSFFactory:
             import multiprocessing as mp
             from concurrent.futures import ProcessPoolExecutor
 
+            if self.outdir is None:
+                # the pool only writes files; without outdir it would write "None"
+                raise ValueError("PSFFactory.from_csv: save=True with workers > 1 needs outdir")
             workers = min(workers, len(jobs))
             logger.info("building %d grid(s) on %d worker(s)", len(jobs), workers)
             # serially, so the pool does not race on the same OPD download
@@ -539,7 +550,8 @@ class PSFFactory:
             grids.append(grid)
             if save:
                 self._save(grid, detector=det, filt=filt, num_psfs=n,
-                           use_detsampled_psf=det_samp, mjd=mjd)
+                           use_detsampled_psf=det_samp, mjd=mjd, oversample=os_,
+                           fov_arcsec=fov)
         return grids
 
     # ── internals ──────────────────────────────────────────────────────

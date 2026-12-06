@@ -1119,13 +1119,28 @@ class PSF:
         if search_boxsize is None:
             x_cen, y_cen = position_pix
         else:
+            # Centroid on a local crop, as get_driz_cutout does: on the full
+            # image centroid_quadratic returns NaN at large pixel indices.
+            half = int(max(np.max(search_boxsize), np.max(fit_boxsize))) + 2
+            xi = int(round(float(position_pix[0])))
+            yi = int(round(float(position_pix[1])))
+            x0, y0 = max(0, xi - half), max(0, yi - half)
+            local = data[y0:yi + half + 1, x0:xi + half + 1]
             x_cen, y_cen = centroid_quadratic(
-                data,
-                xpeak=position_pix[0],
-                ypeak=position_pix[1],
+                local,
+                xpeak=position_pix[0] - x0,
+                ypeak=position_pix[1] - y0,
                 fit_boxsize=fit_boxsize,
                 search_boxsize=search_boxsize,
             )
+            if np.isfinite(x_cen) and np.isfinite(y_cen):
+                x_cen, y_cen = x_cen + x0, y_cen + y0
+            else:
+                logger.warning(
+                    "centroid_quadratic returned NaN; using the supplied position %s",
+                    position_pix,
+                )
+                x_cen, y_cen = position_pix
         if verbose:
             if search_boxsize is not None:
                 print(f"original position: ({position_pix})")

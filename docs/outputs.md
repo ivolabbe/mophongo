@@ -114,18 +114,18 @@ copied through.
 `flag_astrom_<i>`
 : The scene-level astrometry verdict, inherited by every source fitted in
   that scene: `0` when the scene's shifts converged, `1` when it was still
-  moving after `FitConfig.fit_astrometry_niter` passes, `-1` where no shift
-  was fitted: sources with no template, scenes with no member passing the
-  anchor cuts, scenes of saturated templates (unless
-  `FitConfig.astrom_saturated_shift` is set), and flux-only runs. `miri_flag`
-  bit 1 of the value-added catalogs is set for every value other than `0`.
-  Convergence is a property of the scene (all its members came
+  moving after `FitConfig.fit_astrometry_niter` passes, `-1` for sources with
+  no template. Convergence is a property of the scene (all its members came
   out of the same solve/apply passes), so a `1` marks the whole group whose
   positions, and therefore fluxes, are the last iterate rather than a
   converged solution. The run logs a warning naming the worst offenders,
   `<name>_scene_catalog.csv` carries the same verdict per scene, and the
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
+  `-1` also marks scenes with no member passing the anchor cuts, scenes of
+  saturated templates (unless `FitConfig.astrom_saturated_shift` is set) and
+  flux-only runs: no shift was fitted there. `miri_flag` bit 1 of the
+  value-added catalogs is set for every value other than `0`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from

@@ -67,12 +67,16 @@ def _floats(tab: Table, name: str) -> np.ndarray:
 
 
 def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Median positive weight in a 9 x 9 box at each pixel (x, y), over the map's 99th percentile.
+    """Mean positive weight in a 9 x 9 box at each pixel (x, y), over the map's 99th percentile.
 
-    The definition of the SUPER catalogs' ``w_`` columns (aperpy ``SRC_MEDWHT /
-    MAX_WHT``). Zero where the box holds no positive weight or the position is
-    not finite; NaN where the pixel is off the map. Non-finite pixels of the map
-    (inf, NaN) are ignored, in the box and in the percentile.
+    The definition of the SUPER catalogs' ``w_`` columns, so that every ``w_``
+    column of a catalog means the same thing: the inverse variance (1/err**2) at
+    the source relative to the map's maximum, taken as its 99th percentile
+    (aperpy ``SRC_MEDWHT / MAX_WHT``; despite its name, aperpy stores the box
+    *mean* in ``SRC_MEDWHT``, source_extract.py). Values slightly above 1 occur
+    in the SUPER catalogs too. Zero where the box holds no positive weight or the
+    position is not finite; NaN where the pixel is off the map. Non-finite pixels
+    of the map (inf, NaN) are ignored, in the box and in the percentile.
     """
     top = float(np.percentile(wht[np.isfinite(wht) & (wht > 0)], 99))
     out = np.zeros(len(x))
@@ -89,7 +93,7 @@ def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
         box = wht[max(iy - BOX, 0):min(iy + BOX + 1, ny), max(ix - BOX, 0):min(ix + BOX + 1, nx)]
         box = box[np.isfinite(box) & (box > 0)]
         if box.size:
-            out[i] = float(np.median(box)) / top
+            out[i] = float(np.mean(box)) / top
     return out
 
 

@@ -302,7 +302,8 @@ class RunConfig:
     # their support.
     repair_psf_pattern: str = ""
     # Reuse a previous run's repair from the cache file when its recorded
-    # inputs (sci_hi/wht_hi paths + mtimes, patterns, repair_kwargs) match;
+    # inputs (sci_hi/wht_hi/segmap/catalog paths + mtimes, patterns,
+    # repair_kwargs, REPAIR_CACHE_VERSION) match;
     # the PSF fit is then skipped and the cached pixel patches and catalog
     # flags are applied instead.
     repair_reuse: bool = True
@@ -798,6 +799,13 @@ def _psf_factory_kwargs(pattern: str) -> dict[str, Any]:
 # re-drizzled both bands at the overlay centroids -- is rebuilt rather than
 # silently reused.
 _KERNEL_PSF_SOURCE = "region-map-index"
+
+# Version of what the saturation-repair cache holds, recorded in its key by
+# Pipeline._repair_provenance. Bump it whenever saturate.py, repair_in_memory
+# or the FLAG_SATURATED_* flagging change their output, so caches written by
+# the older code are rebuilt instead of replayed. Caches from before this key
+# existed count as version 1.
+REPAIR_CACHE_VERSION = "2"
 
 
 def _stamp_provenance(prm: PSFRegionMap, **fields: Any) -> None:
@@ -2528,8 +2536,14 @@ class Pipeline:
             # A trial run only repairs its own patch, so its cache must not
             # satisfy a full-field run (or a differently-placed patch).
             "trial_box": json.dumps(getattr(self, "trial_box_hi", None)),
+            # The cache holds segmap labels and FLAG_SATURATED_* values keyed
+            # by catalog id, so it is only valid for the segmap and catalog it
+            # was built with, and for the repair code that built it.
+            "segmap": str(cfg.segmap),
+            "catalog": str(cfg.catalog),
+            "version": REPAIR_CACHE_VERSION,
         }
-        for key in ("sci_hi", "wht_hi"):
+        for key in ("sci_hi", "wht_hi", "segmap", "catalog"):
             prov[key + "_mtime"] = str(int(Path(prov[key]).stat().st_mtime))
         return prov
 
@@ -4863,7 +4877,8 @@ class Pipeline:
 
         A campaign submits a field's bands together, and each would otherwise
         re-run the same repair: it depends on the detection image, its weight,
-        ``psf.pattern_hi``, the halo pattern, ``repair_kwargs`` and the trial box
+        the segmap and catalog, ``psf.pattern_hi``, the halo pattern,
+        ``repair_kwargs``, the trial box and the repair code version
         (:meth:`_repair_provenance`), and on nothing that varies between bands.
         Running it once per field turns that duplicated work into a cache hit,
         and removes the concurrent writes to a shared cache file that come with

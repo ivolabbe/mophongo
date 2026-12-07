@@ -21,6 +21,7 @@ Usage (from ``examples/``)::
     python make_minerva_configs.py            # all staged field/band pairs
     python make_minerva_configs.py uds egs    # selected fields
     python make_minerva_configs.py --latest ozstar/minerva_latest.json   # the release scanned on arc
+    python make_minerva_configs.py --latest ozstar/minerva_latest.json --allow-unstaged
 
 ``--latest`` takes the release ``ozstar/submit.py latest`` found on arc from
 OzStar (``ozstar/minerva_latest.py``) instead of the hard-coded ``RELEASES``.
@@ -30,6 +31,9 @@ The data need not be on this machine: paths follow the staged layout
 the local rms map there is no trial centre (``"trial": null``, a full-field
 run, which is what a release is); without a staged catalog the release
 catalog is used and est3 rebuilds its correction (``minerva/stage_catalogs.py``).
+With ``--latest`` a field whose catalog needs staging (``Release.offset``) stops
+the generator instead, until ``minerva/stage_catalogs.py --latest <scan>`` has
+staged it; ``--allow-unstaged`` writes it on the release columns anyway.
 
 Outputs go to ``examples/minerva/<field>_<band>.json``.
 """
@@ -115,11 +119,15 @@ class Release:
     # Set for EGS, where the MIRI strips are so thin that per-band centres land
     # in different places and no source is measured in all seven bands.
     common_center: bool = False
+    # The release catalog measured its color apertures one pixel off (aperpy
+    # PR 1), so a release fit needs its staged copy with tot_cor_cen
+    # (minerva/stage_catalogs.py). COSMOS v1.0.1 is centered and is not staged.
+    offset: bool = True
 
 
 RELEASES = [
     Release("uds", "UDS", "n3.0", "m3.1", "n3.0_v1.2", "n3.0_m3.1_v1.2.1"),
-    Release("cosmos", "COSMOS", "n3.0", "m3.0", "n3.0_v1.0", "n3.0_m3.0_v1.0.1"),
+    Release("cosmos", "COSMOS", "n3.0", "m3.0", "n3.0_v1.0", "n3.0_m3.0_v1.0.1", offset=False),
     Release("egs", "EGS", "n2.0", "m2.1", "n2.0_v1.3", "n2.0_m2.1_v1.3.1",
             common_center=True),
 ]
@@ -340,8 +348,12 @@ def latest_files(rel: Release, entry: dict) -> FieldFiles:
     )
 
 
-def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
-    """Build one config dict per MIRI band of ``files``."""
+def band_configs(rel: Release, files: FieldFiles, require_staged: bool = False) -> list[dict]:
+    """Build one config dict per MIRI band of ``files``.
+
+    ``require_staged`` stops with a message, instead of a warning, when the
+    catalog has no staged copy (``--latest`` for a field with ``rel.offset``).
+    """
     sci_hi, wht_hi, csv_hi, segmap, catalog = (files.sci_hi, files.wht_hi, files.csv_hi,
                                                files.segmap, files.catalog)
     staged = staged_catalog(catalog)
@@ -349,6 +361,12 @@ def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
         catalog, phot_cols = staged, PHOT_STAGED
         log.info("  catalog: staged %s", staged.name)
     else:
+        if require_staged:
+            raise SystemExit(
+                f"{rel.local}: {catalog.name} is not staged ({staged} is missing). Stage it with "
+                f"'python minerva/stage_catalogs.py --latest <scan> {rel.field}' (it needs the catalog and the "
+                f"F444W mosaic {sci_hi.name} somewhere below {DATA / rel.local}), or pass --allow-unstaged to "
+                "fit the release columns (est3 then rebuilds the uncentered correction from the Kron columns)")
         phot_cols = PHOT_RELEASE
         log.warning("  catalog: release %s, not staged (minerva/stage_catalogs.py); "
                     "est3 rebuilds its correction", catalog.name)
@@ -494,6 +512,8 @@ HEADER = """\
 
 def main(argv: list[str]) -> None:
     latest = None
+    allow_unstaged = "--allow-unstaged" in argv
+    argv = [a for a in argv if a != "--allow-unstaged"]
     if "--latest" in argv:
         i = argv.index("--latest")
         scan_path = Path(argv[i + 1])
@@ -518,7 +538,8 @@ def main(argv: list[str]) -> None:
             files = local_files(rel)
             if files is None:
                 continue
-        for cfg in band_configs(rel, files):
+        require_staged = latest is not None and rel.offset and not allow_unstaged
+        for cfg in band_configs(rel, files, require_staged=require_staged):
             path = OUT / f"{cfg['name']}.json"
             head = HEADER.format(
                 local=rel.local,

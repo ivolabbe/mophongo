@@ -22,6 +22,11 @@ understood.
 
     python stage_catalogs.py            # every field
     python stage_catalogs.py uds egs    # selected fields
+    python stage_catalogs.py --latest ../ozstar/minerva_latest.json uds   # the release scanned on arc
+
+``--latest`` stages the catalog the scan names, as ``make_minerva_configs.py
+--latest`` takes it; that catalog and its F444W mosaic are looked up by name
+anywhere below the field directory.
 
 The staged catalogs are not on CANFAR. For OzStar, ``../ozstar/upload_local.py``
 sends them (and finds the mosaics already in ``<base>/data``). Run with the
@@ -29,8 +34,10 @@ mophongo environment; the EGS F444W mosaic takes 5 GB of memory.
 """
 from __future__ import annotations
 
+import json
 import logging
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from astropy.table import Table
@@ -45,12 +52,20 @@ log = logging.getLogger("stage_catalogs")
 DET_STACK = "KRON"
 
 
-def stage(rel: mmc.Release) -> Path | None:
-    """Write the staged catalog of one field; None when the field cannot be staged."""
+def stage(rel: mmc.Release, files: mmc.FieldFiles | None = None) -> Path | None:
+    """Write the staged catalog of one field; None when the field cannot be staged.
+
+    ``files`` (``--latest``) names the catalog and the F444W mosaic of a scanned
+    release; without it they are found by release prefix.
+    """
     root = mmc.DATA / rel.local
-    sci_hi = mmc._find(root / rel.nircam, "*-f444w-clear_drc_sci_bkgsub.fits", "F444W bkgsub sci")
-    catalog = mmc._find_release(root, rel.cat_dir, "*SUPER_CATALOG*.fits", "SUPER catalog",
-                                exclude=".eazypy.")
+    if files is None:
+        sci_hi = mmc._find(root / rel.nircam, "*-f444w-clear_drc_sci_bkgsub.fits", "F444W bkgsub sci")
+        catalog = mmc._find_release(root, rel.cat_dir, "*SUPER_CATALOG*.fits", "SUPER catalog",
+                                    exclude=".eazypy.")
+    else:
+        sci_hi = mmc._find(root, files.sci_hi.name, f"{files.sci_hi.name} below {root}")
+        catalog = mmc._find(root, files.catalog.name, f"{files.catalog.name} below {root}")
     if sci_hi is None or catalog is None:
         return None
     out = mmc.staged_catalog(catalog)
@@ -78,10 +93,26 @@ def stage(rel: mmc.Release) -> Path | None:
 
 def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    latest = None
+    if "--latest" in argv:
+        i = argv.index("--latest")
+        latest = json.loads(Path(argv[i + 1]).read_text())
+        argv = argv[:i] + argv[i + 2:]
     want = set(argv)
     for rel in mmc.RELEASES:
-        if not want or rel.field in want:
+        if want and rel.field not in want:
+            continue
+        if latest is None:
             stage(rel)
+        elif rel.field not in latest["fields"]:
+            log.warning("%s: not in the scan, skipped", rel.local)
+        else:
+            # the release the scan selects, as make_minerva_configs.main takes it
+            entry = latest["fields"][rel.field]
+            ver = entry["versions"]
+            rel = replace(rel, nircam=ver["nircam"], miri=ver["miri"],
+                          seg_dir=ver["segmap"], cat_dir=ver["catalog"])
+            stage(rel, mmc.latest_files(rel, entry))
 
 
 if __name__ == "__main__":

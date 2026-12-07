@@ -124,6 +124,10 @@ copied through.
   `<name>_scene_catalog.csv` carries the same verdict per scene, and the
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
+  `-1` also marks scenes with no member passing the anchor cuts, scenes of
+  saturated templates (unless `FitConfig.astrom_saturated_shift` is set) and
+  flux-only runs: no shift was fitted there. `miri_flag` bit 1 of the
+  value-added catalogs is set for every value other than `0`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from

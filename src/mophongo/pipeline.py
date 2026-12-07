@@ -1159,6 +1159,7 @@ def _aperture_variances(
     t_omega: float,
     err: float,
     err_pred: float,
+    t_disk_valid: float | None = None,
 ) -> tuple[float, float]:
     """Variances of the two aperture sums the flux estimators are built from.
 
@@ -1171,29 +1172,41 @@ def _aperture_variances(
     variance, ``(t * err_pred)**2``, never over-subtracts, so both results are
     exact for an isolated source and conservative for a blended one.
 
+    The residual sums skip pixels without weight, where the model alone
+    stands in for the data, so the share the fit removed from them is the
+    template summed over the pixels with weight: ``t_omega`` and
+    ``t_disk_valid``. ``t_disk`` is the model term's sum over the whole disk.
+
     Args:
         v_disk: Pixel variance of the aperture sum over the disk, the sum of
             ``m**2 / w`` with ``m`` the fraction of each pixel covered.
         v_omega: The same over Omega, the disk without other sources' segments.
         t_disk: Aperture sum of this source's template over the disk.
-        t_omega: The same over Omega.
+        t_omega: The same over the pixels of Omega with weight.
         err: Solver error on the amplitude, including blending covariance.
         err_pred: Covariance-free error on the amplitude, ``1/sqrt(sum w T^2)``.
+        t_disk_valid: Aperture sum of this source's template over the pixels
+            of the disk with weight. Defaults to ``t_disk``, a fully covered
+            disk.
 
     Returns:
         ``(var_ap, var_res)``: the variance of the raw aperture sum on model
-        plus residual, ``v_disk + t_disk**2 * (err**2 - err_pred**2)``, and of
-        the residual summed over Omega, ``v_omega - (t_omega * err_pred)**2``.
-        Both are NaN when an input is not finite or the disk holds no valid
-        pixel.
+        plus residual, ``v_disk + t_disk**2 * (err**2 - err_pred**2)
+        + (t_disk**2 - t_disk_valid**2) * err_pred**2``, and of the residual
+        summed over Omega, ``v_omega - (t_omega * err_pred)**2``. Both are NaN
+        when an input is not finite or the disk holds no valid pixel.
     """
-    values = (v_disk, v_omega, t_disk, t_omega, err, err_pred)
+    if t_disk_valid is None:
+        t_disk_valid = t_disk
+    values = (v_disk, v_omega, t_disk, t_omega, err, err_pred, t_disk_valid)
     if not all(np.isfinite(v) for v in values) or v_disk <= 0.0:
         return np.nan, np.nan
     # err < err_pred happens only at rounding level; clip rather than let it
     # pull the aperture variance below its pixel noise
     blend_var = max(err**2 - err_pred**2, 0.0)
-    var_ap = v_disk + t_disk**2 * blend_var
+    # the model term, err**2 over the whole disk, less the share the fit took
+    # out of the pixels with weight; the last term is 0 on a covered disk
+    var_ap = v_disk + t_disk**2 * blend_var + (t_disk**2 - t_disk_valid**2) * err_pred**2
     var_res = max(v_omega - (t_omega * err_pred) ** 2, 0.0)
     return float(var_ap), float(var_res)
 
@@ -5684,15 +5697,21 @@ class Pipeline:
         (:func:`_aperture_variances`):
 
             ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
+                            + (t_disk^2 - t_disk_w^2) * err_pred^2
             ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
-                            + V_Omega - (t_Omega * err_pred)^2
+                            + V_Omega - (t_Omega_w * err_pred)^2
 
         The first is the pixel noise in the aperture plus the amplitude
         uncertainty that blending adds; for an isolated source it is the pixel
         noise alone. The second adds the error of the corrected model term to
         that of the unscaled residual sum. The corrections are treated as
-        noiseless. Pixels without weight add no variance, as they add no flux,
-        and a source whose aperture holds no valid pixel gets no error. The
+        noiseless. A pixel without weight holds no data, so the residual is
+        zeroed there: the source's own model stands in for it in the raw sums,
+        and the residual sums skip it. It adds no pixel variance, the ``_w``
+        sums of ``t`` run over the pixels with weight only, and the last term
+        of ``ap_err^2`` (0 for a covered disk) is the error of the model on
+        the missing pixels. A source whose aperture holds no valid pixel gets
+        no error. The
         variances are sums over independent pixels of the same inverse
         variance the fit used, so they share its calibration: correlated noise
         enters only through the scale ``get_bg_and_ivar`` measured on block
@@ -5751,6 +5770,13 @@ class Pipeline:
 
             # --- raw aperture flux on (model + residual) in the *current image* ---
             res_patch = residual[tmpl.slices_original]
+            if weights is not None:
+                # A pixel without weight holds no data (load_data sets it to
+                # 0), so the residual there is minus the model. Zero it: the
+                # model then stands in for the missing pixel in the raw sums,
+                # and the residual sums (ap_res, est3) skip it.
+                w_cov = np.asarray(weights[tmpl.slices_original])
+                res_patch = np.where(np.isfinite(w_cov) & (w_cov > 0), res_patch, 0.0)
             model_patch = fl * tmpl.data[tmpl.slices_cutout]
             patch = res_patch + model_patch
 
@@ -5886,21 +5912,27 @@ class Pipeline:
                     (float(x0), float(y0)), r=float(r_img_pix)
                 ).to_mask(method="exact")
                 sl_patch, sl_mask = ap_mask.get_overlap_slices(var_patch.shape)
-                v_disk = v_omega = t_disk = t_omega = np.nan
+                v_disk = v_omega = t_disk = t_disk_valid = t_omega = np.nan
                 if sl_patch is not None:
                     m = ap_mask.data[sl_mask]
                     v_px = m**2 * var_patch[sl_patch]
                     t_px = m * tmpl_patch[sl_patch]
+                    # the residual sums skip pixels without weight (res_patch
+                    # above), so the template share the fit took out of them
+                    # is summed over the pixels with weight only
+                    t_valid_px = np.where(valid[sl_patch], t_px, 0.0)
                     v_disk = v_omega = float(v_px.sum())
-                    t_disk = t_omega = float(t_px.sum())
+                    t_disk = float(t_px.sum())
+                    t_disk_valid = t_omega = float(t_valid_px.sum())
                     if other_px is not None:
                         keep = ~other_px[sl_patch]
                         v_omega = float(v_px[keep].sum())
-                        t_omega = float(t_px[keep].sum())
+                        t_omega = float(t_valid_px[keep].sum())
                 err_fit = float(getattr(tmpl, "err", np.nan))
                 var_ap, var_res = _aperture_variances(
                     v_disk, v_omega, t_disk, t_omega,
                     err_fit, float(getattr(tmpl, "err_pred", np.nan)),
+                    t_disk_valid=t_disk_valid,
                 )
                 if np.isfinite(var_ap):
                     ap_err = float(np.sqrt(var_ap))

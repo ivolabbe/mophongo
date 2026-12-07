@@ -386,8 +386,9 @@ uncorrelated with the fitted amplitudes, so the two terms add in quadrature:
 
 ```
 ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
+                + (t_disk^2 - t_disk_w^2) * err_pred^2
 ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
-                + V_Omega - (t_Omega * err_pred)^2
+                + V_Omega - (t_Omega_w * err_pred)^2
 ```
 
 Here `m` is the fraction of a pixel inside the aperture, `V = sum(m^2 / w)` is
@@ -403,8 +404,13 @@ two amplitude errors of the fit.
   fit absorbed `(t * err_pred)^2` of it. `ap_err_est3_<i>` is therefore smaller
   than the quadrature sum of the model error and the aperture noise.
 - `totcor`, `cor` and `totcor_cat` are treated as noiseless.
-- A pixel without weight adds no variance, as it adds no flux. A source whose
-  aperture holds no valid pixel gets no error.
+- A pixel without weight (outside the coverage, or a hole in the weight map)
+  holds no data, so the residual is set to zero there: the source's own model
+  stands in for it in `ap_flux_<i>` and its relatives, and `ap_res_<i>` skips
+  it. It adds no pixel variance; the `_w` sums of `t` run over the pixels with
+  weight only, and the last term of `ap_err^2` (zero for a fully covered disk)
+  is the error of the model on the missing pixels. A source whose aperture
+  holds no valid pixel gets no error.
 
 The expressions are exact for an isolated source and an upper bound for a
 blended one, where only the source's own share of the model variance is

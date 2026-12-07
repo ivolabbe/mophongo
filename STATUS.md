@@ -3,6 +3,38 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [ ] Photo-z with the mophongo MIRI bands, MINERVA (2026-12-07, in progress).
+  * `src/mophongo/photoz.py`: `EazySetup` reads a release EAzY run's own
+    `.param`/`.translate`/`.zeropoint`, `with_bands` adds the MIRI totals at
+    zeropoint 1 (as Y. Asada's `_wMIRI` runs), `run` fits (eazy-py imported
+    inside; subset mode to compare with the release first). Validation:
+    repeating Asada's UDS `_wMIRI` run on 2000 random `use_phot` objects with
+    her files gave median |dz|/(1+z) 0, 95th percentile 2.2e-7, none above
+    0.02 (n 1967; eazy 0.8.6 against her 0.8.5).
+  * `examples/minerva/eazy/`: the release setups from arc (NIRCam SUPER
+    `sfhz_blue_agn` ZPiter runs of UDS n3.0_v1.2 and v1.3, COSMOS n3.0_v1.0,
+    EGS n2.0_v1.3; the three `_wMIRI` runs), run paths removed.
+    `examples/minerva/run_eazy.py` picks the setup from the catalog's
+    `MIRIBASE`.
+  * `examples/ozstar/minerva_latest.py` stages the release photo-z (NIRCam
+    ZPiter zout and h5) when arc has it. UDS n3.0_v1.2 and v1.3 staged on
+    OzStar by hand (jobs 22379297, 22379020).
+  * `examples/minerva/sites.py`: `--site local|ozstar` for
+    `make_mmiri_catalog.py` and `run_eazy.py`; each reads the inputs of the
+    site it runs on. `make_mmiri_catalog.py` now adds the columns to the
+    release catalog the band configs name (the catalog the fits used).
+  * `value_added.band_columns(wht_kind=...)`: an rms map (`wht_lo_kind =
+    "rms"`, the current MINERVA configs) was read as a weight map, inverting
+    `w_<band>`; now turned into 1/rms**2. UNCOVER and runs on weight maps
+    unchanged.
+  * UDS mMIRI v0.1 on OzStar from A. Sebastian's run1 (est3 columns, floor
+    fit at 860fe2a): `/fred/oz030/ilabbe/mophongo/photoz/uds/v0.1/`, 345792
+    rows, MIRI fluxes for 118-121k sources per band. EAZY on it: job
+    22379503 (`eazy.sbatch` there).
+  * Tracked from now on: the OzStar and CANFAR configs and staging lists,
+    `examples/minerva/*.py`, `examples/minerva/eazy/`.
+  * Skills: `skills/mophongo`, `mophongo-catalog`, `mophongo-photoz`
+    (`skills/install.sh`).
 - [x] `fit_method = "floor"`, now the default: fluxes bounded below at
   `-floor_sigma * err_pred` (default 1.5) instead of at zero (2026-12-05). Prompted by the MINERVA-UDS
   MIRI non-detections (F444W > 28): their residual aperture fluxes sit below

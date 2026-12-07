@@ -37,6 +37,33 @@ one or both files before finishing.
 - Update `TODO.md` when future desired features, checks, or investigations are
   added, completed, or clarified.
 
+## Claude Skills
+
+`skills/` holds three Claude Code skills for agents that use mophongo rather
+than develop it (a collaborator's agent working on MINERVA or UNCOVER data on a
+laptop, OzStar or CANFAR):
+
+| skill | covers | main code |
+|---|---|---|
+| `mophongo` | install, configs and generators, the CLI, the flux solve, output columns, `phot` passes, OzStar and CANFAR campaigns | `pipeline.py`, `fit.py`, `cli.py`, `examples/ozstar/`, `examples/canfar/` |
+| `mophongo-catalog` | the mMIRI value-added catalog: MIRI fluxes added to the release catalog | `value_added.py`, `examples/minerva/make_mmiri_catalog.py`, `sites.py` |
+| `mophongo-photoz` | the release EAZY run repeated with the MIRI bands; SED pages | `photoz.py`, `examples/minerva/run_eazy.py`, `examples/minerva/eazy/` |
+
+Each is a short `SKILL.md` (a router) with longer material in its
+`reference/*.md`, pointing into `docs/` and `examples/`.
+
+- Install: `skills/install.sh` (`--dry-run` shows what it would do). It
+  symlinks every `skills/<name>/` holding a `SKILL.md` into `~/.claude/skills`
+  (or `$CLAUDE_SKILLS_DIR`) and never replaces an existing real directory of
+  the same name.
+- The links point into this checkout, so `git pull` updates the skills with no
+  reinstall.
+- The skills document behavior: commands, flags, defaults (`fit_method`,
+  `aperture_ee`), column names and flag bits, the cluster run layout, the EAZY
+  reference setup. A change to any of it updates the skill that documents it in
+  the same change. Where a skill and the code disagree, the code wins and the
+  skill gets fixed.
+
 ## Project Layout
 
 - `src/mophongo/` - main package source code
@@ -46,6 +73,7 @@ one or both files before finishing.
 - `docs/` - longer-form documentation
 - `legacy/` - legacy IDL/Pro reference code
 - `scratch/` - exploratory scripts and one-off diagnostics
+- `skills/` - the Claude Code skills and their installer (see Claude Skills)
 
 ## Implementation Workflow
 
@@ -163,14 +191,15 @@ into B.
   `PSF.optimize_matching_kernel_regularization(..., diagnostic_path=...)`,
   instead of reinventing PSF diagnostic figures.
 - The cluster configs (`examples/ozstar/*_ozstar.json`,
-  `examples/canfar/*`) are generated, untracked snapshots. After a
-  significant config-related code change (a `RunConfig`, `FitConfig`,
+  `examples/canfar/*`) are generated snapshots, tracked (since 2026-12-07)
+  with their staging lists so a campaign's exact inputs are in the history.
+  After a significant config-related code change (a `RunConfig`, `FitConfig`,
   `PhotConfig` or `PsfConfig` field added, renamed or given a new default; a
   catalog column `fit.phot` should name; a new staged input), regenerate the
   source configs (`examples/make_minerva_configs.py`,
-  `examples/make_uncover_configs.py`) and say that the cluster configs need
-  `ozify.py` and `submit.py push` before the next job
-  (`examples/ozstar/MANUAL.md` 3.1).
+  `examples/make_uncover_configs.py`) and the cluster configs (`ozify.py`,
+  `arcify.py`), commit them with the change, and say that the cluster needs
+  `submit.py push` before the next job (`examples/ozstar/MANUAL.md` 3.1).
 
 ## Testing And Verification
 

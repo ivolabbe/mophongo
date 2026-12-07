@@ -111,3 +111,40 @@ def test_write_and_missing_segmap_catalog(ml, tmp_path):
     no_seg = [f for f in FILES if "/n3.0_v1.3/" not in f]
     with pytest.raises(SystemExit, match="segmap"):
         ml.scan_field("uds", tree_lister(no_seg))
+
+
+def test_release_photoz_is_the_nircam_zpiter_run_when_arc_has_it(ml):
+    """The SUPER sfhz_blue_agn ZPiter zout and h5 of the segmap's NIRCam catalog, in either arc layout."""
+    eazy = "uds/catalogs/n3.0_v1.3/ACS+WEBB_chi-mean/EAzY"
+    stem = "MINERVA-UDS_n3.0_v1.3_ACS+WEBB_Kf444w"
+    flat = [  # the n3.0_v1.3 layout: one directory, the run in the file name
+        f"{eazy}/SFHZ_BLUE_AGN_SUPER_ZPiter{stem}_SUPER_zpiter_CATALOG_sfhz_blue_agn.zout.fits",
+        f"{eazy}/SFHZ_BLUE_AGN_SUPER_ZPiter{stem}_SUPER_zpiter_CATALOG.sfhz_blue_agn.eazypy.h5",
+        f"{eazy}/SFHZ_BLUE_AGN_SUPER_ZPiter{stem}_SUPER_zpiter_CATALOG.sfhz_blue_agn.eazypy.zphot.param",
+        f"{eazy}/SFHZ_BLUE_AGN_SUPER_noZPiter{stem}_SUPER_CATALOG_sfhz_blue_agn.zout.fits",
+        f"{eazy}/SFHZ_BLUE_AGN_SUPER_noZPiter{stem}_SUPER_CATALOG.sfhz_blue_agn.eazypy.h5",
+        f"{eazy}/LARSON_SUPER_ZPiter{stem}_SUPER_zpiter_CATALOG.larson.eazypy.h5",
+        f"{eazy}/LARSON_SUPER_noZPiter{stem}_SUPER_CATALOG_larson.zout.fits",
+    ]
+    rel = ml.scan_field("uds", tree_lister(FILES + flat))
+    assert rel["eazy"]["zout"]["name"] == f"SFHZ_BLUE_AGN_SUPER_ZPiter{stem}_SUPER_zpiter_CATALOG_sfhz_blue_agn.zout.fits"
+    assert rel["eazy"]["h5"]["uri"] == f"{ARC}/{flat[1]}"
+    lines = ml.stage_lines(rel)
+    assert len(lines) == 10 and sum("EAzY" in line for line in lines) == 2
+
+    nested = [  # the n3.0_v1.2 layout: SFHZ_BLUE_AGN/<catalog>/<ZPiter|noZPiter>/, with aperture catalogs
+        f"{eazy}/SFHZ_BLUE_AGN/SUPER/ZPiter/{stem}_SUPER_zpiter_CATALOG_sfhz_blue_agn.zout.fits",
+        f"{eazy}/SFHZ_BLUE_AGN/SUPER/ZPiter/{stem}_SUPER_zpiter_CATALOG.sfhz_blue_agn.eazypy.h5",
+        f"{eazy}/SFHZ_BLUE_AGN/SUPER/noZPiter/{stem}_SUPER_CATALOG_sfhz_blue_agn.zout.fits",
+        f"{eazy}/SFHZ_BLUE_AGN/D020/ZPiter/{stem}_D020_CATALOG.sfhz_blue_agn.ZPiter.eazy.zout.fits",
+        f"{eazy}/SFHZ_BLUE_AGN/SUPER/ZPiter/.ipynb_checkpoints/x-checkpoint.h5",
+    ]
+    rel = ml.scan_field("uds", tree_lister(FILES + nested))
+    assert rel["eazy"]["zout"]["uri"] == f"{ARC}/{nested[0]}"
+    assert rel["eazy"]["h5"]["uri"] == f"{ARC}/{nested[1]}"
+
+
+def test_release_photoz_is_optional(ml):
+    rel = ml.scan_field("uds", tree_lister(FILES))                        # no EAzY directory at all
+    assert rel["eazy"] == {}
+    assert len(ml.stage_lines(rel)) == 8

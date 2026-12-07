@@ -35,7 +35,12 @@ What it picks, per field:
   resample's 1/VAR_RNOISE (header ``RESWHT = ivm``, read noise only), whose
   ratio to the real inverse variance changes between programs. The configs
   read the rms map with ``wht_lo_kind = "rms"``. A band without an rms map is
-  left out and reported.
+  left out and reported;
+* **photo-z**, when arc has it: the ``zout`` table and ``.eazypy.h5`` of the
+  release EAzY run on the segmap's NIRCam catalog (SUPER catalog,
+  ``sfhz_blue_agn`` templates, iterated zeropoints: ``ZPiter``), for
+  ``examples/minerva/run_eazy.py`` and its SED pages. The fits do not need
+  them, so a release without one is staged without it.
 
 Writes into ``--out``:
 
@@ -81,6 +86,19 @@ SUPER_CATALOG = re.compile(r"_ACS\+WEBB_.*SUPER_CATALOG_wMIRI\.fits$")
 SUPER_CATALOG_NIRCAM = re.compile(r"_ACS\+WEBB_.*SUPER_CATALOG\.fits$")
 SEGMAP = re.compile(r"_ACS\+WEBB_SEGMAP\.fits(\.gz)?$")
 MIRI_SCI = re.compile(r"-80mas-(f\d+w)_drz_sci_extrabkg\.fits(\.gz)?$")
+#: The release photo-z of a NIRCam catalog: the SUPER-catalog run with the
+#: sfhz_blue_agn templates and iterated zeropoints (ZPiter), not noZPiter, the
+#: LARSON templates or the fixed-aperture (D020, D032) catalogs.
+EAZY_FILES = {"zout": re.compile(r"zout\.fits$"), "h5": re.compile(r"\.h5$")}
+EAZY_DEPTH = 4                      # EAzY/SFHZ_BLUE_AGN/SUPER/ZPiter/<file>
+
+
+def is_release_photoz(path: str) -> bool:
+    """Whether ``path`` (below ``EAzY/``) belongs to the NIRCam ZPiter sfhz_blue_agn run."""
+    low = path.lower()
+    name = path.rsplit("/", 1)[-1]
+    return ("sfhz_blue_agn" in low and "zpiter" in low and "nozpiter" not in low
+            and "larson" not in low and "SUPER" in name and "checkpoint" not in low)
 
 
 def staged_name(name: str) -> str:
@@ -123,6 +141,38 @@ def frame_table(children: dict[str, bool], node: str, band: str) -> dict[str, st
     hits = sorted(n for n, is_dir in children.items()
                   if not is_dir and pattern.search(n) and "checkpoint" not in n)
     return {"uri": f"{node}/{hits[0]}", "name": staged_name(hits[0])} if hits else None
+
+
+def walk(lister: Lister, node: str, depth: int) -> list[str]:
+    """Paths of the files below ``node``, relative to it, at most ``depth`` levels down."""
+    files: list[str] = []
+    for name, is_dir in lister(node).items():
+        if not is_dir:
+            files.append(name)
+        elif depth > 1 and not name.startswith("."):
+            files += [f"{name}/{f}" for f in walk(lister, f"{node}/{name}", depth - 1)]
+    return files
+
+
+def release_photoz(lister: Lister, node: str, what: str) -> dict[str, dict[str, str]]:
+    """The NIRCam ZPiter photo-z under ``node`` (an ``EAzY`` directory), as zout and h5.
+
+    ``{}`` when arc has none: the photo-z is staged when it exists and its absence
+    stops nothing, since the fits do not need it.
+    """
+    try:
+        files = [f for f in walk(lister, node, EAZY_DEPTH) if is_release_photoz(f)]
+    except Exception as exc:  # no EAzY directory for this catalog
+        log.warning("%s: no release photo-z (%s)", what, exc)
+        return {}
+    out = {}
+    for key, pattern in EAZY_FILES.items():
+        hits = sorted(f for f in files if pattern.search(f))
+        if len(hits) == 1:
+            out[key] = {"uri": f"{node}/{hits[0]}", "name": staged_name(hits[0].rsplit("/", 1)[-1])}
+        else:
+            log.warning("%s: %d release photo-z %s file(s) in %s: %s", what, len(hits), key, node, hits)
+    return out
 
 
 def scan_field(field: str, lister: Lister) -> dict:
@@ -173,15 +223,22 @@ def scan_field(field: str, lister: Lister) -> dict:
         }
     for band, why in skipped.items():
         log.warning("%s %s skipped: %s", field, band, why)
+    # the release photo-z of the NIRCam photometry the catalog carries (that of `seg`)
+    eazy = release_photoz(lister, f"{root}/catalogs/{seg}/{DETECTION}/EAzY", f"{field} {seg}")
     versions = {"nircam": n_ver, "miri": miri, "catalog": cat, "segmap": seg}
-    log.info("%-6s %s; MIRI bands %s", field, "  ".join(f"{k} {v}" for k, v in versions.items()),
-             " ".join(bands) or "none")
-    return {"versions": versions, "inputs": inputs, "bands": bands, "skipped": skipped}
+    log.info("%-6s %s; MIRI bands %s; photo-z %s", field,
+             "  ".join(f"{k} {v}" for k, v in versions.items()), " ".join(bands) or "none",
+             " ".join(eazy) or "none")
+    return {"versions": versions, "inputs": inputs, "bands": bands, "skipped": skipped,
+            "eazy": eazy}
 
 
 def stage_lines(release: dict) -> list[str]:
-    """``<uri>\\t<basename>`` for every input of one field, each basename once."""
-    files = list(release["inputs"].values())
+    """``<uri>\\t<basename>`` for every input of one field, each basename once.
+
+    The inputs of the fits, then the release photo-z (``eazy``) when arc has it.
+    """
+    files = list(release["inputs"].values()) + list(release.get("eazy", {}).values())
     for band in release["bands"].values():
         files += [band["sci_lo"], band["wht_lo"], band["csv_lo"]]
     seen: dict[str, str] = {}

@@ -1,0 +1,253 @@
+"""EAZY photometric redshifts: a release run repeated with the mophongo bands added.
+
+A release photo-z run is described by three small files that EAZY writes next to
+its output: the parameter file (``*.zphot.param``), the translate file
+(``*.zphot.translate``, catalog column to filter number) and the zeropoint file
+(``*.zphot.zeropoint``, the multiplicative corrections the run applied).
+:class:`EazySetup` reads them, :meth:`EazySetup.with_bands` adds the bands of a
+value-added catalog (the mophongo MIRI totals, :mod:`mophongo.value_added`) with
+unit zeropoints, and :func:`run` fits a catalog with that setup. The added bands
+are then the only difference from the release run, which :func:`run` checks on
+a random subset (``subset``) before a full fit is worth its hours.
+
+EAZY (eazy-py) is imported inside the functions that need it, so mophongo does
+not depend on it. The templates and ``FILTER.RES.latest`` come from an
+eazy-photoz checkout (``inputs``) and are linked into the output directory,
+because a template list names its templates relative to the working directory.
+
+The survey scripts supply the release files and the catalog
+(``examples/minerva/run_eazy.py``; UNCOVER ``eazy/run_eazy.py``).
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+from astropy.table import MaskedColumn, Table
+
+logger = logging.getLogger(__name__)
+
+#: MIRI imaging filters: band -> number in eazy-photoz ``FILTER.RES.latest``.
+MIRI_FILTERS: dict[str, int] = {
+    "f560w": 395, "f770w": 396, "f1000w": 397, "f1130w": 398, "f1280w": 399,
+    "f1500w": 400, "f1800w": 401, "f2100w": 402, "f2550w": 403,
+}
+#: Rest-frame filters of the MINERVA ``zout`` tables besides U, B, V and J: 1400 and
+#: 2800 A top hats, GALEX FUV and NUV, SDSS ugriz, 2MASS JHK, synthetic u, g, i.
+RF_FILTERS: tuple[int, ...] = (270, 274, 120, 121, 156, 157, 158, 159, 160, 161, 162, 163,
+                               414, 415, 416)
+#: Parameters naming files of the run that wrote them; :func:`run` sets them.
+RUN_KEYS = ("CATALOG_FILE", "CATALOG_FORMAT", "MAIN_OUTPUT_FILE", "OUTPUT_DIRECTORY", "FILTERS_RES")
+#: eazy-photoz files :func:`run` links into the output directory.
+INPUT_NAMES = ("templates", "FILTER.RES.latest", "FILTER.RES.latest.info")
+TRUE = ("y", "yes", "true", "1", "1.0")
+
+
+def _pairs(path: Path) -> dict[str, str]:
+    """``KEY value`` lines of an EAZY text file, in order; ``#`` starts a comment."""
+    pairs: dict[str, str] = {}
+    for line in Path(path).read_text().splitlines():
+        words = line.split("#", 1)[0].split()
+        if len(words) >= 2:
+            pairs[words[0]] = words[1]
+    return pairs
+
+
+@dataclass
+class EazySetup:
+    """One EAZY run: its parameters, translate file and zeropoints.
+
+    Attributes:
+        params: Parameter file entries, values as written.
+        translate: Catalog column -> ``F<n>`` (flux) or ``E<n>`` (error).
+        zeropoints: Filter number -> multiplicative zeropoint correction; a
+            filter not listed is not corrected (EAZY's default of 1).
+        source: Where the setup was read from, for the log and the table header.
+    """
+
+    params: dict[str, str]
+    translate: dict[str, str]
+    zeropoints: dict[int, float] = field(default_factory=dict)
+    source: str = ""
+
+    @classmethod
+    def read(cls, param: Path, translate: Path, zeropoint: Path | None = None) -> EazySetup:
+        """Reads a run's ``.param``, ``.translate`` and (optional) ``.zeropoint`` files."""
+        zps = {int(k.lstrip("F")): float(v) for k, v in _pairs(zeropoint).items()} if zeropoint else {}
+        return cls(_pairs(param), _pairs(translate), zps, Path(param).name)
+
+    @classmethod
+    def from_dir(cls, directory: Path) -> EazySetup:
+        """The setup in ``directory``: its one ``*.param``, ``*.translate`` and ``*.zeropoint``."""
+        directory = Path(directory)
+        found = {}
+        for suffix in ("param", "translate", "zeropoint"):
+            hits = sorted(directory.glob(f"*.{suffix}"))
+            if len(hits) > 1 or (not hits and suffix != "zeropoint"):
+                raise FileNotFoundError(f"{directory}: expected one *.{suffix}, found {len(hits)}")
+            found[suffix] = hits[0] if hits else None
+        setup = cls.read(found["param"], found["translate"], found["zeropoint"])
+        return replace(setup, source=directory.name)
+
+    def bands(self) -> dict[str, int]:
+        """Band -> filter number, for every ``f_<band>`` column of the translate file."""
+        return {c[2:]: int(v[1:]) for c, v in self.translate.items()
+                if c.startswith("f_") and v.startswith("F")}
+
+    def with_bands(self, bands: dict[str, int], zeropoint: float = 1.0) -> EazySetup:
+        """The setup with ``f_<band>``/``e_<band>`` of ``bands`` fitted, at ``zeropoint``.
+
+        A band the setup already fits keeps its filter and takes the new zeropoint.
+        """
+        translate, zps = dict(self.translate), dict(self.zeropoints)
+        for band, number in bands.items():
+            translate[f"f_{band}"], translate[f"e_{band}"] = f"F{number}", f"E{number}"
+            zps[int(number)] = float(zeropoint)
+        return replace(self, translate=translate, zeropoints=zps)
+
+    def write(self, directory: Path, stem: str, catalog: Path) -> tuple[Path, Path, Path]:
+        """Writes ``<stem>.zphot.{param,translate,zeropoint}`` for a run on ``catalog``.
+
+        The run keys (:data:`RUN_KEYS`) are set for a run in ``directory``, with
+        ``FILTER.RES.latest`` linked there; every other parameter is the release's.
+        """
+        directory = Path(directory)
+        params = dict(self.params)
+        params.update(CATALOG_FILE=str(catalog), CATALOG_FORMAT="fits",
+                      MAIN_OUTPUT_FILE=str(directory / f"{stem}.eazypy"),
+                      OUTPUT_DIRECTORY=str(directory), FILTERS_RES="FILTER.RES.latest")
+        width = max(len(k) for k in params) + 2
+        paths = tuple(directory / f"{stem}.zphot.{s}" for s in ("param", "translate", "zeropoint"))
+        paths[0].write_text(f"# from {self.source}\n" + "".join(f"{k:<{width}}{v}\n" for k, v in params.items()))
+        paths[1].write_text("".join(f"{c} {v}\n" for c, v in self.translate.items()))
+        paths[2].write_text("".join(f"F{n} {z:.6f}\n" for n, z in self.zeropoints.items()))
+        return paths
+
+
+def mask_flagged(cat: Table, bands: list[str], mask_flag: int) -> dict[str, int]:
+    """Masks ``f_``/``e_<band>`` where ``miri_flag_<band>`` has any bit of ``mask_flag``.
+
+    Returns:
+        The number of fluxes masked per band.
+    """
+    counts = {}
+    for band in bands:
+        hit = (np.asarray(cat[f"miri_flag_{band}"]) & mask_flag) > 0
+        for prefix in ("f", "e"):
+            name = f"{prefix}_{band}"
+            if not isinstance(cat[name], MaskedColumn):
+                cat[name] = MaskedColumn(cat[name])
+            cat[name].mask = np.asarray(cat[name].mask) | hit
+        counts[band] = int(hit.sum())
+    return counts
+
+
+def uvj_class(u_v: np.ndarray, v_j: np.ndarray) -> np.ndarray:
+    """UVJ class: 1 quiescent, 0 star forming, -1 out of bounds (UNCOVER release convention)."""
+    u_v, v_j = np.asarray(u_v, float), np.asarray(v_j, float)
+    cut = 0.72 * v_j + 0.75
+    cut[v_j >= 1.6] = 1e20
+    cut[v_j < 0.9] = 1.4
+    out = np.where(u_v >= cut, 1.0, 0.0)
+    out[(u_v > 2.4) | (u_v < 0.0) | (v_j < -0.6) | (v_j > 2.0)] = -1
+    out[~np.isfinite(u_v) | ~np.isfinite(v_j)] = -1
+    return out
+
+
+def dz_stats(z_new: np.ndarray, z_ref: np.ndarray) -> dict[str, float]:
+    """|dz|/(1+z) of ``z_new`` against ``z_ref``: median, 95th percentile, fractions above 0.02 and 0.15."""
+    z_new, z_ref = np.asarray(z_new, float), np.asarray(z_ref, float)
+    ok = np.isfinite(z_new) & np.isfinite(z_ref) & (z_ref > 0)
+    dz = np.abs(z_new[ok] - z_ref[ok]) / (1 + z_ref[ok])
+    return {"n": int(ok.sum()), "median": float(np.median(dz)), "p95": float(np.percentile(dz, 95)),
+            "above_0.02": float(np.mean(dz > 0.02)), "above_0.15": float(np.mean(dz > 0.15))}
+
+
+def link_inputs(inputs: Path, directory: Path) -> None:
+    """Links the eazy-photoz templates and filter file of ``inputs`` into ``directory``."""
+    for name in INPUT_NAMES:
+        source, link = Path(inputs).resolve() / name, Path(directory) / name
+        if not source.exists():
+            raise FileNotFoundError(f"{source}: not an eazy-photoz checkout (no {name})")
+        if not link.exists():
+            link.symlink_to(source)
+
+
+def run(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, n_proc: int = 8,
+        mask_flag: int = 0, mask_bands: list[str] | None = None, subset: int = 0,
+        seed: int = 1, rf_filters: tuple[int, ...] = RF_FILTERS, write_h5: bool = True) -> Path:
+    """Fits ``catalog`` with ``setup`` in ``out``.
+
+    Args:
+        catalog: FITS catalog holding every column the translate file names.
+        setup: The run, usually a release setup with bands added.
+        out: Output directory (a version; created).
+        inputs: eazy-photoz checkout holding ``templates/`` and ``FILTER.RES.latest``.
+        n_proc: Processes for the fit.
+        mask_flag: Leave out ``f_``/``e_<band>`` of ``mask_bands`` where
+            ``miri_flag_<band>`` has any of these bits; 0 fits every flux.
+        mask_bands: Bands ``mask_flag`` applies to (default: the MIRI bands fitted).
+        subset: Fit only this many random rows (``use_phot == 1`` where the
+            catalog has the column) and write ``<stem>.subset.fits`` with their
+            ``id`` and ``z_phot``, to compare with the release before a full run.
+        seed: Seed of the subset draw.
+        rf_filters: Rest-frame filters besides U, B, V, J.
+        write_h5: Write ``<stem>.eazypy.h5`` (the fit, for SED plots).
+
+    Returns:
+        The ``zout`` table (``<stem>.eazypy.zout.fits``), or the subset table.
+    """
+    import eazy
+    import eazy.hdf5
+    import eazy.photoz
+
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    catalog = Path(catalog).resolve()
+    link_inputs(inputs, out)
+    stem = catalog.stem
+    if mask_flag:
+        bands = mask_bands if mask_bands is not None else [b for b in setup.bands() if b in MIRI_FILTERS]
+        cat = Table.read(catalog)
+        counts = mask_flagged(cat, bands, mask_flag)
+        logger.info("left out (miri_flag & %d): %s", mask_flag, counts)
+        catalog = out / f"{stem}_masked{mask_flag}.fits"
+        cat.write(catalog, overwrite=True)
+    param, translate, zeropoint = setup.write(out, stem, catalog)
+    prior = str(setup.params.get("APPLY_PRIOR", "n")).lower() in TRUE
+    logger.info("eazy %s on %s; setup %s; %d bands", eazy.__version__, catalog.name, setup.source,
+                len(setup.bands()))
+    with contextlib.chdir(out):
+        ez = eazy.photoz.PhotoZ(param_file=str(param), translate_file=str(translate),
+                                zeropoint_file=str(zeropoint), load_prior=prior, load_products=False)
+        ez.cat = ez.cat.filled(-99)
+        ez.set_sys_err(positive=True)
+        sample = ez.idx
+        if subset:
+            pool = ez.idx[np.asarray(ez.cat["use_phot"]) == 1] if "use_phot" in ez.cat.colnames else ez.idx
+            rng = np.random.default_rng(seed)
+            sample = np.sort(rng.choice(pool, size=min(subset, len(pool)), replace=False))
+        ez.fit_parallel(sample, n_proc=n_proc, prior=prior, beta_prior=False)
+        if subset:
+            dest = out / f"{stem}.subset.fits"
+            Table({"id": np.asarray(ez.cat["id"])[sample],
+                   "z_phot": np.asarray(ez.zbest)[sample]}).write(dest, overwrite=True)
+            return dest
+        zout, _ = ez.standard_output(prior=prior, beta_prior=False, rf_pad_width=0.5, rf_max_err=2,
+                                     extra_rf_filters=list(rf_filters), n_proc=min(n_proc, 2),
+                                     save_fits=False)
+    u_v = -2.5 * np.log10(np.asarray(zout["restU"], float) / np.asarray(zout["restV"], float))
+    v_j = -2.5 * np.log10(np.asarray(zout["restV"], float) / np.asarray(zout["restJ"], float))
+    zout["u_v"], zout["v_j"], zout["uvj_class"] = u_v, v_j, uvj_class(u_v, v_j)
+    zout.meta["EZSETUP"] = (setup.source[:68], "release setup the run repeats")
+    zout.meta["EZCAT"] = (catalog.name[:68], "catalog fitted")
+    dest = out / f"{stem}.eazypy.zout.fits"
+    zout.write(dest, overwrite=True)
+    if write_h5:
+        eazy.hdf5.write_hdf5(ez, h5file=str(out / f"{stem}.eazypy.h5"))
+    logger.info("wrote %s", dest)
+    return dest

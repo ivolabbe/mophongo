@@ -67,6 +67,25 @@ def test_band_columns_rows_flags_and_weights(tmp_path):
     assert old.flag[4] == va.FLAG_NO_COUNTERPART
 
 
+def test_band_columns_weights_from_an_rms_map_match_the_weight_map(tmp_path):
+    """An rms map (wht_lo_kind = "rms") gives the w_ of the inverse-variance map it describes."""
+    base = _base()
+    fit = _fit_table(tmp_path, ids=[1, 2], flux=[60.0, 60.0], err=[10.0, 10.0])
+    x = (base["x"] + 0.5) / 2 - 0.5
+    y = (base["y"] + 0.5) / 2 - 0.5
+    wht_path = _weight(tmp_path)
+    ivar = va.band_columns(base, fit, wht_path, x, y)
+    rms = 1 / np.sqrt(fits.getdata(wht_path))
+    rms_path = tmp_path / "rms.fits"
+    fits.PrimaryHDU(np.where(np.isfinite(rms), rms, 0).astype(np.float32)).writeto(rms_path)
+    from_rms = va.band_columns(base, fit, rms_path, x, y, wht_kind="rms")
+    np.testing.assert_allclose(from_rms.weight, ivar.weight)
+    as_weight = va.band_columns(base, fit, rms_path, x, y)          # the old reading: inverted
+    assert not np.allclose(as_weight.weight, ivar.weight)
+    with pytest.raises(ValueError, match="wht_kind"):
+        va.band_columns(base, fit, rms_path, x, y, wht_kind="var")
+
+
 def test_band_columns_refuses_a_table_without_est3_errors(tmp_path):
     t = Table({"id": [1], "ap_flux_est3_1": [1.0], "flag_astrom_1": [0]})
     path = tmp_path / "old_fit_table.fits"

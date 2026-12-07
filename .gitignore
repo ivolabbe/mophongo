@@ -17,9 +17,10 @@ examples/*
 !examples/minerva/
 examples/minerva/*
 !examples/minerva/*.json
-# the catalog staging and the mMIRI catalog of a MINERVA campaign
-!examples/minerva/stage_catalogs.py
-!examples/minerva/make_mmiri_catalog.py
+# the scripts of a MINERVA campaign (catalog staging, the mMIRI catalog, EAZY),
+# and the release EAzY setups run_eazy.py repeats (small text files)
+!examples/minerva/*.py
+!examples/minerva/eazy/
 # UNCOVER runs (Abell 2744): the per-band configs as for MINERVA, with their
 # generator, and the master scripts and notes of that campaign. Logs and run
 # output in there stay ignored.
@@ -40,11 +41,12 @@ examples/uncovered/*
 #
 # `examples/*` above stops git descending into a directory at all, so the two
 # have to be un-ignored before any rule inside them can apply.
-# Campaign toolkits: track the scripts and docs, never the generated configs.
-# arcify.py/ozify.py rewrite a MINERVA config into <name>_canfar.json or
-# <name>_ozstar.json with absolute paths for one cluster and one account -
-# /fred/<project>/<user>/... and /arc/... - so they are per-machine working
-# data, not source. Regenerate them; do not commit them.
+# Campaign toolkits: the scripts, docs, and the generated configs and staging
+# lists (2026-12-07; untracked before). arcify.py/ozify.py rewrite a MINERVA
+# config into <name>_canfar.json or <name>_ozstar.json with absolute paths for
+# one cluster and one account (/fred/<project>/<user>/..., /arc/...); they are
+# tracked so the exact inputs of a campaign are in the history. Regenerate and
+# commit them after a config-related change.
 !examples/canfar/
 !examples/ozstar/
 examples/canfar/*
@@ -52,9 +54,13 @@ examples/ozstar/*
 !examples/canfar/*.py
 !examples/canfar/*.md
 !examples/canfar/*.sh
+!examples/canfar/*.json
+!examples/canfar/*.tsv
 !examples/ozstar/*.py
 !examples/ozstar/*.md
 !examples/ozstar/*.sh
+!examples/ozstar/*.json
+!examples/ozstar/*.tsv
 !examples/canfar/jobs/
 examples/canfar/jobs/*
 !examples/canfar/jobs/*.sh

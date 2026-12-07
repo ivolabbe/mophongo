@@ -1,0 +1,97 @@
+---
+name: mophongo-photoz
+description: "Rerun the MINERVA release EAZY photometric redshifts with the mophongo MIRI bands added: mophongo.photoz (EazySetup.from_dir/read/with_bands/write, run, mask_flagged, uvj_class, dz_stats, MIRI_FILTERS), examples/minerva/run_eazy.py, the release setups in examples/minerva/eazy/ (the NIRCam SUPER sfhz_blue_agn ZPiter run is the reference; Y. Asada's _wMIRI runs differ), the eazy-photoz checkout ($EAZYCODE) and the eazy-py install, the subset check against the release zout before a full field, masking flagged MIRI fluxes, OzStar compute-node jobs, and the SED overview pages. Use for 'rerun eazy with the MIRI bands', 'photo-z of the mMIRI catalog', 'compare with the release photo-z', 'reproduce Asada's wMIRI run', 'set up eazy-photoz for mophongo', 'UVJ classes from the new run', or 'SED pages of the new photo-z'."
+---
+
+# EAZY with the mophongo MIRI bands
+
+A release photo-z run is described by three small files: `.param`, `.translate` and
+`.zeropoint`. `mophongo.photoz` reads them, adds the MIRI bands of an mMIRI catalog at
+zeropoint 1, and fits with that setup, so the MIRI bands are the only difference from
+the release run. Input: an mMIRI catalog (the `mophongo-catalog` skill). Code:
+`src/mophongo/photoz.py`, `examples/minerva/run_eazy.py`, the setups in
+`examples/minerva/eazy/` (with `README.md`). API and setup details:
+`reference/photoz.md`.
+
+## Set up once (the person running it)
+
+- **eazy-py** in a venv with mophongo installed: `pip install eazy==0.8.6`. Never
+  `pip install --target`. mophongo does not depend on it; `photoz.run` imports it.
+- **eazy-photoz** (templates and filters), cloned by you, on a login node on OzStar
+  (compute nodes have no internet):
+
+  ```bash
+  git clone https://github.com/gbrammer/eazy-photoz && cd eazy-photoz
+  git checkout 0499b4b                          # the commit UNCOVER used
+  ln -s filters/FILTER.RES.latest . && ln -s filters/FILTER.RES.latest.info .
+  export EAZYCODE=$PWD                          # or pass --inputs
+  ```
+
+  `photoz.link_inputs` needs `templates/`, `FILTER.RES.latest` and `FILTER.RES.latest.info`
+  at the top of the checkout, and links them into each output directory.
+
+## The reference run
+
+By default `run_eazy.py` repeats the **NIRCam SUPER `sfhz_blue_agn` ZPiter** release run of
+the catalog the MIRI columns went into: it reads the header `MIRIBASE` and maps the
+catalog to its NIRCam setup (`n3.0_m3.1_v1.2.1` -> `eazy/uds_n3.0_v1.2`). It adds every MIRI
+band with an `f_<band>` column at zeropoint 1; Asada's `f_aper_<band>` are not fitted.
+Y. Asada's `_wMIRI` runs are a different setup (`Z_STEP` 0.01 against 0.005, `N_MIN_COLORS`
+5 against 2, `USE_ZSPEC_FOR_REST y`): use one only with `--setup` to reproduce her run,
+never as the comparison for the mophongo bands.
+
+## Run
+
+```bash
+cd examples/minerva
+# 1. control: the setup alone reproduces the release on 2000 random use_phot objects
+python run_eazy.py <mMIRI catalog> --out <dir>/control --no-miri --subset 2000 --release-zout <staged zout name>
+# 2. the full field with the MIRI bands
+python run_eazy.py <mMIRI catalog> --out <dir>/v0.1
+# variant: leave out MIRI fluxes whose miri_flag_<band> has bit 4
+python run_eazy.py <mMIRI catalog> --out <dir>/v0.1_mask4 --mask-flag 4
+```
+
+Flags: `--inputs` (default `$EAZYCODE`), `--out` (required; a version directory), `--site
+{local,ozstar}`, `--setup <dir>`, `--no-miri`, `--mask-flag <bits>`, `--subset <n>`,
+`--release-zout` (a path, or a file name looked up at the site), `--n-proc` (8).
+
+**Where.** Full fields (UDS 346k objects, EGS 521k) belong on a compute node; 2000 objects
+fit in 7.6 s on 4 processes after about 4 min of template setup. On OzStar submit
+`examples/ozstar/jobs/eazy.slurm` (its header has the `sbatch --export` line: `PYTHON`, `SRC`,
+`CATALOG`, `OUT`, `EAZYCODE`, `RELEASE_ZOUT`, `DATA`): the control above, then the full field.
+A worked instance is `/fred/oz030/ilabbe/mophongo/photoz/uds/v0.1/eazy.sbatch` (UDS, job
+22379503). The release zout and h5 to compare with are staged into `$OZSTAR_BASE/data` by
+`submit.py latest --get` (`examples/ozstar/minerva_latest.py`, its `eazy` entry: the NIRCam
+ZPiter zout and h5 only), so `--release-zout` takes the staged file name there.
+
+**Validation.** Reproducing Asada's UDS `_wMIRI` run with this module on 2000 random
+`use_phot` objects: n 1967, median |dz|/(1+z) 0, 95th percentile 2.2e-7, none above 0.02
+(eazy 0.8.6 against her 0.8.5). The control on OzStar (NIRCam bands of the UDS mMIRI v0.1
+catalog against the release `n3.0_v1.2` ZPiter zout): n 1980, median 0, 95th percentile
+1.5e-7, none above 0.02.
+
+## Outputs in `--out`
+
+| file | content |
+|---|---|
+| `<stem>.eazypy.zout.fits` | the release zout columns plus `u_v`, `v_j`, `uvj_class` (1 quiescent, 0 star forming, -1 out of bounds); header `EZSETUP`, `EZCAT` |
+| `<stem>.eazypy.h5` | the fit, for SED plots |
+| `<stem>.zphot.param`, `.translate`, `.zeropoint` | the setup actually run |
+| `<stem>.subset.fits` | with `--subset`: `id`, `z_phot`; the dz statistics go to the log |
+| `<stem>_masked<bits>.fits` | with `--mask-flag`: the catalog fitted |
+
+`<stem>` is the catalog's file stem. Versions are directories: a new setup or catalog is
+a new `--out`, never a renamed file.
+
+## SED overview and source pages
+
+> **In progress, not documented yet.** The pages come from `src/mophongo/sed_pages.py`
+> and `examples/minerva/sed_pages.py`, which another change is writing now; their API
+> goes here once it lands. Five sources per class by default, more on request.
+
+## Keeping this skill true
+
+Flags and imports checked against the code in the repository `.venv` on 2026-12-07
+(eazy-py itself is not installed there, so `photoz.run` was not executed). A change to
+the behavior documented here updates this skill in the same change.

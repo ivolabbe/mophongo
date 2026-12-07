@@ -1,20 +1,26 @@
 #!/usr/bin/env python
-"""mMIRI for a MINERVA field: the mophongo MIRI totals added to the NIRCam SUPER catalog.
+"""mMIRI for a MINERVA field: the mophongo MIRI totals added to the release catalog the fits used.
 
-Writes ``<out>/<NIRCam catalog stem>_mMIRI_<version>.fits``: the field's NIRCam SUPER
-catalog (``n<X>_v<Y>``, no MIRI), row for row, with ``f_``, ``e_``, ``w_`` per fitted
-MIRI band after the NIRCam bands and ``miri_flag_<band>`` at the end, as the UNCOVER
-mMIRI catalogs (``mophongo.value_added``; flag bits there). Where the field has only the
-``_wMIRI`` catalog (Y. Asada's MIRI aperture photometry added), that is the base and its
-MIRI columns are kept as ``f_aper_<band>``, ``e_aper_<band>``, ``w_aper_<band>``.
+Writes ``<out>/<catalog stem>_mMIRI_<version>.fits``: the release SUPER catalog the
+band configs name (their ``catalog``, without the ``_mophongo`` suffix of a locally
+staged copy), row for row, with ``f_``, ``e_``, ``w_`` per fitted MIRI band after the
+NIRCam bands and ``miri_flag_<band>`` at the end, as the UNCOVER mMIRI catalogs
+(``mophongo.value_added``; flag bits there). The fits were made on that catalog, so
+its ids are the fit tables' ids. A ``_wMIRI`` catalog (Y. Asada's MIRI aperture
+photometry added) keeps its MIRI columns as ``f_aper_<band>``, ``e_aper_<band>``,
+``w_aper_<band>``.
 
-    python make_mmiri_catalog.py uds --tables <run dir> --version v0.1 --run run3 --out <dir>
+    python make_mmiri_catalog.py uds --tables <run>/uds --version v0.1 --run run3 --out <dir>
 
-``--tables`` holds ``<field>_<band>/<field>_<band>_fit_table.fits`` (``submit.py fetch``);
-every band found there is added. The weight maps and the grids come from the band
-configs in this directory. The fit tables need ``ap_flux_est3_1`` and ``ap_err_est3_1``,
-which the run3 tables of August 2026 lack: a photometry pass in run3 writes them
-(``../ozstar/MANUAL.md`` 3.6). Run with the mophongo environment.
+``--tables`` holds ``<field>_<band>/<field>_<band>_fit_table.fits`` (on OzStar the
+run's field directory, ``$OZSTAR_BASE/run3/uds``; elsewhere ``submit.py fetch``);
+every band found there is added. ``--site`` says where the inputs are
+(``sites.py``): ``ozstar`` reads the run's configs
+(``$OZSTAR_BASE/$OZSTAR_RUN/config/<field>_<band>_ozstar.json``) and the catalog in
+the OzStar data directory; ``local`` reads the configs in this directory and the
+local staged tree. It defaults to ``ozstar`` on the cluster. The fit tables need
+``ap_flux_est3_1`` and ``ap_err_est3_1``: a photometry pass in the fit's run writes
+them (``../ozstar/MANUAL.md`` 3.6). Run with the mophongo environment.
 """
 from __future__ import annotations
 
@@ -31,7 +37,9 @@ from astropy.table import Table
 from astropy.wcs import WCS
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_minerva_configs as mmc  # noqa: E402
+import sites  # noqa: E402
 from mophongo import value_added  # noqa: E402
 
 log = logging.getLogger("mmiri")
@@ -48,20 +56,18 @@ def read_config(path: Path) -> dict:
     return json.loads(re.sub(r"(?m)^\s*#.*$", "", path.read_text()))
 
 
-def base_catalog(rel: mmc.Release) -> tuple[Path, bool]:
-    """The field's NIRCam SUPER catalog, or its ``_wMIRI`` catalog when there is no other.
+def base_catalog(configs: dict[str, dict], site: str) -> tuple[Path, bool]:
+    """The release catalog the band ``configs`` were fitted on, at ``site``.
 
+    A locally staged copy (``..._mophongo.fits``: the release catalog plus the
+    columns the fit reads) names its release catalog without the suffix.
     Returns ``(path, has_miri)``.
     """
-    root = mmc.DATA / rel.local
-    nircam = sorted(p for p in root.rglob("*ACS+WEBB_Kf444w_SUPER_CATALOG.fits") if rel.seg_dir in str(p))
-    if nircam:
-        return nircam[0], False
-    wmiri = mmc._find_release(root, rel.cat_dir, "*SUPER_CATALOG_wMIRI.fits", "SUPER catalog wMIRI",
-                              exclude=".eazypy.")
-    if wmiri is None:
-        raise SystemExit(f"{rel.local}: no SUPER catalog")
-    return wmiri, True
+    names = {Path(c["catalog"]).name.replace("_mophongo.fits", ".fits") for c in configs.values()}
+    if len(names) != 1:
+        raise SystemExit(f"the band configs name {len(names)} catalogs: {sorted(names)}")
+    name = names.pop()
+    return sites.find_input(name, site), name.endswith("_wMIRI.fits")
 
 
 def bin_factor(sci_hi: str, sci_lo: str) -> int:
@@ -81,6 +87,8 @@ def main() -> None:
     ap.add_argument("--version", required=True, help="mMIRI version, e.g. v0.1")
     ap.add_argument("--run", required=True, help="mophongo run the tables come from, e.g. run3")
     ap.add_argument("--out", type=Path, required=True, help="output directory")
+    ap.add_argument("--site", choices=sites.SITES, default=sites.detect(),
+                    help="where the configs and inputs are (default: ozstar on the cluster, else local)")
     args = ap.parse_args()
     rel = next(r for r in mmc.RELEASES if r.field == args.field)
 
@@ -90,7 +98,8 @@ def main() -> None:
     bands = [b for b in MIRI_ORDER if b in names]
     if not bands:
         raise SystemExit(f"no {rel.field}_<band>/ fit tables in {args.tables}")
-    path, has_miri = base_catalog(rel)
+    configs = {band: read_config(sites.band_config(rel.field, band, args.site)) for band in bands}
+    path, has_miri = base_catalog(configs, args.site)
     log.info("%s: base %s%s; bands %s", rel.local, path.name,
              " (MIRI aperture columns renamed)" if has_miri else "", ", ".join(bands))
     base = Table.read(path)
@@ -99,14 +108,15 @@ def main() -> None:
 
     columns = {}
     for band in bands:
-        cfg = read_config(HERE / f"{rel.field}_{band}.json")
+        cfg = configs[band]
         k = bin_factor(cfg["sci_hi"], cfg["sci_lo"])
         # catalog (x, y) on the detection grid -> pixel of the nested MIRI grid
         x = (value_added._floats(base, "x") + 0.5) / k - 0.5
         y = (value_added._floats(base, "y") + 0.5) / k - 0.5
         name = names[band].name
         columns[band] = value_added.band_columns(base, names[band] / f"{name}_fit_table.fits",
-                                                 Path(cfg["wht_lo"]), x, y)
+                                                 Path(cfg["wht_lo"]), x, y,
+                                                 wht_kind=cfg.get("wht_lo_kind", "ivar"))
     out = value_added.add_band_columns(base, columns, UNIT)
 
     psf = value_added.anchor_meta(columns)

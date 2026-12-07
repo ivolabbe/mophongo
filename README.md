@@ -20,6 +20,11 @@ Alternatively, you can install in editable mode with pip:
 pip install -e .
 ```
 
+Coding agents (Claude Code) that use mophongo can load the skills in
+`skills/` (running mophongo, the MIRI catalog, EAZY photo-z):
+`skills/install.sh --dry-run`, then `skills/install.sh`, links them into
+`~/.claude/skills` (see `AGENTS.md`).
+
 ## Usage
 
 ```python

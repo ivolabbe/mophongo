@@ -93,13 +93,16 @@ def band_columns(
     y_lo: np.ndarray,
     ref_band: str = "f444w",
     unmeasured_as_faint: bool = False,
+    wht_kind: str = "ivar",
 ) -> BandColumns:
     """The mophongo columns of one band, on the rows of ``base``.
 
     Args:
         base: NIRCam catalog; its ``id`` ties the rows to the fit table.
         fit_table: The band's ``<name>_fit_table.fits`` (fitted band index 1).
-        wht_path: The band's weight map, as fitted.
+        wht_path: The band's noise map, as fitted (the run config's ``wht_lo``).
+        wht_kind: What ``wht_path`` holds, as the run config's ``wht_lo_kind``:
+            ``"ivar"`` (a weight map) or ``"rms"`` (turned into 1/rms**2 here).
         x_lo, y_lo: Pixel of each ``base`` row on the weight map (0-indexed,
             rounded to the nearest pixel here).
         ref_band: Detection-side band whose catalog S/N decides bits 4 and 8.
@@ -145,6 +148,11 @@ def band_columns(
     flag[unmeasured] |= FLAG_NO_REFERENCE
 
     wht = fits.getdata(wht_path).astype(np.float32)
+    if wht_kind == "rms":
+        with np.errstate(divide="ignore", invalid="ignore"):
+            wht = np.where(np.isfinite(wht) & (wht > 0), 1.0 / wht**2, 0.0).astype(np.float32)
+    elif wht_kind != "ivar":
+        raise ValueError(f"wht_kind must be 'ivar' or 'rms', got {wht_kind!r}")
     weight = relative_weight(wht, np.rint(x_lo), np.rint(y_lo))
     meta = {key: header[key] for key in META_CARDS if key in header}
     with np.errstate(invalid="ignore", divide="ignore"):

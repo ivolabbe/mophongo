@@ -31,6 +31,8 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Column, MaskedColumn, Table
 
+from .pipeline import WEIGHT_KINDS, ivar_from_rms
+
 logger = logging.getLogger(__name__)
 
 #: Bits of ``miri_flag_<band>``.
@@ -69,9 +71,10 @@ def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
 
     The definition of the SUPER catalogs' ``w_`` columns (aperpy ``SRC_MEDWHT /
     MAX_WHT``). Zero where the box holds no positive weight or the position is
-    not finite; NaN where the pixel is off the map.
+    not finite; NaN where the pixel is off the map. Non-finite pixels of the map
+    (inf, NaN) are ignored, in the box and in the percentile.
     """
-    top = float(np.percentile(wht[wht > 0], 99))
+    top = float(np.percentile(wht[np.isfinite(wht) & (wht > 0)], 99))
     out = np.zeros(len(x))
     ny, nx = wht.shape
     for i, (xi, yi) in enumerate(zip(x, y)):
@@ -84,7 +87,7 @@ def relative_weight(wht: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray
             out[i] = np.nan
             continue
         box = wht[max(iy - BOX, 0):min(iy + BOX + 1, ny), max(ix - BOX, 0):min(ix + BOX + 1, nx)]
-        box = box[box > 0]
+        box = box[np.isfinite(box) & (box > 0)]
         if box.size:
             out[i] = float(np.median(box)) / top
     return out
@@ -98,18 +101,22 @@ def band_columns(
     y_lo: np.ndarray,
     ref_band: str = "f444w",
     unmeasured_as_faint: bool = False,
+    wht_kind: str = "ivar",
 ) -> BandColumns:
     """The mophongo columns of one band, on the rows of ``base``.
 
     Args:
         base: NIRCam catalog; its ``id`` ties the rows to the fit table.
         fit_table: The band's ``<name>_fit_table.fits`` (fitted band index 1).
-        wht_path: The band's weight map, as fitted.
+        wht_path: The band's weight map, as fitted (the config's ``wht_lo``; see ``wht_kind``).
         x_lo, y_lo: Pixel of each ``base`` row on the weight map (0-indexed,
             rounded to the nearest pixel here).
         ref_band: Detection-side band whose catalog S/N decides bits 4 and 8.
         unmeasured_as_faint: Set bit 4, not 8, where ``ref_band`` is not
             measured (UNCOVER MIRI v0.1 did).
+        wht_kind: What ``wht_path`` holds, as the run config's ``wht_lo_kind``:
+            ``"ivar"`` (a weight map) or ``"rms"`` (a noise map, read as 1/rms**2
+            with ``pipeline.ivar_from_rms``, as the fit read it).
     """
     with fits.open(fit_table) as hdul:
         header = hdul[1].header
@@ -149,7 +156,11 @@ def band_columns(
     flag[orphan] |= FLAG_NO_COUNTERPART
     flag[unmeasured] |= FLAG_NO_REFERENCE
 
+    if wht_kind not in WEIGHT_KINDS:
+        raise ValueError(f"wht_kind must be one of {WEIGHT_KINDS}, not {wht_kind!r}")
     wht = fits.getdata(wht_path).astype(np.float32)
+    if wht_kind == "rms":
+        wht = ivar_from_rms(wht)
     weight = relative_weight(wht, np.rint(x_lo), np.rint(y_lo))
     meta = {key: header[key] for key in META_CARDS if key in header}
     with np.errstate(invalid="ignore", divide="ignore"):

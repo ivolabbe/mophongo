@@ -127,7 +127,8 @@ def main() -> None:
         name = names[band].name
         check_positions(base, names[band] / f"{name}_fit_table.fits", path.name)
         columns[band] = value_added.band_columns(base, names[band] / f"{name}_fit_table.fits",
-                                                 Path(cfg["wht_lo"]), x, y)
+                                                 Path(cfg["wht_lo"]), x, y,
+                                                 wht_kind=cfg.get("wht_lo_kind", "ivar"))
     out = value_added.add_band_columns(base, columns, UNIT)
 
     psf = value_added.anchor_meta(columns)

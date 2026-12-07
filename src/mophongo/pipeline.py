@@ -4602,6 +4602,19 @@ class Pipeline:
         col = config.phot.aperture_catalog
         if isinstance(col, str) and col not in cat.colnames:
             by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
+            # load_data cut this catalog with the config of the pass, which can
+            # drop sources the fit has; say which, rather than a bare KeyError
+            missing = [int(i) for i in cat["id"] if int(i) not in by_id]
+            if missing:
+                raise ValueError(
+                    f"{len(missing)} of the {len(cat)} fitted sources are not in the "
+                    f"catalog of this pass, so their {col!r} cannot be copied: ids "
+                    f"{missing[:10]}{' ...' if len(missing) > 10 else ''}. load_data cut "
+                    "that catalog with the present config; a trial patch, weight map "
+                    "(footprint_filter) or catalog other than the fit's drops sources "
+                    "the fit has. Run the pass with the fit's inputs (for a full-field "
+                    "fit, ozify.py --r-trial 0)."
+                )
             rows = [by_id[int(i)] for i in cat["id"]]
             cat[col] = self.catalog[col][rows]
 

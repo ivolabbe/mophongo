@@ -1792,6 +1792,16 @@ class Pipeline:
         shift block -- because calling that "converged" would claim an
         astrometric solution that was never solved for.
 
+        A scene that does not converge (``astrom_converged`` False) falls back
+        to zero shift: its templates are returned to their catalog positions
+        before the closing solve, so its fluxes are measured unshifted and
+        ``Template.shifted`` (hence the reported ``dx``, ``dy``) reads zero.
+        The last iterate of such a scene can be far off: 4 to 14 fit pixels,
+        one at 41, in the Abell 2744 full-field fits of 2026-12-07, where
+        converged scenes with five or more anchors sit at a median below one
+        pixel. The scene stays flagged; its ``shifts`` and ``shift_cov`` still
+        describe the last pass, as a record of what was rejected.
+
         Both :meth:`run` and :meth:`_solve_frozen_scene` go through here, so a
         refit is refined exactly as the run refined it. A refit that took a
         single pass would not be comparable with anything the run wrote: the
@@ -1831,6 +1841,25 @@ class Pipeline:
                 if scene.astrom_converged is not False:
                     break
 
+        if scene.astrom_converged is False:
+            # Not converged: undo the accumulated shift so the closing solve
+            # runs on the templates at their catalog positions. Restored from
+            # the pre-shift pixels apply_template_shifts keeps, not by shifting
+            # back, which it skips below 0.01 px and which resamples.
+            for tmpl in scene.templates:
+                base = tmpl.__dict__.pop("_data_unshifted", None)
+                if base is None and np.any(tmpl.shifted != 0.0):
+                    raise RuntimeError(
+                        f"template {tmpl.id} is shifted but holds no pre-shift "
+                        "pixels; cannot return it to zero shift"
+                    )
+                if base is not None:
+                    tmpl.data = base
+                tmpl.shifted[:] = 0.0
+                tmpl.to_shift[:] = 0.0
+                tmpl.flag &= ~Template.FLAG_SHIFTED
+            scene.A, scene.b = None, None  # rebuild against the restored templates
+
         if final_cfg is not None:
             with self._phase("final flux solve"):
                 scene.solve(config=final_cfg)
@@ -1840,7 +1869,7 @@ class Pipeline:
             scene.id, scene.astrom_niter, scene.astrom_step or 0.0,
             "converged" if scene.astrom_converged
             else ("no shift fitted" if scene.astrom_converged is None
-                  else "still moving"),
+                  else "not converged, fitted at zero shift"),
         )
         return scene.astrom_converged
 
@@ -3206,7 +3235,9 @@ class Pipeline:
         ``dx``, ``dy`` are the *applied* shift field sampled at the scene
         centre, so they stay a summary of what the sources actually moved
         rather than the last pass's coefficients, which is a different and
-        smaller thing.
+        smaller thing. ``flag_astrom`` is 0 converged, 1 not converged and
+        therefore fitted at zero shift (``dx``, ``dy`` read 0), -1 no shift
+        fitted.
 
         Public because a run that died drawing figures re-emits this from a
         reloaded fit, and it has to be the same file either way.
@@ -4965,7 +4996,8 @@ class Pipeline:
         scene_flags
             Scene-level astrometry verdict per scene id, inherited by every
             source fitted in that scene and written as ``flag_astrom_<idx>``
-            (0 converged, 1 still moving when the pass budget ran out).
+            (0 converged, 1 still moving when the pass budget ran out and
+            therefore fitted at zero shift).
             Sources with no template, and scenes with no verdict, keep -1.
         """
 
@@ -6371,13 +6403,13 @@ class Pipeline:
                 if config.fit_astrometry_niter > 0 else "",
             )
 
-            # Scenes still moving when the budget ran out: their shifts are the
-            # last iterate, not a converged solution. Worth knowing which.
+            # Scenes still moving when the budget ran out were fitted at zero
+            # shift (_refine_scene_astrometry). Worth knowing which.
             if unconverged:
                 slow = sorted(unconverged, key=lambda s: -(s.astrom_step or 0.0))
                 logger.warning(
                     "[Scenes] %d of %d scene(s) did not converge in %d passes "
-                    "(tol %s); worst: %s",
+                    "(tol %s), fitted at zero shift; worst: %s",
                     len(unconverged), len(scenes), niter_scene, tol_txt,
                     ", ".join(f"scene {s.id} ({s.astrom_step:.3f} pix)" for s in slow[:5]),
                 )

@@ -116,9 +116,11 @@ copied through.
   that scene: `0` when the scene's shifts converged, `1` when it was still
   moving after `FitConfig.fit_astrometry_niter` passes, `-1` for sources with
   no template. Convergence is a property of the scene (all its members came
-  out of the same solve/apply passes), so a `1` marks the whole group whose
-  positions, and therefore fluxes, are the last iterate rather than a
-  converged solution. The run logs a warning naming the worst offenders,
+  out of the same solve/apply passes), so a `1` marks the whole group. Such a
+  scene falls back to zero shift: its templates are returned to their catalog
+  positions and its fluxes are measured there, because the last iterate of a
+  scene that did not converge can be several pixels off. The run logs a
+  warning naming the worst offenders,
   `<name>_scene_catalog.csv` carries the same verdict per scene, and the
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
@@ -514,7 +516,8 @@ amplitude of the gradient the field actually carried, which is the direct way
 to see whether the extra terms did anything.
 
 `flag_astrom` records how the shift ended: `0` converged, `1` still moving
-when the budget ran out, `-1` no verdict. Every source of the scene inherits it
+when the budget ran out and therefore fitted at zero shift (`dx`, `dy` read
+`0`), `-1` no verdict. Every source of the scene inherits it
 as the fit table's `flag_astrom_<i>`. How it got there is in the `SCENES`
 extension of the fit table, not in this file: `astrom_niter` (solve/apply
 passes this scene used before it dropped out of the loop), `astrom_step` (its

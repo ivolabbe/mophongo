@@ -2286,6 +2286,12 @@ class Pipeline:
             _stamp_provenance(prm_hi, **want_hi)
             _stamp_provenance(prm_lo, **want_lo)
             self._anchor_psf_maps(prm_hi, prm_lo, write=False)
+            # The kernel map on disk was matched between the PSF maps being
+            # replaced here; drop it so build_kernels matches the new pair.
+            # unlink removes a seeded symlink, not the map it points to.
+            for path in (self.f_kernel, self.f_kernel.with_suffix(".fits")):
+                path.unlink(missing_ok=True)
+            self.prm_kern = None
             prm_hi.to_file(self.f_psf_hi)
             prm_lo.to_file(self.f_psf_lo)
             self.prm_hi, self.prm_lo = prm_hi, prm_lo
@@ -2313,7 +2319,9 @@ class Pipeline:
                 regularized, it is optimized once on a representative region.
 
         A cached map records the method and regularization that produced it and
-        is reused only when the method matches; otherwise it is rebuilt. The
+        is reused only when the method and ``psf.size`` match; otherwise it is
+        rebuilt. :meth:`build_psfs` deletes it whenever it rebuilds the PSF
+        maps, so a kernel never outlives the PSF pair it was matched between. The
         matching method is worth a few percent in the flux scale
         (docs/ENCIRCLED_ENERGY.pdf), so silently reusing a map built another way
         would apply a correction the run did not ask for.
@@ -2327,8 +2335,11 @@ class Pipeline:
                 cached_reg = _provenance(cached, "kernel_reg")
                 cached_reg = float("nan") if cached_reg is None else float(cached_reg)
                 cached_source = _provenance(cached, "kernel_psf_source")
+                cached_size = _provenance(cached, "psf_size")
+                want_size = float(self.run_config.psf.size or 0.0)
                 if (cached_method is not None and str(cached_method) == method
-                        and str(cached_source) == _KERNEL_PSF_SOURCE):
+                        and str(cached_source) == _KERNEL_PSF_SOURCE
+                        and _provenance_matches(cached, {"psf_size": want_size}) is None):
                     phase.from_disk()
                     self.prm_kern = cached
                     logger.info(
@@ -2337,10 +2348,13 @@ class Pipeline:
                     )
                     return self
             logger.warning(
-                "cached kernel map %s was built with method=%s from %s; this run "
-                "wants %s from %s, so it is being rebuilt",
+                "cached kernel map %s was built with method=%s from %s at "
+                "psf_size=%s; this run wants %s from %s at psf_size=%.3g, so it "
+                "is being rebuilt",
                 self.f_kernel, cached_method or "unrecorded",
-                cached_source or "unrecorded", method, _KERNEL_PSF_SOURCE,
+                cached_source or "unrecorded",
+                "unrecorded" if cached_size is None else cached_size,
+                method, _KERNEL_PSF_SOURCE, want_size,
             )
 
         with self._phase("epsf grids"):

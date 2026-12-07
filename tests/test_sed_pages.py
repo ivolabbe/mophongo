@@ -1,0 +1,293 @@
+"""SED overview and summary pages: class selection, stamps, the DJA call and rendering.
+
+Synthetic data only: no network (the DJA call is replaced) and no eazy-py
+(the fits dict is made by hand in the layout of ``extract_fits``).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import requests
+from astropy.io import fits
+from astropy.table import Table
+from astropy.wcs import WCS
+
+from mophongo import sed_pages as sp
+
+RA0, DEC0 = 34.40, -5.20
+
+
+# --------------------------------------------------------------------------- selection
+
+DEFAULT = dict(use_phot=1, flag_star=0, flux_radius=0.2, use_aper=0.32, z_spec=-99.0,
+               f444=100.0, e444=1.0, f770=50.0, e770=5.0, f1500=np.nan, e1500=np.nan, flag770=0, flag1500=0,
+               z_new=2.0, z_old=2.0, z160=1.8, quiescent=False)
+
+
+def _catalog(rows: list[dict]) -> tuple[Table, Table, Table]:
+    """Catalog, new zout and release zout (UVJ from rest-frame fluxes) of ``rows`` over DEFAULT."""
+    full = [DEFAULT | r for r in rows]
+    n = len(full)
+    col = {k: np.array([r[k] for r in full]) for k in DEFAULT}
+    ids = np.arange(1, n + 1)
+    cat = Table({"id": ids, "ra": RA0 + 0.001 * ids, "dec": np.full(n, DEC0),
+                 "use_phot": col["use_phot"], "flag_star": col["flag_star"], "flux_radius": col["flux_radius"],
+                 "use_aper": col["use_aper"], "z_spec": col["z_spec"],
+                 "f_f444w": col["f444"], "e_f444w": col["e444"], "f_f770w": col["f770"], "e_f770w": col["e770"],
+                 "f_f1500w": col["f1500"], "e_f1500w": col["e1500"],
+                 "miri_flag_f770w": col["flag770"], "miri_flag_f1500w": col["flag1500"]})
+    zout = Table({"id": ids, "z_phot": col["z_new"], "z160": col["z_new"] - 0.1, "z840": col["z_new"] + 0.1})
+    # U-V 2.0, V-J 1.0 is quiescent; 0.5, 0.5 star forming
+    u_v = np.where(col["quiescent"], 2.0, 0.5)
+    v_j = np.where(col["quiescent"], 1.0, 0.5)
+    release = Table({"id": ids, "z_phot": col["z_old"], "z160": col["z160"], "z840": col["z_old"] + 0.2,
+                     "restV": np.ones(n), "restU": 10 ** (-0.4 * u_v), "restJ": 1 / 10 ** (-0.4 * v_j)})
+    return cat, zout, release
+
+
+# id: what it tests
+ROWS = [
+    dict(flag_star=1, flux_radius=0.1, f444=1000.0, f770=300.0, e770=10.0),             # 1 star, S/N 30
+    dict(flag_star=1, flux_radius=0.1, f444=1000.0, f770=300.0, e770=15.0),             # 2 star, S/N 20
+    dict(flag_star=1, flux_radius=0.1, f444=1000.0, f770=800.0, e770=10.0),             # 3 flat: not a star
+    dict(flag_star=1, flux_radius=0.1, f444=1000.0, f770=300.0, e770=10.0, flag770=1),  # 4 flagged: not a star
+    dict(f444=10.0, e444=1.0, f770=100.0, e770=10.0),                                    # 5 red, S/N 10
+    dict(f444=10.0, e444=1.0, f770=100.0, e770=5.0),                                     # 6 red, S/N 20
+    dict(f444=10.0, e444=1.0, f770=100.0, e770=10.0, flag770=4),                         # 7 red, flagged
+    dict(f444=10.0, e444=1.0, f770=100.0, e770=10.0, z_old=0.5),                         # 8 red, but z < 1
+    dict(f444=10.0, e444=1.0, f770=100.0, e770=8.0, z_old=0.5, z_spec=1.5),              # 9 red, z_spec 1.5
+    dict(f444=1.0, e444=1.0, f770=100.0, e770=9.0),                                      # 10 red, F444W faint
+    dict(z_spec=10.0, f444=500.0),                                                       # 11 z9 (spec), highz
+    dict(z_old=9.5, z160=8.5, z_new=9.4, f444=300.0),                                    # 12 z9 (phot), highz
+    dict(z_old=9.5, z160=7.0, z_new=9.4, f444=280.0),                                    # 13 z16 too low: highz
+    dict(z_spec=10.0, f444=500.0, f770=np.nan, e770=np.nan),                             # 14 no MIRI: neither
+    dict(z_spec=8.0, f444=200.0),                                                        # 15 highz
+    dict(z_old=7.5, z_new=7.6, f444=150.0),                                              # 16 highz
+    dict(z_old=7.5, z_new=13.0, f444=140.0),                                             # 17 z_new > 12: no
+    dict(z_spec=8.0, f444=130.0, f1500=10.0, e1500=1.0, flag1500=4),                     # 18 flag 4 in F1500W
+    dict(z_spec=8.0, f444=120.0, flag_star=1),                                           # 19 star flag
+    dict(z_old=1.2, quiescent=True, f444=900.0),                                         # 20 q, bin 0
+    dict(z_old=1.3, quiescent=True, f444=800.0),                                         # 21 q, bin 0
+    dict(z_old=1.4, quiescent=True, f444=700.0),                                         # 22 q, bin 0
+    dict(z_old=1.7, quiescent=True, f444=600.0),                                         # 23 q, bin 1
+    dict(z_old=2.5, quiescent=True, f444=500.0),                                         # 24 q, bin 2
+    dict(z_old=2.6, quiescent=True, f444=400.0),                                         # 25 q, bin 2
+    dict(z_old=2.6, quiescent=True, f444=950.0, use_phot=0),                             # 26 q, use_phot 0
+    dict(z_old=5.0, quiescent=True, f444=990.0),                                         # 27 q, outside bins
+    dict(),                                                                              # 28 LRD, in MIRI
+    dict(f770=np.nan, e770=np.nan),                                                      # 29 LRD, no MIRI
+]
+
+
+@pytest.fixture
+def tables() -> tuple[Table, Table, Table]:
+    return _catalog(ROWS)
+
+
+def test_classes_order_and_membership(tables: tuple[Table, Table, Table]) -> None:
+    cat, zout, release = tables
+    lrds = Table({"ra": [cat["ra"][27], RA0 + 1.0, cat["ra"][28], cat["ra"][27]],
+                  "dec": [DEC0, DEC0, DEC0, DEC0 + 0.1 / 3600]})
+    got = sp.select_classes(cat, zout, release, n=None, lrds=lrds)
+    assert list(got) == list(sp.CLASSES)
+    assert got["stars"] == [1, 2]
+    assert got["red"] == [6, 9, 10, 5]                # F770W S/N 20, 12.5, 11.1, 10
+    assert got["red_flagged"] == [7]
+    assert got["z9"] == [11, 12]
+    assert got["lrds"] == [28]                      # once, and not the one without MIRI
+    assert got["highz"] == [11, 12, 13, 15, 16]
+    assert got["quiescent"] == [20, 21, 22, 23, 24, 25]
+
+
+def test_classes_first_n(tables: tuple[Table, Table, Table]) -> None:
+    cat, zout, release = tables
+    got = sp.select_classes(cat, zout, release, n=4)
+    assert got["highz"] == [11, 12, 13, 15]
+    # the brightest of each bin in turn (20, 23, 24, then 21), listed in bin order
+    assert got["quiescent"] == [20, 21, 23, 24]
+    assert sp.select_classes(cat, zout, release, n=1)["red"] == [6]
+
+
+def test_no_lrd_list_gives_an_empty_class(tables: tuple[Table, Table, Table]) -> None:
+    assert sp.select_classes(*tables)["lrds"] == []
+
+
+def test_z_spec_argument_replaces_the_catalog_column(tables: tuple[Table, Table, Table]) -> None:
+    cat, zout, release = tables
+    z = np.full(len(cat), np.nan)
+    z[7] = 1.5                                       # row of id 8: now z >= 1, so red
+    assert 8 in sp.select_classes(cat, zout, release, n=None, z_spec=z)["red"]
+    assert 9 not in sp.select_classes(cat, zout, release, n=None, z_spec=z)["red"]
+
+
+def test_rows_must_match(tables: tuple[Table, Table, Table]) -> None:
+    cat, zout, release = tables
+    with pytest.raises(ValueError, match="zout_release"):
+        sp.select_classes(cat, zout, release[::-1])
+
+
+def test_panel_text_marks_a_faint_f444w_color_as_a_limit(tables: tuple[Table, Table, Table]) -> None:
+    cat, zout, release = tables
+    q = sp.quantities(cat, zout, release)
+    titles, notes = sp.panel_text("red", cat, [9, 6], q)        # rows of ids 10 and 7
+    assert titles == ["10", "7"]
+    assert notes[0][2].startswith("F444W - F770W >")
+    assert any("no F444W counterpart" in line for line in notes[1])
+
+
+# --------------------------------------------------------------------------- stamps
+
+
+def _wcs(scale_arcsec: float, crpix: tuple[float, float]) -> WCS:
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = [RA0, DEC0]
+    w.wcs.crpix = list(crpix)
+    s = scale_arcsec / 3600
+    w.wcs.cd = [[-s, 0.0], [0.0, s]]
+    return w
+
+
+def test_stamp_is_centered_on_the_position(tmp_path: Path) -> None:
+    wcs = _wcs(0.08, (100.5, 100.5))
+    image = np.zeros((200, 200), np.float32)
+    image[80, 120] = 7.0
+    fits.writeto(tmp_path / "mosaic.fits", image, wcs.to_header())
+    ra, dec = (float(v) for v in wcs.all_pix2world(120, 80, 0))
+    edge_ra, edge_dec = (float(v) for v in wcs.all_pix2world(3, 80, 0))
+    sp.cut_stamps(tmp_path / "mosaic.fits", "miri_sci", "f770w", {"1": (ra, dec), "2": (edge_ra, edge_dec)},
+                  tmp_path, half=1.2)
+    with fits.open(tmp_path / "miri_sci_1_f770w.fits") as hdul:
+        data, swcs = hdul[0].data, WCS(hdul[0].header)
+    assert data.shape == (31, 31)                                     # 15 pixels each side
+    assert data[15, 15] == 7.0 and np.nansum(data) == 7.0
+    assert np.allclose(swcs.all_world2pix(ra, dec, 0), (15, 15), atol=1e-6)
+    edge = fits.getdata(tmp_path / "miri_sci_2_f770w.fits")
+    assert np.isnan(edge[:, :12]).all() and np.isfinite(edge[:, 12:]).all()
+
+
+def test_binned_stamp_matches_the_stamp_of_the_binned_image(tmp_path: Path) -> None:
+    # a residual on a 40 mas grid whose 2 x 2 blocks from its first pixel are the 80 mas pixels
+    crpix_hi = (200.5, 150.5)
+    hi, lo = _wcs(0.04, crpix_hi), _wcs(0.08, ((crpix_hi[0] + 0.5) / 2, (crpix_hi[1] + 0.5) / 2))
+    rng = np.random.default_rng(3)
+    fine = rng.normal(size=(300, 400)).astype(np.float32)
+    coarse = fine.reshape(150, 2, 200, 2).sum(axis=(1, 3))
+    fits.writeto(tmp_path / "resid.fits", fine, hi.to_header())
+    fits.writeto(tmp_path / "sci.fits", coarse, lo.to_header())
+    ra, dec = (float(v) for v in lo.all_pix2world(97.3, 61.8, 0))
+    sp.cut_stamps(tmp_path / "resid.fits", "miri_resid", "f770w", {"1": (ra, dec)}, tmp_path, half=2.0, bin2=True)
+    sp.cut_stamps(tmp_path / "sci.fits", "miri_sci", "f770w", {"1": (ra, dec)}, tmp_path, half=2.0)
+    with fits.open(tmp_path / "miri_resid_1_f770w.fits") as a, fits.open(tmp_path / "miri_sci_1_f770w.fits") as b:
+        assert a[0].data.shape == b[0].data.shape == (51, 51)
+        assert np.allclose(a[0].data, b[0].data, atol=1e-4)          # flux kept, pixel for pixel
+        wa, wb = WCS(a[0].header), WCS(b[0].header)
+    pix = np.array([[0.0, 0.0], [25.0, 25.0], [50.0, 13.0]])
+    assert np.allclose(wa.all_pix2world(pix, 0), wb.all_pix2world(pix, 0), atol=1e-9)
+
+
+# --------------------------------------------------------------------------- DJA call
+
+
+class _Reply:
+    def __init__(self, content: bytes) -> None:
+        self.content, self.url = content, "https://example/thumb"
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+def test_fetch_cutout_names_the_filter_and_refuses_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import astropy.units as u
+
+    seen = []
+
+    def fake_get(url: str, params: dict, timeout: int) -> _Reply:
+        seen.append(params["filters"])
+        return _Reply(b"<html>error</html>" if params["filters"] == "f162m-clear" else b"SIMPLE  =  T")
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    sp.fetch_cutout(RA0, DEC0, 4 * u.arcsec, "f444w", tmp_path / "a.fits")
+    sp.fetch_cutout(RA0, DEC0, 4 * u.arcsec, "f814w", tmp_path / "b.fits")
+    with pytest.raises(RuntimeError):
+        sp.fetch_cutout(RA0, DEC0, 4 * u.arcsec, "f162m", tmp_path / "c.fits")
+    assert seen == ["f444w-clear", "f814w", "f162m-clear"]
+    assert (tmp_path / "a.fits").read_bytes().startswith(b"SIMPLE") and not (tmp_path / "c.fits").exists()
+
+
+# --------------------------------------------------------------------------- pages
+
+
+BANDS = ["f150w", "f444w", "f770w", "f1500w"]
+PIVOT = np.array([1.5, 4.4, 7.7, 15.0])
+
+
+def _fit(z: float, scale: float, fixed: bool = False) -> dict:
+    wave = np.geomspace(0.3, 30, 300)
+    zgrid = np.linspace(0, 20, 401)
+    fit = {"z": z, "chi2": 12.0, "nband": 3, "wave": wave, "flux": scale * wave ** 0.5,
+           "model": scale * PIVOT ** 0.5, "zgrid": zgrid, "pz": np.exp(-0.5 * ((zgrid - z) / 0.1) ** 2),
+           "band": BANDS, "pivot": PIVOT, "fnu": scale * PIVOT ** 0.5 * 1.05, "efnu": 0.05 * scale * PIVOT ** 0.5,
+           "ok": np.array([True, True, True, False])}
+    if fixed:
+        fit["fixed"] = {"z": 3.0, "wave": wave, "flux": 0.8 * scale * wave ** 0.5}
+    return fit
+
+
+@pytest.fixture
+def eazy_fits() -> dict[int, dict]:
+    return {i: {"release": _fit(2.0 + 0.1 * i, 1.0, fixed=i == 1), "with MIRI": _fit(2.1 + 0.1 * i, 1.0)}
+            for i in range(1, 6)}
+
+
+def test_overview_page_renders(tmp_path: Path, eazy_fits: dict[int, dict]) -> None:
+    ids = [1, 2, 3, 4, 5]
+    left_out = {i: (np.array([np.nan, np.nan, np.nan, 3.0]), np.array([np.nan, np.nan, np.nan, 0.5])) for i in ids}
+    for name, kwargs in (("fit", {}), ("stars", {"draw_fit": False}), ("z9", {"overlay": "release"})):
+        path = tmp_path / f"sed_{name}.png"
+        sp.overview_page(eazy_fits, ids, [str(i) for i in ids], [("z_phot = 2.1", "")] * 5, path, "a test page",
+                         left_out, **kwargs)
+        assert path.stat().st_size > 10_000
+    sp.overview_page(eazy_fits, [], [], [], tmp_path / "none.png", "empty")
+    assert not (tmp_path / "none.png").exists()
+
+
+def test_summary_page_renders(tmp_path: Path, eazy_fits: dict[int, dict]) -> None:
+    cat, zout, release = _catalog([dict(), dict(), dict()])
+    cat["ra"] = RA0 + np.array([0.0, 0.5, 3.0]) / 3600            # a neighbor at 0.5 arcsec
+    wcs = _wcs(0.08, (150.5, 150.5))
+    image = np.random.default_rng(1).normal(scale=0.1, size=(300, 300)).astype(np.float32)
+    image[149:152, 149:152] += 5.0
+    seg = np.zeros((300, 300), np.int32)
+    seg[145:156, 145:156] = 1
+    for name, data in (("sci", image), ("resid", 0.1 * image), ("seg", seg), ("nircam", image)):
+        fits.writeto(tmp_path / f"{name}.fits", data, wcs.to_header())
+    pos = {"1": (RA0, DEC0)}
+    stamps = tmp_path / "cutouts"
+    sp.cut_stamps(tmp_path / "sci.fits", "miri_sci", "f770w", pos, stamps)
+    sp.cut_stamps(tmp_path / "resid.fits", "miri_resid", "f770w", pos, stamps)
+    sp.cut_stamps(tmp_path / "seg.fits", "seg", "lw", pos, stamps)
+    sp.cut_stamps(tmp_path / "nircam.fits", "dja", "f444w", pos, stamps)
+    setup = sp.PageSetup(survey="TEST", miri_version="v0", eazy_run="v1", mophongo_run="run0", stamps=stamps,
+                         hst=("f814w",), nircam=("f150w", "f444w"), miri=("f770w", "f1500w"))
+    path = tmp_path / "red" / "01_1_summary.png"
+    sp.summary_page(1, "red", 1, cat, 0, eazy_fits[1], release, zout, 3.0, setup, path, z_origin="catalog")
+    assert path.stat().st_size > 50_000
+    assert sp.neighbors(cat, 0) == ["2 at 0.50\" (F444W 23.9)"]
+
+
+def test_run_diagnostics_render(tmp_path: Path, tables: tuple[Table, Table, Table]) -> None:
+    rng = np.random.default_rng(2)
+    model = rng.uniform(10, 100, size=(50, 3))
+    stats = sp.residual_stats(model * 1.1, np.ones_like(model), model, np.ones_like(model, bool),
+                              ["f150w", "f444w", "f770w"], np.ones(50, bool))
+    assert list(stats["band"]) == ["f444w", "f770w"]
+    assert np.allclose(stats["median"], 1.1)
+    lines = sp.residual_page(stats, tmp_path / "residuals.png")
+    assert lines[2].startswith("| f444w | 50 | 1.100")
+    cat, zout, release = tables
+    q = sp.quantities(cat, zout, release)
+    lines = sp.photoz_comparison(q, np.asarray(cat["use_phot"]) == 1, tmp_path / "photoz.png")
+    assert lines[0] == "## Redshifts" and (tmp_path / "photoz.png").stat().st_size > 10_000

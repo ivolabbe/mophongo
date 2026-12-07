@@ -86,9 +86,43 @@ a new `--out`, never a renamed file.
 
 ## SED overview and source pages
 
-> **In progress, not documented yet.** The pages come from `src/mophongo/sed_pages.py`
-> and `examples/minerva/sed_pages.py`, which another change is writing now; their API
-> goes here once it lands. Five sources per class by default, more on request.
+Ported from the UNCOVER MIRI diagnostics (`eazy/diagnostics.py`, `objects/v2/`). Library:
+`src/mophongo/sed_pages.py` (`select_classes`, `extract_fits`, `overview_page`,
+`photoz_comparison`, `residual_page`, `cut_stamps`, `fetch_cutout`, `summary_page`); driver:
+`examples/minerva/sed_pages.py`, one subcommand per step, all reading and writing `--out`
+(a version directory):
+
+```bash
+cd examples/minerva
+python sed_pages.py select   --catalog <mMIRI> --zout <new zout> --release-zout <zout> --out <dir>
+python sed_pages.py fits     --catalog <mMIRI> --h5 <new h5> --release-h5 <h5> --out <dir>
+python sed_pages.py stamps   --catalog <mMIRI> --run-dir <run>/uds --out <dir>
+python sed_pages.py dja      --catalog <mMIRI> --out <dir>
+python sed_pages.py overview --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
+python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
+```
+
+- Classes (`CLASSES`): `stars`, `red` (red F444W-F770W), `red_flagged`, `z9`, `lrds`,
+  `highz`, `quiescent` (UVJ). `select` takes the first `--per-class` (default **5**) of each
+  into `targets.json`; more only on request (`--per-class`, or `--ids` on later steps).
+  `lrds` stays empty unless `--lrds <table with ra, dec>` is given. Spectroscopic redshifts
+  are the catalog's `z_spec` where positive.
+- `fits` and `residuals` load both full EAZY runs (`eazy.hdf5.initialize_from_hdf5`
+  refits every object at z_best, and the chi2 grid of a 350k-object field is over 1 GB):
+  run them where eazy-py and the h5 files are, on a compute node for a full field.
+- `dja` fetches HST and NIRCam cutouts over HTTP from the DJA cutout service: laptop or
+  OzStar login node only (compute nodes have no internet). `stamps` cuts the MIRI mosaic,
+  the mophongo residual (`<field>_<band>/<field>_<band>_residual.fits` in `--run-dir`) and
+  the segmentation map named by the band configs of `--site`.
+- Outputs: `sed_<class>.png`, `photoz_comparison.png`, `diagnostics.md`,
+  `miri_fit_residuals.png/.csv`, and `<class>/<NN>_<id>_summary.png` (NN is the panel on
+  `sed_<class>.png`).
+
+**Validated (2026-12-07):** `select` reproduces the UNCOVER red lists exactly and in order
+(67 + 119 sources) when given UNCOVER's spectroscopic redshifts; `select`, `stamps` and `dja`
+run on the UDS `_wMIRI` catalog; `tests/test_sed_pages.py` (12 tests). **Not yet validated:**
+`fits` against the UNCOVER `objects/v2/eazy_fits.pkl` (a local check on two UNCOVER ids had
+not finished after 4.5 h), and `overview` and `pages` end to end on a real EAZY run.
 
 ## Keeping this skill true
 

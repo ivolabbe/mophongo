@@ -27,6 +27,22 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _polygonal(geom: shapely.Geometry) -> shapely.Geometry:
+    """Return the polygonal part of an overlay result.
+
+    Intersections and differences of snapped footprints that touch along an
+    edge come back as a GeometryCollection of polygons plus a leftover
+    LineString or Point. The Polygon/MultiPolygon filters downstream would
+    drop such a record whole, area included, so keep its polygons instead.
+    Any other geometry is returned unchanged.
+    """
+    if geom.geom_type == "GeometryCollection":
+        return shapely.unary_union(
+            [g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")]
+        )
+    return geom
+
 # ────────────────────────────────────────────────────────────────────
 #  Main public dataclass
 # ────────────────────────────────────────────────────────────────────
@@ -262,6 +278,9 @@ class PSFRegionMap:
                 pa_list = ()
                 fid_list = tuple(sorted(frames))
 
+            geom = _polygonal(geom)
+            if geom.is_empty:
+                continue
             if geom.geom_type == "MultiPolygon":
                 for part in geom.geoms:
                     records.append({
@@ -467,7 +486,7 @@ class PSFRegionMap:
             # Overlay with another PSFRegionMap
             for i, reg1 in self.regions.iterrows():
                 for j, reg2 in other.regions.iterrows():
-                    intersection = reg1.geometry.intersection(reg2.geometry)
+                    intersection = _polygonal(reg1.geometry.intersection(reg2.geometry))
                     if not intersection.is_empty:
                         overlays.append({
                             "geometry": intersection,
@@ -477,7 +496,7 @@ class PSFRegionMap:
         elif isinstance(other, Polygon):
             # Overlay with a single Polygon
             for i, reg1 in self.regions.iterrows():
-                intersection = reg1.geometry.intersection(other)
+                intersection = _polygonal(reg1.geometry.intersection(other))
                 if not intersection.is_empty:
                     overlays.append({
                         "geometry": intersection,

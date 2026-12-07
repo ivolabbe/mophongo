@@ -52,10 +52,14 @@ laptop, OzStar or CANFAR):
 Each is a short `SKILL.md` (a router) with longer material in its
 `reference/*.md`, pointing into `docs/` and `examples/`.
 
-- Install: `skills/install.sh` (`--dry-run` shows what it would do). It
-  symlinks every `skills/<name>/` holding a `SKILL.md` into `~/.claude/skills`
-  (or `$CLAUDE_SKILLS_DIR`) and never replaces an existing real directory of
-  the same name.
+- **Agents: install them before working in or with this repository.** If
+  `ls ~/.claude/skills/mophongo*` does not show a link for every
+  `skills/<name>/`, run `skills/install.sh` and tell the user in one line.
+  Rerun it whenever a commit adds or renames a skill directory.
+- `skills/install.sh` (`--dry-run` shows what it would do) symlinks every
+  `skills/<name>/` holding a `SKILL.md` into `~/.claude/skills` (or
+  `$CLAUDE_SKILLS_DIR`) and never replaces an existing real directory of the
+  same name.
 - The links point into this checkout, so `git pull` updates the skills with no
   reinstall.
 - The skills document behavior: commands, flags, defaults (`fit_method`,

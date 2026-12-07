@@ -479,6 +479,57 @@ tolerance buys passes, not precision. Because the fit grid is the
 high-resolution grid on the upsample path, and not the grid of the band being
 fitted, the run logs the tolerance in mas alongside pixels.
 
+### Post-run field check
+
+Each scene fits its own shift, and a few go wild. In the Abell 2744 run4 fits
+(MIRI v0.3, 2026-12-07) 6-9% of the scenes per band were 4 to 46 fit pixels
+off the shifts of their well-anchored neighbors, which scatter about each
+other by 0.4-0.8 px: scenes that did not converge, and saturated groups. A
+scene with one or two anchors can also walk several pixels onto an
+untemplated neighbor and converge there (review finding F094), and a scene
+with no anchor fits no shift at all while its neighbors follow a coherent
+band offset (F148). Once every scene of a band has been through the passes,
+`Pipeline._astrom_field_check` compares each scene's shift with the shift
+field of its neighbors ({mod}`mophongo.astrom_field`) and re-solves the wild
+ones. `FitConfig.astrom_field_check` switches it (on by default).
+
+* **Trusted** scenes: converged, at least `astrom_field_min_anchors` (5)
+  anchors, not a saturated group.
+* **Field** at a scene, from its neighbors only and with the scene itself
+  left out (recorded as `field_source`): the median shift of the trusted
+  scenes within `astrom_field_radius_arcmin` (1') of its center, if there are
+  three or more (`trusted_r1`); otherwise of the five nearest trusted scenes
+  within twice the radius, if three or more (`trusted_r2`); otherwise of all
+  scenes within twice the radius that hold a fitted shift of their own (at
+  least one anchor, not a saturated group, converged or with the last iterate
+  of a scene that did not converge; a scene that fell back to zero has none),
+  if three or more (`fitted_r2`, the local fitted field, robust to a few wild
+  ones); otherwise the scene has no field (`none`) and is left as it is. A
+  band median is never imposed across a gap, so a sub-mosaic with its own
+  offset and too few trusted scenes keeps that offset.
+* **sigma**: the band's per-axis scatter of trusted scenes about the field
+  (those whose field came from trusted neighbors),
+  median(\|shift - field\|) / 1.1774.
+* **Wild**: \|shift - field\| > max(`astrom_field_nsigma` (5) sigma,
+  `astrom_field_floor_px` (1 px)), or not converged, or a saturated group, or
+  no shift fitted (no anchors).
+* With fewer than `astrom_field_min_trusted` (10) trusted scenes the band has
+  no field: the reference is zero shift, and a scene is wild beyond
+  `astrom_field_abs_px` (3 px), or when not converged or a saturated group. A
+  scene that fitted no shift is not wild there, and a wild scene already at
+  zero (one that fell back after not converging, or a saturated group fitted
+  without shift) is left as it is, keeping `flag_astrom` `1` or `-1`.
+
+A wild scene's templates are set to the reference shift (resampled once from
+their pre-shift pixels) and its fluxes solved flux-only, as the closing solve
+does; its shift is not fitted again. It is flagged `flag_astrom` `2`, and the
+scene catalog keeps both its fitted shift (`dx_fit`, `dy_fit`) and the field
+(`dx_field`, `dy_field`), with `dx`, `dy` the shift applied. The field keeps a
+real regional offset that a whole patch of scenes shares (a misregistered
+sub-mosaic, as in the north-west of the A2744 F1000W mosaic) where a fallback
+to zero would discard it. `mophongo astrometry <out_dir>` applies the same
+rule to a finished run without refitting ({doc}`outputs`).
+
 ### Anchor leverage
 
 Written out, the shift block is a weighted least-squares fit of per-anchor
@@ -569,6 +620,13 @@ page.
 | `astrom_model` | `str` | `"poly"` | Model for the separate (non-joint) astrometry step: `"poly"` or `"gp"`; any other value raises `ValueError`. The joint path ignores it and always uses the polynomial basis. |
 | `astrom_centroid` | `str` | `"centroid"` | Shift measurement for the separate step: `"centroid"` or `"correlation"`; any other value raises `ValueError`. |
 | `astrom_kwargs` | `dict` | `{"poly": {"order": 0}, "gp": {"length_scale": 400}}` | Per-model options; the joint scene fit reads `astrom_kwargs["poly"]["order"]`. |
+| `astrom_field_check` | `bool` | `True` | After all scenes of a band are solved, re-solve the scenes whose shift went wild, and the scenes with no anchor, at the shift field of their trusted neighbors (flux-only, `flag_astrom` `2`); see "Post-run field check". |
+| `astrom_field_min_anchors` | `int` | `5` | Anchors a converged scene needs to be trusted by the field check. |
+| `astrom_field_radius_arcmin` | `float` | `1.0` | The field at a scene is the median shift of the trusted scenes within this radius. |
+| `astrom_field_nsigma` | `float` | `5.0` | A scene is wild beyond this many sigma of the trusted scenes' scatter about the field ... |
+| `astrom_field_floor_px` | `float` | `1.0` | ... and never closer than this (fit-grid pixels). |
+| `astrom_field_min_trusted` | `int` | `10` | Fewer trusted scenes in the band: no field; the reference is zero shift. |
+| `astrom_field_abs_px` | `float` | `3.0` | Without a field, a scene is wild beyond this shift (fit-grid pixels). |
 | `multi_resolution_method` | `str` | `"upsample"` | Multi-resolution handling (see {doc}`pipeline`). |
 | `normal` | `str` | `"tree"` | Normal-matrix builder; only `"tree"` is implemented. |
 | `scene_minimum_anchors` | `int` | `10` | Minimum bright anchors per scene; smaller scenes are merged. Also the gate for `astrom_robust`, which raises it to `max(scene_minimum_anchors, 2p)` for a `p`-term shift field. |

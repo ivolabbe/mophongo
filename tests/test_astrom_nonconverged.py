@@ -77,7 +77,12 @@ def test_unconverged_scene_is_fitted_at_zero_shift(tmp_path):
             np.testing.assert_allclose(t.err, r.err, rtol=1e-9)
         np.testing.assert_array_equal(s.mean_shift(), [0.0, 0.0])
 
-    # fit table: every member still flagged
+    # fit table: every member still flagged. With the post-run field check on
+    # (the default) this holds because the band has no field (no scene
+    # converged in one pass, so none is trusted): a scene already at zero
+    # stays there. In a band with a field it would take the field shift and
+    # read 2 (test_astrom_field.py::test_unconverged_scene_takes_the_field).
+    assert not pipe.astrom_field_tables[1].meta["has_field"]
     table = pipe.table
     slow_ids = {int(s.id) for s in slow}
     member = np.isin(np.asarray(table["scene_1"], int), list(slow_ids))

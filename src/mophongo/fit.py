@@ -223,6 +223,30 @@ class FitConfig:
     # `astrom_leverage_cap` is the only protection left. Set False to recover
     # the unweighted fit.
     astrom_robust: bool = True
+    # Post-run field check (mophongo.astrom_field): after all scenes of a band
+    # are solved, a scene whose shift went wild -- more than
+    # max(astrom_field_nsigma sigma, astrom_field_floor_px) off the median
+    # shift of its neighbors (trusted within astrom_field_radius_arcmin, else
+    # trusted within twice it, else fitted within twice it; none: left alone;
+    # never the band median across a gap) (review
+    # finding F094), or not converged, or a saturated group, or with no shift
+    # fitted at all (F148) -- is re-solved flux-only with its shift fixed at
+    # that field value (flag_astrom 2). Trusted: converged, at least
+    # astrom_field_min_anchors anchors, not a saturated group; sigma is the
+    # band's per-axis scatter of trusted scenes about the field. With fewer
+    # than astrom_field_min_trusted trusted scenes there is no field: the
+    # reference is zero shift, a scene is wild beyond astrom_field_abs_px (or
+    # not converged, or a saturated group), and a scene already at zero stays
+    # as it is. Shifts in fit-grid pixels. On by default: in the Abell 2744 run4 fits
+    # (2026-12-07) 6-9% of the scenes per band were 4-46 px off the field of
+    # their neighbors, where trusted scenes scatter by 0.4-0.8 px.
+    astrom_field_check: bool = True
+    astrom_field_min_anchors: int = 5
+    astrom_field_radius_arcmin: float = 1.0
+    astrom_field_nsigma: float = 5.0
+    astrom_field_floor_px: float = 1.0
+    astrom_field_min_trusted: int = 10
+    astrom_field_abs_px: float = 3.0
     # 'poly' or 'gp'. Only read by the non-joint `AstroCorrect` path
     # (`astrometry.py:329`); the joint path takes its basis order straight from
     # `astrom_kwargs["poly"]["order"]` (`scene.py:1475`) and never branches on

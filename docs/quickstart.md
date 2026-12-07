@@ -98,6 +98,10 @@ mophongo psf    runs/f770w 34.5202 -5.2566 --map-kind kernel -o kernel.fits
 # subphot six-panel diagnostic
 mophongo stamps runs/f770w 4711 --half-size 40
 mophongo diag   runs/f770w 4711 --size 101
+
+# the scenes whose astrometric shift went wild (no refit; also a campaign
+# directory holding one out_dir per band)
+mophongo astrometry runs/f770w
 ```
 
 Every subcommand takes the config JSON or the run directory. `psf` reads only

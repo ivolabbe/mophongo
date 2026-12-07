@@ -13,6 +13,8 @@ file prefixed with the run `name` from the JSON config:
 | `scenes/<name>_scene_<id>.png` | `write_outputs` (when `scene_plots` is set) | per-scene diagnostic figures |
 | `<name>_scenes.png` | `write_outputs` (when `scene_plots` is set) | the scene partition of the whole field |
 | `<name>_shift_field.png` | `write_outputs` (when astrometry was solved) | map of the fitted astrometric shift field |
+| `<name>_shift_check.png` | `write_outputs` (when the astrometric field check ran) | scene shifts on the sky, the re-solved scenes ringed with the reference shift they were given |
+| `<name>_wild_scenes.csv` | `mophongo astrometry` | the scenes of a finished run whose shift went wild, with the field and the reason |
 | `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson`, `<name>_kernel.geojson` | `build_psfs` / `build_kernels` | cached PSF and kernel region maps ({doc}`psf_maps`) |
 | `<name>.json` | {meth}`~mophongo.pipeline.Pipeline.save_config`, called by `run` | fully explicit snapshot of the executed config |
 | `<name>.log` | {meth}`~mophongo.pipeline.Pipeline.run_all` | full log of the run |
@@ -128,6 +130,18 @@ copied through.
   saturated templates (unless `FitConfig.astrom_saturated_shift` is set) and
   flux-only runs: no shift was fitted there. `miri_flag` bit 1 of the
   value-added catalogs is set for every value other than `0`.
+  `2` marks a scene whose shift was replaced by, or taken from, the shift
+  field of its trusted neighbors (`FitConfig.astrom_field_check`, on by
+  default; {doc}`fitting`, "Post-run field check"): a scene far off the
+  field, one that did not converge, a saturated group, or one with no anchor,
+  in a band with enough trusted scenes for a field (and, in a band without
+  one, a scene more than `astrom_field_abs_px` off zero, set to zero). Its
+  fluxes are measured at that shift. With the check on, `-1` and `1` are left
+  only in bands without a field: `-1` no shift fitted and none applied, `1`
+  not converged and fitted at zero shift. The `SCENES` extension keeps the
+  convergence verdict of every scene in `astrom_converged`. `miri_flag` bit 1
+  therefore marks every scene whose shift was not freely fitted and
+  converged: `flag_astrom` `-1`, `1` or `2`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from
@@ -484,6 +498,9 @@ astrometric anchor cuts (SNR, isolation, and optional star exclusion), so it
 counts more than brightness despite the older `is_bright` spelling), `ra`,
 `dec` of the scene center, the total astrometric shift `dx`, `dy` at that
 center in reference-grid pixels (NaN where the scene solved no astrometry),
+the shift the scene's own fit left `dx_fit`, `dy_fit` and the shift field of
+its neighbors `dx_field`, `dy_field` (both from the post-run field check;
+the field is NaN where the check did not run),
 `sigma_shift`, `shift_rms`, `astrom_floor`, `chi2_dof`, `flag_astrom`, and a
 `minerva_link` column linking
 each position to an external sky viewer. That column is written only when
@@ -526,6 +543,17 @@ as the fit table's `flag_astrom_<i>`. How it got there is in the `SCENES`
 extension of the fit table, not in this file: `astrom_niter` (solve/apply
 passes this scene used before it dropped out of the loop), `astrom_step` (its
 last shift increment in pixels) and `astrom_converged`.
+
+`flag_astrom` `2` marks a scene the post-run field check re-solved at the
+shift field of its neighbors (or at zero, in a band without a field): `dx`,
+`dy` equal `dx_field`, `dy_field` there, and `dx_fit`, `dy_fit` keep the shift
+its own fit had reached (zero for a scene that fitted none or fell back to
+zero). Everywhere else
+`dx_fit`, `dy_fit` equal `dx`, `dy`. The `SCENES` extension carries the same
+four columns, `field_source` (where the field came from: `trusted_r1`,
+`trusted_r2`, `fitted_r2`, `none`, or `zero` in a band without a field;
+{doc}`fitting`) and `astrom_replaced` (1 for flag 2), so a catalog re-emitted
+from a reloaded fit is the same file.
 
 `astrom_floor` is what `FitConfig.astrom_robust` measured, NaN where the pass
 never ran or declined. It is the **systematic error floor on an anchor's
@@ -624,6 +652,38 @@ only, so the plotted field is refit at the same order to the accumulated
 `Template.shifted` values, which are the total applied offsets.
 {meth}`~mophongo.pipeline.Pipeline.plot_shift_field` returns `(fig, ax)`, or
 None when no scene solved for astrometry.
+
+## Astrometric field check
+
+`<name>_shift_check.png` shows the post-run field check ({doc}`fitting`,
+"Post-run field check") of the band: one arrow per scene along the shift its
+own fit reached (`dx_fit`, `dy_fit`), on a common scale where the wild
+threshold is 4% of the map and the key arrow is that threshold; saturated
+groups as orange squares, scenes that did not converge with a black edge,
+scenes without a fitted shift as gray crosses, and the re-solved scenes
+ringed, each with a thin arrow for the reference shift it was re-solved at:
+black where the field came from trusted neighbors (or is the zero of a band
+without a field), purple where it is the local fitted field. Scenes with no
+neighbors to take a field from carry a gray ring. Sky offsets in arcmin from the band's median
+position, east left. The title gives the number of trusted scenes, the
+scatter sigma or the zero-shift fallback, the threshold, the re-solved scenes
+by reason, and the wild scenes left as they were because they already sit at
+a zero reference. Written whenever the check ran
+({meth}`~mophongo.pipeline.Pipeline.plot_field_check`).
+
+`mophongo astrometry <path>` runs the same check on a finished run without
+refitting. `<path>` is a run's `out_dir`, a directory of such out_dirs (a
+campaign run with one per band), or a run config. Per run it reads
+`<name>_scene_catalog.csv` and `<name>_fit_table.fits` (`scene_1`,
+`FLAG_SATURATED_*`, and the `SCENES` extension's `astrom_converged`), takes the
+rule's numbers from `<name>.json` in the out_dir (the FitConfig defaults
+without one), and writes `<name>_wild_scenes.csv` (one row per wild scene,
+largest deviation first: `id`, `ra`, `dec`, `n_anchor`, `flag` (the
+convergence verdict), `saturated`, `dx_fit`, `dy_fit`, `flag_astrom` (as
+written), `dx_field`, `dy_field`, `field_source`, `deviation`, `trusted`,
+`replace` (whether the check moves it), `reason`) and
+`<name>_shift_check.png`, to `out_dir` or to `-o <dir>`. On a run made
+before the check existed it reports what the check would have replaced.
 
 ## The per-template fit table
 

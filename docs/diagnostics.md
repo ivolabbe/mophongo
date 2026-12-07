@@ -302,6 +302,10 @@ mophongo stamps run/uds_770.json 4711 --half-size 40
 # the subphot six-panel diagnostic (--style stages for the build stages)
 mophongo diag run/uds_770.json 4711 --size 101
 
+# scene shifts against the field of their neighbors: the wild scenes and a
+# map, from the scene catalog and fit table alone (see outputs)
+mophongo astrometry run/uds_770.json
+
 mophongo info run/uds_770.json               # summarize a run, no pixels read
 mophongo run  run/uds_770.json fit outputs   # pipeline steps
 

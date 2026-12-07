@@ -1435,6 +1435,16 @@ class Scene:
     astrom_step: float | None = None
     astrom_niter: int = 0
     astrom_converged: bool | None = None
+    # Post-run field check (Pipeline._astrom_field_check): the shift the
+    # scene's own fit left (mean over its templates), the shift field of its
+    # trusted neighbors at the scene, where that field came from (see
+    # mophongo.astrom_field: trusted_r1, trusted_r2, fitted_r2, none, zero), and
+    # whether the scene went wild and was re-solved at that field (flag_astrom
+    # 2). None where the check did not run, or (the field) found no neighbors.
+    astrom_fit_shift: tuple[float, float] | None = None
+    astrom_field: tuple[float, float] | None = None
+    astrom_field_source: str | None = None
+    astrom_field_replaced: bool = False
     # Verdict of the last robust anchor pass (FitConfig.astrom_robust), an
     # mophongo.astrom_robust.AnchorWeights; None when that pass never ran.
     anchor_report: object | None = None

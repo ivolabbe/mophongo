@@ -743,6 +743,23 @@ Astrometry:
 - `astrom_kwargs` (*dict*, default
   `{"poly": {"order": 0}, "gp": {"length_scale": 400}}`) — per-model
   parameters.
+- `astrom_field_check` (*bool*, default `True`): after all scenes of a band
+  are solved, re-solve every scene whose shift went wild, and every scene
+  with no anchor, at the shift field of its trusted neighbors, flux-only,
+  and flag it `flag_astrom` `2` ({doc}`fitting`, "Post-run field check"). On
+  by default. Shifts below are in fit-grid pixels.
+- `astrom_field_min_anchors` (*int*, default `5`): anchors a converged scene
+  needs to be trusted by the field check.
+- `astrom_field_radius_arcmin` (*float*, default `1.0`): the field at a scene
+  is the median shift of the trusted scenes within this radius.
+- `astrom_field_nsigma` (*float*, default `5.0`): a scene is wild beyond
+  this many sigma of the trusted scenes' scatter about the field ...
+- `astrom_field_floor_px` (*float*, default `1.0`): ... and never closer
+  than this.
+- `astrom_field_min_trusted` (*int*, default `10`): fewer trusted scenes in
+  the band: no field, the reference is zero shift.
+- `astrom_field_abs_px` (*float*, default `3.0`): without a field, a scene is
+  wild beyond this shift.
 
 Apertures — all of these live in the `phot` block of `fit`, e.g.
 `"fit": {"phot": {"aperture_diam": 0.7}}`, and are read as

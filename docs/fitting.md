@@ -440,9 +440,16 @@ tolerance it cannot start moving again and it leaves the pass list; the
 remaining passes iterate only the scenes still moving. Each scene records what
 happened in `Scene.astrom_step` (its last increment), `Scene.astrom_niter`
 (passes used) and `Scene.astrom_converged`. Scenes still above tolerance when
-the budget runs out hold their last iterate rather than a converged solution,
-and the run logs a warning naming the worst of them — usually crowded scenes,
-or ones whose bright anchors are marginally sampled.
+the budget runs out fall back to zero shift: their templates are returned to
+the catalog positions before the closing flux-only solve, and they keep
+`flag_astrom` `1`. Their last iterate can be far off (in the Abell 2744
+full-field fits of 2026-12-07, 4 to 14 fit pixels and once 41, where converged
+scenes with five or more anchors sit at a median below one pixel), so the
+catalog position is the safer basis for their fluxes. The run logs a warning
+naming the worst of them: usually crowded scenes, or ones whose bright anchors
+are marginally sampled.
+`Scene.shifts` and `sigma_shift` of such a scene still describe its last
+pass, as a record of what was rejected.
 
 A verdict is only recorded where a shift was actually fitted.
 `astrom_converged` stays `None` — and `flag_astrom` `-1` — for a flux-only

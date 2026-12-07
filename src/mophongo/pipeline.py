@@ -165,6 +165,50 @@ def _cheb_order_from_coeffs(shifts: Sequence[float] | None) -> int | None:
     return order if order >= 0 and n_terms(order) == p else None
 
 
+def _scene_flag_astrom(scene: Any) -> int:
+    """The scene's ``flag_astrom``: how its astrometric shift ended.
+
+    2 when the post-run field check replaced the shift by the field of the
+    scene's neighbors, or by zero in a band without a field
+    (:meth:`Pipeline._astrom_field_check`); otherwise the convergence verdict:
+    0 converged, 1 not converged (fitted at zero shift), -1 no shift fitted.
+    """
+    if getattr(scene, "astrom_field_replaced", False):
+        return 2
+    return -1 if scene.astrom_converged is None else int(not scene.astrom_converged)
+
+
+def _set_template_shift(templates: Sequence[Template], dx: float, dy: float) -> None:
+    """Put templates at the accumulated shift ``(dx, dy)``, whatever they had.
+
+    Each template goes back to its pre-shift pixels (kept by
+    :meth:`Templates.apply_template_shifts` as ``_data_unshifted``) and is
+    resampled once to the new total through the same method, so the result is
+    what the passes would have produced had they stopped at ``(dx, dy)``.
+    A shift below 0.01 px on both axes (``apply_template_shifts`` skips those)
+    leaves the template at zero shift.
+
+    Raises:
+        RuntimeError: If a template was shifted and its pre-shift pixels have
+            been released (``Pipeline.run`` drops them after the solve).
+    """
+    for tmpl in templates:
+        base = tmpl.__dict__.pop("_data_unshifted", None)
+        if base is None and tmpl.flag & Template.FLAG_SHIFTED:
+            raise RuntimeError(
+                f"template {tmpl.id} is shifted but holds no pre-shift pixels; "
+                "cannot set its shift"
+            )
+        if base is not None:
+            tmpl.data = base
+        tmpl.shifted[:] = 0.0
+        tmpl.flag &= ~Template.FLAG_SHIFTED
+        tmpl.to_shift[:] = (float(dx), float(dy))
+    Templates.apply_template_shifts(templates)
+    for tmpl in templates:
+        tmpl.to_shift[:] = 0.0  # cleared by the apply; also where it skipped
+
+
 @dataclass
 class PsfConfig:
     """PSF grid selection and stamp settings of a run (the ``psf`` config block).
@@ -1792,6 +1836,16 @@ class Pipeline:
         shift block -- because calling that "converged" would claim an
         astrometric solution that was never solved for.
 
+        A scene that does not converge (``astrom_converged`` False) falls back
+        to zero shift: its templates are returned to their catalog positions
+        before the closing solve, so its fluxes are measured unshifted and
+        ``Template.shifted`` (hence the reported ``dx``, ``dy``) reads zero.
+        The last iterate of such a scene can be far off: 4 to 14 fit pixels,
+        one at 41, in the Abell 2744 full-field fits of 2026-12-07, where
+        converged scenes with five or more anchors sit at a median below one
+        pixel. The scene stays flagged; its ``shifts`` and ``shift_cov`` still
+        describe the last pass, as a record of what was rejected.
+
         Both :meth:`run` and :meth:`_solve_frozen_scene` go through here, so a
         refit is refined exactly as the run refined it. A refit that took a
         single pass would not be comparable with anything the run wrote: the
@@ -1831,6 +1885,25 @@ class Pipeline:
                 if scene.astrom_converged is not False:
                     break
 
+        if scene.astrom_converged is False:
+            # Not converged: undo the accumulated shift so the closing solve
+            # runs on the templates at their catalog positions. Restored from
+            # the pre-shift pixels apply_template_shifts keeps, not by shifting
+            # back, which it skips below 0.01 px and which resamples.
+            for tmpl in scene.templates:
+                base = tmpl.__dict__.pop("_data_unshifted", None)
+                if base is None and np.any(tmpl.shifted != 0.0):
+                    raise RuntimeError(
+                        f"template {tmpl.id} is shifted but holds no pre-shift "
+                        "pixels; cannot return it to zero shift"
+                    )
+                if base is not None:
+                    tmpl.data = base
+                tmpl.shifted[:] = 0.0
+                tmpl.to_shift[:] = 0.0
+                tmpl.flag &= ~Template.FLAG_SHIFTED
+            scene.A, scene.b = None, None  # rebuild against the restored templates
+
         if final_cfg is not None:
             with self._phase("final flux solve"):
                 scene.solve(config=final_cfg)
@@ -1840,7 +1913,7 @@ class Pipeline:
             scene.id, scene.astrom_niter, scene.astrom_step or 0.0,
             "converged" if scene.astrom_converged
             else ("no shift fitted" if scene.astrom_converged is None
-                  else "still moving"),
+                  else "not converged, fitted at zero shift"),
         )
         return scene.astrom_converged
 
@@ -1939,6 +2012,101 @@ class Pipeline:
                         "extend_mode", "templates"):
                 if snapshot[key] is not None:
                     setattr(self, key, snapshot[key])
+
+    def _scene_check_inputs(self, scenes: Sequence[Any]) -> Table:
+        """One band's scenes as the input table of :func:`astrom_field.check_table`.
+
+        Positions are the scene centers as :meth:`write_scene_catalog` gives
+        them; ``dx_fit``, ``dy_fit`` the shift the scene's own fit left (its
+        mean template shift before the check, or now when the check did not
+        run); ``flag`` the convergence verdict; ``saturated`` whether every
+        member is a saturated template.
+        """
+        rows = []
+        for s in scenes:
+            xy = np.mean([t.position_original for t in s.templates], axis=0)
+            ra, dec = self.wcs[0].wcs_pix2world([xy], 0)[0]
+            fit = s.astrom_fit_shift if s.astrom_fit_shift is not None else s.mean_shift()
+            rows.append((
+                int(s.id), float(ra), float(dec),
+                0 if s.is_bright is None else int(np.sum(s.is_bright)),
+                float(fit[0]), float(fit[1]),
+                -1 if s.astrom_converged is None else int(not s.astrom_converged),
+                bool(s.templates) and all(getattr(t, "is_saturated", False) for t in s.templates),
+            ))
+        names = ["id", "ra", "dec", "n_anchor", "dx_fit", "dy_fit", "flag", "saturated"]
+        dtype = [int, float, float, int, float, float, int, bool]
+        if not rows:
+            return Table(names=names, dtype=dtype)
+        return Table(rows=rows, names=names, dtype=dtype)
+
+    def _astrom_field_check(
+        self, scenes: Sequence[Any], config: "_FitConfig", ifilt: int
+    ) -> None:
+        """Re-solve the scenes whose shift went wild at the field of their neighbors.
+
+        Runs after every scene of the band has been through
+        :meth:`_refine_scene_astrometry`. The rule is
+        :func:`mophongo.astrom_field.field_check` with the ``astrom_field_*``
+        options: a scene that did not converge, a saturated group, a scene
+        whose shift is far off the median shift of its trusted neighbors
+        (review finding F094), and, where the band has a field, a scene that
+        fitted no shift (F148) is set to that field value and solved
+        flux-only, as the closing solve of the refinement does. The field is
+        taken from neighbors only (trusted within the radius, trusted within
+        twice it, then all fitted scenes within twice it); a scene with none
+        is left alone. Where the band has too few trusted scenes for a field
+        the reference is zero shift, and a scene already at zero is left as it
+        is. A re-solved scene gets ``astrom_field_replaced`` (written as
+        ``flag_astrom`` 2); every scene records ``astrom_fit_shift``,
+        ``astrom_field`` and ``astrom_field_source``. The anchor mask of the shift fit is kept, so
+        ``n_anchor`` still describes that fit. The per-scene check table
+        (:func:`~mophongo.astrom_field.check_table`) is kept as
+        ``astrom_field_tables[ifilt]`` for the figure :meth:`write_outputs`
+        draws.
+
+        Needs the pre-shift pixels of the templates, so it runs before
+        :meth:`run` releases them.
+        """
+        from .astrom_field import FieldRule, check_table
+
+        if self.wcs is None or self.wcs[0] is None:
+            logger.warning("[Scenes] no reference WCS: astrometric field check skipped")
+            return
+        for s in scenes:
+            s.astrom_fit_shift = tuple(float(v) for v in s.mean_shift())
+        table, chk = check_table(self._scene_check_inputs(scenes), FieldRule.from_config(config))
+        self.astrom_field_tables[ifilt] = table
+        final_cfg = replace(config, fit_astrometry_niter=0)
+        for s, fx, fy, src, move in zip(scenes, chk.dx_field, chk.dy_field,
+                                        chk.field_source, chk.replace):
+            # no neighbors to take a field from: no field, the scene is left alone
+            s.astrom_field = (float(fx), float(fy)) if np.isfinite([fx, fy]).all() else None
+            s.astrom_field_source = str(src)
+            if not move:
+                continue
+            anchors = None if s.is_bright is None else np.array(s.is_bright, copy=True)
+            _set_template_shift(s.templates, fx, fy)
+            s.A, s.b = None, None  # rebuild against the moved templates
+            s.solve(config=final_cfg)
+            if anchors is not None:
+                s.is_bright = anchors
+                for t, a in zip(s.templates, anchors):
+                    t.is_bright = bool(a)
+            s.astrom_field_replaced = True
+
+        moved = [i for i in range(len(scenes)) if chk.replace[i]]
+        ref = (f"field of trusted neighbors, sigma {chk.sigma:.3f} px"
+               if chk.has_field else "zero shift (too few trusted scenes for a field)")
+        logger.info(
+            "[Scenes] field check: %d of %d scene(s) trusted; reference %s; "
+            "threshold %.2f px; %d scene(s) re-solved at the reference shift%s",
+            chk.n_trusted, len(scenes), ref, chk.threshold, len(moved),
+            "" if not moved else ": " + ", ".join(
+                f"scene {scenes[i].id} ({chk.deviation[i]:.2f} px, {chk.reason[i]})"
+                for i in sorted(moved, key=lambda i: -chk.deviation[i])[:8]
+            ) + (" ..." if len(moved) > 8 else ""),
+        )
 
     # -- shared helpers ----------------------------------------------------
     def _filter_lo(self) -> str:
@@ -3206,10 +3374,18 @@ class Pipeline:
         ``dx``, ``dy`` are the *applied* shift field sampled at the scene
         centre, so they stay a summary of what the sources actually moved
         rather than the last pass's coefficients, which is a different and
-        smaller thing.
+        smaller thing. ``flag_astrom`` is 0 converged, 1 not converged and
+        therefore fitted at zero shift (``dx``, ``dy`` read 0), -1 no shift
+        fitted.
 
         Public because a run that died drawing figures re-emits this from a
         reloaded fit, and it has to be the same file either way.
+
+        ``dx_fit``, ``dy_fit`` are the shift the scene's own fit left and
+        ``dx_field``, ``dy_field`` the shift field of its trusted neighbors
+        from the post-run field check (NaN where it did not run). They differ
+        from ``dx``, ``dy`` only where the check replaced the shift by the
+        field (``flag_astrom`` 2).
         """
         cfg = self.run_config
         # chi2 is judged against the residual with *every* scene's model
@@ -3225,20 +3401,24 @@ class Pipeline:
             # taken as the plain mean of what was actually applied. See
             # Scene.mean_shift for why this is not a field evaluation.
             dx, dy = s.mean_shift()
+            fit = getattr(s, "astrom_fit_shift", None) or (dx, dy)
+            fld = getattr(s, "astrom_field", None) or (np.nan, np.nan)
             anchors = getattr(s, "is_bright", None)
             rep = getattr(s, "anchor_report", None)
             applied = bool(rep is not None and rep.applied)
             rows.append(
                 (s.id, len(s.templates),
                  0 if anchors is None else int(np.sum(anchors)), ra, dec,
-                 float(dx), float(dy), s.shift_error(), s.shift_scatter(),
+                 float(dx), float(dy), float(fit[0]), float(fit[1]),
+                 float(fld[0]), float(fld[1]), s.shift_error(), s.shift_scatter(),
                  float(rep.sys_floor) if applied else np.nan,
                  s.chi2_dof(global_residual),
-                 -1 if s.astrom_converged is None else int(not s.astrom_converged))
+                 _scene_flag_astrom(s))
             )
         table = Table(
             rows=rows,
             names=["id", "n_templates", "n_anchor", "ra", "dec", "dx", "dy",
+                   "dx_fit", "dy_fit", "dx_field", "dy_field",
                    "sigma_shift", "shift_rms", "astrom_floor", "chi2_dof",
                    "flag_astrom"],
         )
@@ -3348,6 +3528,14 @@ class Pipeline:
             s.astrom_converged = None if conv < 0 else bool(conv)
             step = float(row["astrom_step"])
             s.astrom_step = None if np.isnan(step) else step
+            if "astrom_replaced" in table.colnames:  # the post-run field check
+                fit = (float(row["dx_fit"]), float(row["dy_fit"]))
+                fld = (float(row["dx_field"]), float(row["dy_field"]))
+                s.astrom_fit_shift = None if np.isnan(fit).any() else fit
+                s.astrom_field = None if np.isnan(fld).any() else fld
+                s.astrom_field_replaced = bool(row["astrom_replaced"])
+                if "field_source" in table.colnames:
+                    s.astrom_field_source = str(row["field_source"]).strip() or None
             matched += 1
         return matched
 
@@ -3446,6 +3634,22 @@ class Pipeline:
                    "astrom_niter", "astrom_converged", "astrom_step",
                    "astrom_robust", "astrom_nreject", "astrom_floor",
                    "astrom_neff", "shift_rms", "sigma_shift", "chi2_dof"],
+        )
+        # The post-run field check, for write_scene_catalog after a reload:
+        # the shift the scene's own fit left, the field of its neighbors (NaN
+        # where the check did not run or found no neighbors), where that field
+        # came from ("" without the check) and whether it replaced the shift.
+        fit = [getattr(s, "astrom_fit_shift", None) or (np.nan, np.nan) for s in self.scenes]
+        fld = [getattr(s, "astrom_field", None) or (np.nan, np.nan) for s in self.scenes]
+        table["dx_fit"] = np.array([f[0] for f in fit], dtype=float)
+        table["dy_fit"] = np.array([f[1] for f in fit], dtype=float)
+        table["dx_field"] = np.array([f[0] for f in fld], dtype=float)
+        table["dy_field"] = np.array([f[1] for f in fld], dtype=float)
+        table["field_source"] = np.array(
+            [getattr(s, "astrom_field_source", None) or "" for s in self.scenes], dtype="U10"
+        )
+        table["astrom_replaced"] = np.array(
+            [int(getattr(s, "astrom_field_replaced", False)) for s in self.scenes], dtype=int
         )
         table["shift_coeff"] = coeff
         return table
@@ -3804,6 +4008,38 @@ class Pipeline:
             fig.savefig(save, dpi=180, bbox_inches="tight")
         return fig, ax
 
+    def plot_field_check(
+        self, *, ifilt: int = 1, save: str | os.PathLike | None = None
+    ):
+        """Sky map of the post-run astrometric field check of one band.
+
+        Every scene's fitted shift on the sky, saturated groups, scenes that
+        did not converge or fitted no shift, and the re-solved scenes ringed
+        with the reference shift they were given
+        (:func:`mophongo.astrom_field.plot_field_check`).
+
+        Args:
+            ifilt: Fitted image index.
+            save: Optional path to save the figure to.
+
+        Returns:
+            ``(fig, ax)``, or None when the check did not run on that band.
+        """
+        from .astrom_field import plot_field_check
+
+        table = getattr(self, "astrom_field_tables", {}).get(ifilt)
+        wcs = self.wcs[0] if getattr(self, "wcs", None) is not None else None
+        if table is None or wcs is None:
+            return None
+        cd = np.asarray(wcs.pixel_scale_matrix, dtype=float)
+        pscale = self._pixel_scale_arcsec(wcs)
+        name = self.run_config.name if getattr(self, "run_config", None) else "field check"
+        return plot_field_check(
+            table, save=save, title=name,
+            pix_to_sky=cd / np.sqrt(abs(np.linalg.det(cd))),
+            pixel_scale_mas=pscale * 1000.0 if pscale else None,
+        )
+
     # -- step 4: outputs ---------------------------------------------------
     def write_outputs(self) -> "Pipeline":
         """Write residual FITS, fit table, and scene diagnostics."""
@@ -3924,6 +4160,14 @@ class Pipeline:
         # shift field: only exists when astrometry was actually solved
         with self._phase("field figures"):
             out = self.plot_shift_field(save=f"{stem}_shift_field.png")
+        if out is not None:
+            import matplotlib.pyplot as plt
+
+            plt.close(out[0])
+
+        # the post-run astrometric field check: only where it ran
+        with self._phase("field figures"):
+            out = self.plot_field_check(save=f"{stem}_shift_check.png")
         if out is not None:
             import matplotlib.pyplot as plt
 
@@ -4965,8 +5209,11 @@ class Pipeline:
         scene_flags
             Scene-level astrometry verdict per scene id, inherited by every
             source fitted in that scene and written as ``flag_astrom_<idx>``
-            (0 converged, 1 still moving when the pass budget ran out).
+            (0 converged, 1 still moving when the pass budget ran out and
+            therefore fitted at zero shift).
             Sources with no template, and scenes with no verdict, keep -1.
+            2: the post-run field check replaced the scene's shift by the
+            shift field of its neighbors (``FitConfig.astrom_field_check``).
         """
 
         parent_ids = [
@@ -6268,6 +6515,7 @@ class Pipeline:
         self.residuals: list[np.ndarray] = []
         self.all_templates: list[Template] = []
         self.all_scenes: list[Scene] = []
+        self.astrom_field_tables: dict[int, Table] = {}
         self.fit_bin_factors: list[int] = []
         self.model_images = _ModelImages(self)
         for ifilt in range(1, len(images)):
@@ -6371,16 +6619,27 @@ class Pipeline:
                 if config.fit_astrometry_niter > 0 else "",
             )
 
-            # Scenes still moving when the budget ran out: their shifts are the
-            # last iterate, not a converged solution. Worth knowing which.
+            # Scenes still moving when the budget ran out were fitted at zero
+            # shift (_refine_scene_astrometry). Worth knowing which.
             if unconverged:
                 slow = sorted(unconverged, key=lambda s: -(s.astrom_step or 0.0))
                 logger.warning(
                     "[Scenes] %d of %d scene(s) did not converge in %d passes "
-                    "(tol %s); worst: %s",
+                    "(tol %s), fitted at zero shift; worst: %s",
                     len(unconverged), len(scenes), niter_scene, tol_txt,
                     ", ".join(f"scene {s.id} ({s.astrom_step:.3f} pix)" for s in slow[:5]),
                 )
+
+            # Post-run field check (FitConfig.astrom_field_check): scenes whose
+            # shift went wild are re-solved at the shift field of their trusted
+            # neighbors. Needs the pre-shift pixels released just below.
+            if (
+                config.astrom_field_check
+                and config.fit_astrometry_joint
+                and config.fit_astrometry_niter > 0
+            ):
+                with self._phase("astrometric field check"):
+                    self._astrom_field_check(scenes, config, ifilt)
 
             # Every shifted template holds its pre-shift pixels so that each
             # pass resamples the original instead of compounding the cubic
@@ -6456,10 +6715,8 @@ class Pipeline:
             template_scene_ids = [scene_of_template.get(id(t), -1) for t in templates]
             # Convergence is a property of the scene, and every source fitted
             # in it shares the verdict: its shift came out of the same passes.
-            scene_astrom_flags = {
-                s.id: (-1 if s.astrom_converged is None else int(not s.astrom_converged))
-                for s in scenes
-            }
+            # 2: the field check replaced the scene's shift by the field.
+            scene_astrom_flags = {s.id: _scene_flag_astrom(s) for s in scenes}
             with self._phase("catalog update"):
                 self._update_catalog_with_fluxes(
                     cat,

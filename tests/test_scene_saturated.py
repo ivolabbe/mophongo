@@ -225,6 +225,7 @@ def test_saturated_scene_fits_rigid_shift():
         astrom_exclude_stars=True,   # would normally veto the star
         astrom_isolation_thresh=0.7,  # blended pair fails this too
         astrom_damping=1.0,
+        astrom_saturated_shift=True,  # off by default since 2026-12-07
     )
     scene.solve(config=cfg, apply_shifts=False)
     assert scene.shifts is not None and len(scene.shifts) > 0

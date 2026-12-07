@@ -1435,6 +1435,16 @@ class Scene:
     astrom_step: float | None = None
     astrom_niter: int = 0
     astrom_converged: bool | None = None
+    # Post-run field check (Pipeline._astrom_field_check): the shift the
+    # scene's own fit left (mean over its templates), the shift field of its
+    # trusted neighbors at the scene, where that field came from (see
+    # mophongo.astrom_field: trusted_r1, trusted_r2, fitted_r2, none, zero), and
+    # whether the scene went wild and was re-solved at that field (flag_astrom
+    # 2). None where the check did not run, or (the field) found no neighbors.
+    astrom_fit_shift: tuple[float, float] | None = None
+    astrom_field: tuple[float, float] | None = None
+    astrom_field_source: str | None = None
+    astrom_field_replaced: bool = False
     # Verdict of the last robust anchor pass (FitConfig.astrom_robust), an
     # mophongo.astrom_robust.AnchorWeights; None when that pass never ran.
     anchor_report: object | None = None
@@ -1488,6 +1498,9 @@ class Scene:
         shifted templates. A scene with no member passing the anchor cuts
         falls back to flux-only and leaves its templates unshifted (logged as
         a warning); one anchor is enough to solve the default order-0 shift.
+        A scene made only of saturated templates is solved flux-only with no
+        anchors, unless ``config.astrom_saturated_shift`` is set; then every
+        member anchors one rigid order-0 shift.
         """
         cfg = config or self.config or FitConfig()
         if self.image is None or self.weights is None:
@@ -1523,11 +1536,22 @@ class Scene:
         sat_scene = bool(self.templates) and all(
             getattr(t, "is_saturated", False) for t in self.templates
         )
+        # Unless asked for (FitConfig.astrom_saturated_shift), such a scene
+        # gets no shift at all: it is solved flux-only and has no anchors.
+        # A saturated group is often a bright galaxy shredded into blended
+        # fragments, whose MIRI light need not follow its F444W fragments; in
+        # the Abell 2744 run4 fits these shifts did not converge and ran to
+        # 4-14 fit pixels.
+        sat_no_shift = sat_scene and not getattr(cfg, "astrom_saturated_shift", False)
         if sat_scene:
-            self.is_bright = np.ones(len(self.templates), dtype=bool)
+            self.is_bright = np.full(len(self.templates), not sat_no_shift, dtype=bool)
 
         # flux-only path
-        if (not cfg.fit_astrometry_joint) or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0:
+        if (
+            (not cfg.fit_astrometry_joint)
+            or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0
+            or sat_no_shift
+        ):
             sol = SceneFitter.solve(A, b, config=cfg, **kwargs)
         else:
             # first guess solution from diagonal-only solution

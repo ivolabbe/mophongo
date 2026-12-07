@@ -952,11 +952,13 @@ def test_write_outputs_silences_hierarch_card_warnings(tmp_path):
     )
 
 
-def _shift_field_pipeline(tmp_path, order, nsrc=24, size=161, offset=(0.0, 0.0)):
+def _shift_field_pipeline(tmp_path, order, nsrc=24, size=161, offset=(0.0, 0.0), niter=2):
     """A run with astrometry solved at ``order``, ready for plot_shift_field.
 
     ``offset`` shifts the fitted band by ``(sx, sy)`` pixels, so the solver has
-    a real offset to recover instead of noise.
+    a real offset to recover instead of noise. A test that reads the applied
+    shifts needs ``niter`` large enough for its scenes to converge: a scene
+    still moving after ``niter`` passes falls back to zero shift.
     """
     from astropy.wcs import WCS
     from scipy.ndimage import shift as nd_shift
@@ -976,7 +978,7 @@ def _shift_field_pipeline(tmp_path, order, nsrc=24, size=161, offset=(0.0, 0.0))
     wcs_hi.wcs.ctype = ["RA---TAN", "DEC--TAN"]
 
     cfg = FitConfig(
-        fit_astrometry_niter=2,
+        fit_astrometry_niter=niter,
         astrom_model="poly",
         astrom_kwargs={"poly": {"order": order}, "gp": {"length_scale": 400}},
         astrom_minimum_snr=0.0,
@@ -1028,7 +1030,7 @@ def test_shift_field_arrows_track_applied_template_shifts(tmp_path):
 
     # a real injected offset: with exact shift blocks an aligned band fits
     # zero shift, so there would be nothing for the arrows to track
-    pipe = _shift_field_pipeline(tmp_path, 1, offset=(0.6, -0.4))
+    pipe = _shift_field_pipeline(tmp_path, 1, offset=(0.6, -0.4), niter=8)
     checked = 0
     for s in pipe.scenes:
         if s.shifts is None or len(s.shifts) < 2:
@@ -1054,7 +1056,7 @@ def test_final_fluxes_are_stationary_on_the_shifted_templates(tmp_path):
     """
     from mophongo.scene_fitter import SceneFitter, build_normal
 
-    pipe = _shift_field_pipeline(tmp_path, 1, offset=(0.6, -0.4))
+    pipe = _shift_field_pipeline(tmp_path, 1, offset=(0.6, -0.4), niter=8)
 
     moved = max(
         float(np.abs(np.asarray(t.shifted[:2], dtype=float)).max())
@@ -1191,7 +1193,7 @@ def test_scene_catalog_carries_total_shift(tmp_path):
 
     out = tmp_path / "cat"
     out.mkdir()
-    pipe = _shift_field_pipeline(out, 0, offset=(0.6, -0.4))
+    pipe = _shift_field_pipeline(out, 0, offset=(0.6, -0.4), niter=8)
     fits.writeto(out / "hi.fits", np.asarray(pipe.images[0], np.float32), overwrite=True)
     pipe.run_config.sci_hi = str(out / "hi.fits")
     pipe.run_config.save_stamps = False

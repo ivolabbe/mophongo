@@ -4553,6 +4553,71 @@ class Pipeline:
                 change.size, float(np.median(change)), float(change.min()), float(change.max()),
             )
 
+    def _check_pass_inputs(self) -> None:
+        """Stop a photometry pass whose inputs are not those of the fit it redoes.
+
+        The pass measures the fit's templates and residual, but reads the
+        segmap, the weight map and the catalog anew from its own config, and
+        :meth:`load_data` cuts all three to that config's trial patch. The
+        fit's config is the snapshot :meth:`run` left in ``out_dir``
+        (:meth:`save_config`). File names are compared, not paths, since
+        ``ozify.py`` points every input at ``<base>/data``.
+
+        * ``trial``, ``sci_hi``, ``sci_lo`` and ``segmap`` raise. A patch
+          empties the weights and the segmap outside it and drops the sources
+          outside it from the catalog; the segmap masks the neighbors in
+          ``ap_res`` and ``ap_flux_est3``; the residual on disk is the fit's
+          ``sci_lo`` minus its model; the templates were cut from the fit's
+          ``sci_hi``, and are cut from the present one when the stamps file
+          is missing. With any of them changed the fluxes of the pass are not
+          those of the inputs its config names.
+        * ``wht_lo`` and ``wht_lo_kind`` warn. They enter only the pixel
+          variances of the aperture errors and the footprint cut of the
+          catalog; ``err`` and ``err_pred`` in the same error formulas stay
+          the fit's.
+
+        Raises:
+            ValueError: ``trial``, ``sci_hi``, ``sci_lo`` or ``segmap`` differs
+                from the fit's.
+        """
+        cfg = getattr(self, "run_config", None)
+        if cfg is None:
+            return  # load_fit refuses a pipeline without a config
+        try:
+            fit = RunConfig.from_json(self.f_config)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "inputs of this photometry pass not checked against the fit's: "
+                "cannot read its config snapshot %s (%s)", self.f_config, exc,
+            )
+            return
+        differ = []
+        if fit.trial_geometry() != cfg.trial_geometry():
+            differ.append(f"trial {fit.trial!r} (fit) vs {cfg.trial!r} (pass)")
+        for key in ("sci_hi", "sci_lo", "segmap"):
+            old, new = Path(getattr(fit, key)).name, Path(getattr(cfg, key)).name
+            if old != new:
+                differ.append(f"{key} {old!r} (fit) vs {new!r} (pass)")
+        if differ:
+            raise ValueError(
+                f"this photometry pass has other inputs than the fit it redoes "
+                f"({self.f_config}): {'; '.join(differ)}. The pass measures the "
+                "fit's templates and residual, so these have to be the fit's: set "
+                "them as in the snapshot (for a full-field fit, ozify.py "
+                "--r-trial 0), or refit."
+            )
+        for key, old, new in (
+            ("wht_lo", Path(fit.wht_lo).name, Path(cfg.wht_lo).name),
+            ("wht_lo_kind", fit.wht_lo_kind, cfg.wht_lo_kind),
+        ):
+            if old != new:
+                logger.warning(
+                    "photometry pass: %s is %r, the fit used %r. The aperture errors "
+                    "(ap_err_*) take their pixel variances from this weight map, while "
+                    "err and err_pred in the same formulas keep the fit's calibration",
+                    key, new, old,
+                )
+
     def rerun_photometry(self, ifilt: int = 1) -> "Pipeline":
         """Redo the aperture photometry of a finished run without refitting.
 
@@ -4579,6 +4644,12 @@ class Pipeline:
         record the code version and the ``fit.phot`` settings its aperture
         columns were written with.
 
+        Before anything is read, the config of the pass is compared with the
+        fit's snapshot (:meth:`_check_pass_inputs`): another trial patch or
+        image stops the pass, another weight map is logged as a warning.
+        ``PHOTWHT``, ``PHOTWKND``, ``PHOTCAT`` and ``PHOTTRIA`` record the
+        weight map, its kind, the catalog and the trial patch of the pass.
+
         Args:
             ifilt: Fitted image index (1-based, as elsewhere).
 
@@ -4587,6 +4658,7 @@ class Pipeline:
         """
         from astropy.io import fits
 
+        self._check_pass_inputs()
         self.load_fit(ifilt)
         config = self.config
         cat = self.table
@@ -4638,6 +4710,13 @@ class Pipeline:
             source_version(), "mophongo that wrote the aperture columns"
         )
         cat.meta["PHOTCFG"] = (str(config.phot), "settings of the aperture pass")
+        # what this pass read beside the fit's products: the weight map of the
+        # aperture errors, the catalog of the catalog-side columns, the patch
+        rc = self.run_config
+        cat.meta["PHOTWHT"] = (Path(rc.wht_lo).name, "weight map of the aperture errors")
+        cat.meta["PHOTWKND"] = (rc.wht_lo_kind, "wht_lo_kind of that map")
+        cat.meta["PHOTCAT"] = (Path(rc.catalog).name, "catalog of the aperture pass")
+        cat.meta["PHOTTRIA"] = (json.dumps(rc.trial) if rc.trial else "none", "trial patch")
         logger.info("aperture pass settings: %s", config.phot)
 
         # No table is ever overwritten: the one being replaced is archived under

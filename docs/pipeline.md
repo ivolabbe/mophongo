@@ -644,8 +644,17 @@ What it writes:
 
 - Each table says what it is in its header: `TABVER` is its version number,
   and `PHOTVER` and `PHOTCFG` are the code version and the `fit.phot` settings
-  its aperture columns were written with. The config copy in the output
-  directory still describes the fit.
+  its aperture columns were written with. `PHOTWHT`, `PHOTWKND`, `PHOTCAT` and
+  `PHOTTRIA` name the weight map, its kind, the catalog and the trial patch
+  the pass read. The config copy in the output directory still describes the
+  fit.
+- Before anything is read, the config of the pass is compared with that copy,
+  by file name. A different `trial`, `sci_hi`, `sci_lo` or `segmap` stops the
+  pass with a `ValueError`: the pass measures the fit's templates and
+  residual, so these have to be the fit's. A different `wht_lo` or
+  `wht_lo_kind` is logged as a warning, since it changes only the aperture
+  errors, which then mix the new map's pixel variances with the fit's `err`
+  and `err_pred`.
 
 With a stamps file the fitted templates are read back as they were. Without
 one they are rebuilt through the fit's own template path, with the fitted

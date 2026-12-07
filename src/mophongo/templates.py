@@ -1677,6 +1677,7 @@ class Templates:
         wren: schemes.WrenParams | None = None,
         classic: schemes.ClassicParams | None = None,
         psf_wings: schemes.PsfWingsParams | None = None,
+        ids: Iterable[int] | None = None,
     ) -> list[Template]:
         """Extract cutout templates around segmentation regions.
 
@@ -1737,6 +1738,12 @@ class Templates:
         wren, classic, psf_wings
             Per-scheme parameters; defaults are used when omitted, and
             parameters of schemes that are not selected are ignored.
+        ids
+            Catalog id of each position, in the same order. A template takes
+            the segment label under its position as its id, so a position
+            that rounds onto another source's segment would give that source
+            a second template. With ``ids`` such a position is skipped and
+            listed in a warning; without it every labelled position is used.
 
         Returns
         -------
@@ -1852,7 +1859,14 @@ class Templates:
             )
             det_w = None
         n_uncovered = 0
-        for pos in positions:
+        positions = list(positions)
+        row_ids = None if ids is None else [int(i) for i in ids]
+        if row_ids is not None and len(row_ids) != len(positions):
+            raise ValueError(
+                f"ids has {len(row_ids)} entries for {len(positions)} positions"
+            )
+        on_other: list[tuple[int, int]] = []  # (row id, label under its position)
+        for k, pos in enumerate(positions):
             # silently skip invalid positions
             if not np.isfinite(pos).all():
                 continue
@@ -1861,6 +1875,9 @@ class Templates:
                 continue
             label = segm.data[y, x]
             if label == 0:
+                continue
+            if row_ids is not None and int(label) != row_ids[k]:
+                on_other.append((row_ids[k], int(label)))
                 continue
             # A combined detection catalog and segmap can reach past the
             # detection image's own coverage -- another band saw the source,
@@ -1886,6 +1903,12 @@ class Templates:
             logger.info(
                 "skipped %d source(s) with no detection-band coverage "
                 "(weight <= 0 at the source position)", n_uncovered,
+            )
+        if on_other:
+            logger.warning(
+                "%d catalog position(s) lie on another source's segment and get "
+                "no template (id on label): %s", len(on_other),
+                ", ".join(f"{i} on {lab}" for i, lab in on_other),
             )
 
         if build_mode == "wren":

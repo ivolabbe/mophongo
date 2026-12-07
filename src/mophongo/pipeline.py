@@ -5968,6 +5968,7 @@ class Pipeline:
                 list(zip(cat["x"], cat["y"])),
                 wcs=wcs[0] if wcs is not None else None,
                 dilate_segmap=config.template_dilate_segmap,
+                ids=cat["id"],
                 **scheme_kw,
             )
             if "is_deblended" in cat.colnames:

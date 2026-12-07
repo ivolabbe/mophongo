@@ -593,7 +593,10 @@ def _read_image(path: str | Path, box: tuple[int, int, int, int] | None = None):
     """
     from astropy.io import fits
 
-    with fits.open(path, memmap=True) as hdul:
+    # memmap left at astropy's default: plain images are still memory-mapped,
+    # while scaled ones (BZERO/BSCALE/BLANK, e.g. uint16/uint32 label maps) are
+    # read into memory. An explicit memmap=True makes astropy refuse those.
+    with fits.open(path) as hdul:
         idx = next(
             (i for i, h in enumerate(hdul) if int(h.header.get("NAXIS", 0)) == 2),
             None,

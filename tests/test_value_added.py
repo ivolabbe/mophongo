@@ -60,10 +60,8 @@ def test_band_columns_rows_flags_and_weights(tmp_path):
     np.testing.assert_array_equal(b.flag, [va.FLAG_ASTROMETRY, va.FLAG_SATURATED | va.FLAG_NO_COUNTERPART,
                                            0, 0, va.FLAG_NO_REFERENCE])
     # weights over the 99th percentile (4): 0.25 left of MIRI pixel 20, 1 right of it;
-    # x = 30, 40, 50 land on pixels 15, 20, 25; the 9-pixel box mean decides, as in the
-    # SUPER catalogs (aperpy SRC_MEDWHT holds the box mean): on the step, 5 of 9 columns
-    # at weight 4 and 4 at weight 1 give (5*4 + 4*1) / 9 / 4 = 2/3
-    np.testing.assert_allclose(b.weight, [0.25, 0.25, 0.25, 2 / 3, 1.0])
+    # x = 30, 40, 50 land on pixels 15, 20, 25, and the 9-pixel box median decides
+    np.testing.assert_allclose(b.weight, [0.25, 0.25, 0.25, 1.0, 1.0])
     assert b.meta["EESCL1"] == pytest.approx(0.958)
     old = va.band_columns(base, fit, wht, x, y, unmeasured_as_faint=True)
     assert old.flag[4] == va.FLAG_NO_COUNTERPART

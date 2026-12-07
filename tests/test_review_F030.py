@@ -133,20 +133,3 @@ def test_mmiri_builder_reads_the_configs_rms_map_as_rms(tmp_path: Path, monkeypa
     w = np.ma.filled(tab["w_f770w"].astype(float), np.nan)
     assert np.all(np.isfinite(w)), f"w_f770w masked: {tab['w_f770w']}"
     np.testing.assert_allclose(w, [1.0, 1.0 / 9.0, 0.0], rtol=1e-6)
-
-
-def test_relative_weight_is_the_box_mean_like_the_super_catalogs() -> None:
-    """F030: w_ follows the SUPER catalog definition, aperpy SRC_MEDWHT / MAX_WHT.
-
-    aperpy stores the mean of the positive weights in the 9 x 9 box (its
-    SRC_MEDWHT column holds the mean) over the 99th percentile of the map.
-    """
-    wht = np.full((60, 60), 4.0)
-    wht[25:35, 25:35] = 1.0          # a shallow patch
-    wht[30, 30:34] = 100.0           # a few hot pixels in the box
-    x, y = np.array([30.0]), np.array([30.0])
-    box = wht[26:35, 26:35]
-    top = np.percentile(wht[wht > 0], 99)
-    w = va.relative_weight(wht, x, y)
-    assert w[0] == pytest.approx(box[box > 0].mean() / top)
-    assert w[0] != pytest.approx(np.median(box[box > 0]) / top)

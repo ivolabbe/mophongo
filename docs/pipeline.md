@@ -728,6 +728,12 @@ Astrometry:
   `is_star` from the shift fit. Off by default: unsaturated stars are good
   astrometric anchors, and saturated ones are already isolated into their
   own scenes.
+- `astrom_saturated_shift` (*bool*, default `False`): fit one rigid shift
+  to each scene of saturated templates, every fragment an anchor. Off by
+  default: those scenes are solved flux-only with no anchors (`flag_astrom`
+  `-1`), because a saturated group is often a bright galaxy shredded into
+  blended fragments whose rigid shift did not converge in the Abell 2744 run4
+  fits.
 - `astrom_model` (*str*, default `"poly"`) — spatial shift model,
   `"poly"` or `"gp"`; any other value raises. Read only by the non-joint
   astrometry step; the joint path (the default) always uses the polynomial

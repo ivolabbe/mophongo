@@ -191,6 +191,14 @@ class FitConfig:
     # default: unsaturated stars are the best astrometric anchors, and
     # saturated ones are already isolated into their own scenes.
     astrom_exclude_stars: bool = False
+    # Fit one rigid shift to each saturated-template scene (the fragments of
+    # one FLAG_SATURATED_TMPL group, every fragment an anchor). Off by
+    # default: such a scene is solved flux-only and reported as "no shift
+    # fitted" (flag_astrom -1). In the Abell 2744 run4 fits (2026-12-07) the
+    # rigid shift failed to converge in 5-8 of 13-18 such scenes per band and
+    # ran to 4-14 fit pixels: a group is often a bright galaxy shredded into
+    # blended fragments, and its MIRI light need not follow them.
+    astrom_saturated_shift: bool = False
     # Cap each astrometric anchor's leverage at this quantile of the scene's
     # anchor information (a_i^2 <G,w,G>), or None to leave weights alone.
     # Leverage grows as flux squared, so one bright source can carry a scene

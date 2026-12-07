@@ -215,9 +215,11 @@ again, leaving that scene shaped by a member it no longer has. Everything
 else is partitioned on its own, and the saturated templates get scenes
 afterwards: fragments sharing a `sat_group` id (the star's core segment id,
 from `FLAG_SATURATED_*` — see {doc}`repair`) are the oversplit pieces of one
-star and go into one scene together, fitted jointly with a single rigid
-shift. These scenes never pass through the merge step, so they are exempt
-from `minimum_bright` by construction. All parameters and defaults are
+star and go into one scene together, fitted jointly. By default such a
+scene gets no shift (solved flux-only, `flag_astrom` `-1`); with
+`FitConfig.astrom_saturated_shift` it gets one rigid shift with every fragment
+as an anchor. These scenes never pass through the merge step, so they are
+exempt from `minimum_bright` by construction. All parameters and defaults are
 documented in the {doc}`api` reference.
 
 ```python
@@ -446,7 +448,8 @@ or ones whose bright anchors are marginally sampled.
 
 A verdict is only recorded where a shift was actually fitted.
 `astrom_converged` stays `None` — and `flag_astrom` `-1` — for a flux-only
-run and for scenes with too few bright anchors to carry a shift block. Those
+run, for scenes with too few bright anchors to carry a shift block, and for
+scenes of saturated templates unless `astrom_saturated_shift` is set. Those
 templates trivially do not move, and reporting that as convergence would
 claim an astrometric solution that was never solved for.
 
@@ -555,6 +558,7 @@ page.
 | `astrom_leverage_cap` | `float \| None` | `0.9` | Cap each anchor's leverage at this quantile of the scene's anchor information. Bounds how much one bright source can move the shift field; `None` leaves the weights alone. |
 | `astrom_robust` | `bool` | `True` | Weight each anchor by how well it agrees with the shift field its neighbours define, and by how well its own stamp fits once it is allowed to move ({mod}`mophongo.astrom_robust`). Set `False` to recover the unweighted fit. |
 | `astrom_exclude_stars` | `bool` | `False` | Exclude `is_star` templates from the shift fit. Off by default: unsaturated stars are the best anchors, and saturated ones already sit in singleton scenes. |
+| `astrom_saturated_shift` | `bool` | `False` | Fit one rigid shift to each scene of saturated templates, every fragment an anchor. Off by default: those scenes are solved flux-only with no anchors (`flag_astrom` `-1`). A saturated group is often a bright galaxy shredded into blended fragments, and in the Abell 2744 run4 fits its rigid shift often did not converge, running to 4-14 fit pixels. |
 | `astrom_model` | `str` | `"poly"` | Model for the separate (non-joint) astrometry step: `"poly"` or `"gp"`; any other value raises `ValueError`. The joint path ignores it and always uses the polynomial basis. |
 | `astrom_centroid` | `str` | `"centroid"` | Shift measurement for the separate step: `"centroid"` or `"correlation"`; any other value raises `ValueError`. |
 | `astrom_kwargs` | `dict` | `{"poly": {"order": 0}, "gp": {"length_scale": 400}}` | Per-model options; the joint scene fit reads `astrom_kwargs["poly"]["order"]`. |

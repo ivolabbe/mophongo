@@ -183,7 +183,8 @@ def zeropoint_lines(f_numbers: list[int], zp: list[float], names: list[str]) -> 
 
 
 def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, niter: int = 5,
-                       min_snr: float = 10.0, min_bands: int = 6, n_proc: int = 8) -> Path:
+                       min_snr: float = 10.0, min_bands: int = 6, n_proc: int = 8,
+                       fixed: tuple[int, ...] = ()) -> Path:
     """Zeropoint corrections by the MINERVA and UNCOVER release recipe.
 
     The steps of aperpy ``src/eazy_photoz.py`` (``ITERATE_ZP``): ``niter`` times,
@@ -203,6 +204,9 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
         min_snr: S/N a band must exceed to count (release: 10).
         min_bands: A source needs more than this many such bands (release: 6).
         n_proc: Processes for the fits.
+        fixed: Filter numbers whose zeropoint stays at its start value: they
+            enter every fit but are reset after each update (e.g. MIRI bands
+            whose residuals reflect the templates more than the calibration).
 
     Returns:
         ``<stem>.zpiter.fits``: band, filter number, pivot (micron) and the
@@ -227,6 +231,10 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
                                 load_prior=False, load_products=False)
         ez.cat = ez.cat.filled(-99)
         nbin = int(np.minimum(ez.NOBJ // 100, 180))
+        hold = np.isin(np.asarray(ez.f_numbers), list(fixed))
+        start = np.array(ez.zp, float)
+        if hold.any():
+            logger.info("zeropoints held fixed: %s", [c for c, h in zip(ez.flux_columns, hold) if h])
         steps = []
         for it in range(niter):
             sn = ez.fnu / ez.efnu
@@ -235,6 +243,8 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
             ez.iterate_zp_templates(idx=ez.idx[clip], update_templates=False, update_zeropoints=True,
                                     iter=it, n_proc=n_proc, save_templates=False, error_residuals=(it > 0),
                                     NBIN=nbin, get_spatial_offset=False)
+            if hold.any():
+                ez.zp[hold] = start[hold]
             steps.append(np.array(ez.zp, float))
             plt_close()
     names = list(ez.flux_columns)

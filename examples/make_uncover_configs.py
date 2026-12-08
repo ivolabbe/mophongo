@@ -98,8 +98,10 @@ PHOT_COLUMNS = {
 #: ``totcor_col`` by catalog release directory. v5.5 (2026-12-08) centers its
 #: apertures, so its own ``tot_cor`` is the one to use; v5.4.1 needs the
 #: staged ``tot_cor_cen``. Its ``kron_radius_circ`` is still empty for the
-#: ``use_circle = 1`` sources, so the ``_filled`` columns stay.
-TOTCOR_COL = {"v5.4.1": "tot_cor_cen"}
+#: ``use_circle = 1`` sources, so the ``_filled`` columns stay. v5.5 set C
+#: scales each row by ``tot_cor_abc / tot_cor`` (ABC-Kron) and keeps set B
+#: where ABC-Kron has no value; the staging writes that rule as ``tot_cor_c``.
+TOTCOR_COL = {"v5.4.1": "tot_cor_cen", "v5.5-setC": "tot_cor_c"}
 DEFAULT_TOTCOR_COL = "tot_cor"
 
 #: MIRI version in a staged mosaic name, ``...-uncovered-v0.3.1-80mas-f1000w_...``

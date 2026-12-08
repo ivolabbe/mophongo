@@ -76,7 +76,7 @@ the basenames matter, since `ozify.py` rewrites every input to `$OZSTAR_BASE/dat
 
 `examples/make_uncover_configs.py`, run from `examples/`, flags `--radius` (0 for full
 field), `--center RA DEC`, `--suffix`, `--release {0.2,0.3}`, `--catalog <dir>` (e.g.
-`v5.5-setB`: the catalog's own `tot_cor`, where v5.4.1 uses the staged `tot_cor_cen`),
+`v5.5-setB`: the catalog's own `tot_cor`; v5.4.1 uses the staged `tot_cor_cen`, v5.5-setC the staged `tot_cor_c`),
 `--miri-version BAND=VER` (e.g. `f1000w=0.3.1`, a band's mosaic from another MIRI
 version staged beside the release's), `--data`, `--out`. It takes
 every non-path setting from `examples/minerva/uds_f770w.json` and writes

@@ -75,7 +75,10 @@ by default. The tracked configs carry the maintainer's absolute paths; for OzSta
 the basenames matter, since `ozify.py` rewrites every input to `$OZSTAR_BASE/data/<basename>`.
 
 `examples/make_uncover_configs.py`, run from `examples/`, flags `--radius` (0 for full
-field), `--center RA DEC`, `--suffix`, `--release {0.2,0.3}`, `--data`, `--out`. It takes
+field), `--center RA DEC`, `--suffix`, `--release {0.2,0.3}`, `--catalog <dir>` (e.g.
+`v5.5-setB`: the catalog's own `tot_cor`, where v5.4.1 uses the staged `tot_cor_cen`),
+`--miri-version BAND=VER` (e.g. `f1000w=0.3.1`, a band's mosaic from another MIRI
+version staged beside the release's), `--data`, `--out`. It takes
 every non-path setting from `examples/minerva/uds_f770w.json` and writes
 `examples/uncovered/a2744_<band>.json` plus `a2744_<band>_bcgfit.json`; the bCG fit and
 subtraction order is in `examples/uncovered/README.md`.

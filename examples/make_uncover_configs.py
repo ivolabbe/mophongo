@@ -31,6 +31,7 @@ Usage (from ``examples/``)::
     python make_uncover_configs.py                     # every staged band
     python make_uncover_configs.py --radius 0.5        # trial radius, arcmin
     python make_uncover_configs.py --center 3.58 -30.39
+    python make_uncover_configs.py --release 0.3 --catalog v5.5-setB --miri-version f1000w=0.3.1 ...
 
 Outputs go to ``examples/uncovered/a2744_<band>.json`` and
 ``a2744_<band>_bcgfit.json``. Per band, in ``examples/uncovered/``::
@@ -46,7 +47,7 @@ import copy
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from make_minerva_configs import PSF_DIR, _find, deepest_patch
@@ -76,8 +77,8 @@ OWN_KEYS = ("name", "out_dir", "sci_hi", "wht_hi", "segmap", "catalog",
 #: the run uses. It names ``tot_cor_cen``, which the staging derives from the
 #: catalog's ``tot_cor``: v5.4.1 measured its apertures one pixel off the
 #: sources (aperpy issue, astrowhit/aperpy PR 1), and ``tot_cor_cen`` is the
-#: same total over the flux of a centered aperture. Point this back at
-#: ``tot_cor`` when the catalog has been remade. The three Kron columns are
+#: same total over the flux of a centered aperture. A remade catalog (v5.5)
+#: gets its own ``tot_cor`` (``TOTCOR_COL`` below). The three Kron columns are
 #: kept so that every run logs how the correction rebuilt from them compares.
 #: The catalog leaves ``kron_radius_circ`` empty for the 39% of its
 #: sources it corrects as point sources (``use_circle = 1``), which would
@@ -93,6 +94,16 @@ PHOT_COLUMNS = {
     "aper_flux_col": "faper_f277w+f356w+f444w",
     "kron_radius_col": "kron_radius_circ_filled",  # arcsec
 }
+
+#: ``totcor_col`` by catalog release directory. v5.5 (2026-12-08) centers its
+#: apertures, so its own ``tot_cor`` is the one to use; v5.4.1 needs the
+#: staged ``tot_cor_cen``. Its ``kron_radius_circ`` is still empty for the
+#: ``use_circle = 1`` sources, so the ``_filled`` columns stay.
+TOTCOR_COL = {"v5.4.1": "tot_cor_cen"}
+DEFAULT_TOTCOR_COL = "tot_cor"
+
+#: MIRI version in a staged mosaic name, ``...-uncovered-v0.3.1-80mas-f1000w_...``
+MIRI_VERSION_RE = re.compile(r"-v(?P<version>[\d.]+)-80mas-")
 
 
 @dataclass(frozen=True)
@@ -175,12 +186,17 @@ def _find_hi(root: Path, pattern: str, rel: Release, what: str) -> Path | None:
 
 
 def band_configs(rel: Release, radius: float,
-                 center: tuple[float, float] | None, suffix: str = "") -> list[dict]:
+                 center: tuple[float, float] | None, suffix: str = "",
+                 miri_versions: dict[str, str] | None = None) -> list[dict]:
     """Build one config dict per staged MIRI band of ``rel``.
 
     ``suffix`` is appended to the run name and output directory, for a variant
     that should sit beside the standard run (a second trial patch, say).
+    ``miri_versions`` maps a band to the MIRI version of its mosaic where that
+    is not the release's, e.g. ``{"f1000w": "0.3.1"}``; both mosaics are
+    staged in the release directory, and only the named one is used.
     """
+    miri_versions = miri_versions or {}
     from mophongo.mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
 
     root = DATA / rel.local
@@ -211,6 +227,9 @@ def band_configs(rel: Release, radius: float,
         if "_bcg" in sci_lo.name:  # products of the bCG subtraction
             continue
         band = sci_lo.name.split("-80mas-")[1].split("_")[0]  # e.g. "f770w"
+        version = MIRI_VERSION_RE.search(sci_lo.name)["version"]
+        if version != miri_versions.get(band, rel.miri.removeprefix("m")):
+            continue
         stem = sci_lo.name.removesuffix("_drz_sci.fits")
         err_lo = sci_lo.with_name(f"{stem}_err.fits")
         csv_lo = sci_lo.with_name(f"{stem}_wcs.csv")
@@ -226,7 +245,8 @@ def band_configs(rel: Release, radius: float,
         cfg = copy.deepcopy(settings)
         cfg["psf"]["dir"] = str(PSF_DIR)
         cfg["psf"]["pattern_lo"] = rf"STDPSF_MIRI_{band.upper()}_MJD\d+_GRID9_OS4"
-        cfg["fit"]["phot"].update(PHOT_COLUMNS)
+        cfg["fit"]["phot"].update(PHOT_COLUMNS,
+                                  totcor_col=TOTCOR_COL.get(rel.catalog, DEFAULT_TOTCOR_COL))
         own = {
             "name": f"{rel.field}_{band}{suffix}",
             "out_dir": f"{rel.field}_{band}{suffix}",
@@ -248,14 +268,19 @@ def band_configs(rel: Release, radius: float,
         }
         standard = {**own, **cfg}
         wht_bcgfit = sci_lo.with_name(f"{stem}_bcgfit_err.fits")
+        sci_sub = sci_lo.with_name(f"{stem}_bcgsub_drz_sci.fits")
         if all(bcgs) and wht_bcgfit.exists():
             configs.append(bcgfit_config(standard, rel, band, *bcgs, wht_bcgfit, sci_lo))
-            sci_sub = sci_lo.with_name(f"{stem}_bcgsub_drz_sci.fits")
             standard["sci_lo"] = str(sci_sub)
             if not sci_sub.exists():
                 log.warning("  %s: %s is not there yet; run %s_%s_bcgfit and the "
                             "staging step 'bcgsub' first", band, sci_sub.name,
                             rel.field, band)
+        elif sci_sub.exists():
+            # subtracted with another version's bCG fit (F1000W v0.3.1: the
+            # v0.3 model, zero where v0.3.1 moved pixels), so no bCG-fit config
+            log.info("  %s: %s, no bCG fit of its own", band, sci_sub.name)
+            standard["sci_lo"] = str(sci_sub)
         elif all(bcgs):
             log.warning("  %s: no bCG-fit ERR map (staging step 'bcgs'); the "
                         "config fits the mosaic as delivered", band)
@@ -308,6 +333,11 @@ def main() -> None:
                     help="append to the run names, e.g. _offcore, to write a "
                          "variant beside the standard configs")
     ap.add_argument("--release", choices=sorted(RELEASES), default="0.2", help="MIRI release")
+    ap.add_argument("--catalog",
+                    help="catalog release directory under A2744/, e.g. v5.5-setB "
+                         "(default: the release's, v5.4.1)")
+    ap.add_argument("--miri-version", nargs="+", default=[], metavar="BAND=VERSION",
+                    help="a band's mosaic from another MIRI version, e.g. f1000w=0.3.1")
     ap.add_argument("--data", type=Path, default=DATA,
                     help="staging root holding A2744/<version>/ (default: the laptop's)")
     ap.add_argument("--out", type=Path, default=OUT, help="where the configs go")
@@ -316,9 +346,13 @@ def main() -> None:
     DATA, OUT = args.data, args.out
     OUT.mkdir(parents=True, exist_ok=True)
     written = 0
-    for rel in [RELEASES[args.release]]:
+    rel = RELEASES[args.release]
+    if args.catalog:
+        rel = replace(rel, catalog=args.catalog)
+    miri_versions = dict(kv.lower().split("=", 1) for kv in args.miri_version)
+    for rel in [rel]:
         center = tuple(args.center) if args.center else None
-        for cfg in band_configs(rel, args.radius, center, args.suffix):
+        for cfg in band_configs(rel, args.radius, center, args.suffix, miri_versions):
             path = OUT / f"{cfg['name']}.json"
             is_bcgfit = cfg["name"].endswith("_bcgfit")
             head = (HEADER_BCGFIT if is_bcgfit else HEADER).format(

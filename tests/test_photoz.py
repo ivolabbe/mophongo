@@ -114,3 +114,8 @@ def test_minerva_release_setups(directory: str) -> None:
     else:
         assert not miri
         assert setup.zeropoints and setup.zeropoints[205] == 1.0      # F160W anchors the ZPiter run
+
+
+def test_zeropoint_lines_writes_eazy_format():
+    text = photoz.zeropoint_lines([205, 377], [1.0, 1.0394261], ["f_f160w", "f_f444w"])
+    assert text == "F205 1.000000  # f_f160w\nF377 1.039426  # f_f444w\n"

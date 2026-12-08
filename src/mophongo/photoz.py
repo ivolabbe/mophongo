@@ -177,6 +177,87 @@ def link_inputs(inputs: Path, directory: Path) -> None:
             link.symlink_to(source)
 
 
+def zeropoint_lines(f_numbers: list[int], zp: list[float], names: list[str]) -> str:
+    """An EAZY ``.zeropoint`` file: ``F<n> <zp>  # <column>`` per band."""
+    return "".join(f"F{int(n)} {float(z):.6f}  # {c}\n" for n, z, c in zip(f_numbers, zp, names))
+
+
+def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, niter: int = 5,
+                       min_snr: float = 10.0, min_bands: int = 6, n_proc: int = 8) -> Path:
+    """Zeropoint corrections by the MINERVA and UNCOVER release recipe.
+
+    The steps of aperpy ``src/eazy_photoz.py`` (``ITERATE_ZP``): ``niter`` times,
+    fit the ``use_phot`` sources with S/N > ``min_snr`` in more than
+    ``min_bands`` bands and update every band's zeropoint from the template
+    residuals (``iterate_zp_templates``, templates fixed, error residuals from
+    the second iteration on), normalized to ``PRIOR_FILTER``. The fit starts
+    from the zeropoints of ``setup``: pass ``replace(setup, zeropoints={})``
+    to start from 1, as the release does.
+
+    Args:
+        catalog: FITS catalog with the columns of the translate file and ``use_phot``.
+        setup: The run; its translate file decides which bands enter.
+        out: Output directory (created).
+        inputs: eazy-photoz checkout (``templates/``, ``FILTER.RES.latest``).
+        niter: Iterations (release: 5).
+        min_snr: S/N a band must exceed to count (release: 10).
+        min_bands: A source needs more than this many such bands (release: 6).
+        n_proc: Processes for the fits.
+
+    Returns:
+        ``<stem>.zpiter.fits``: band, filter number, pivot (micron) and the
+        zeropoint after each iteration (``zp_1`` ... ``zp_<niter>``); the final
+        values are also written as ``<stem>.zpiter.zeropoint``.
+    """
+    import eazy
+    import eazy.photoz
+
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    catalog = Path(catalog).resolve()
+    link_inputs(inputs, out)
+    stem = catalog.stem
+    param, translate, zeropoint = setup.write(out, f"{stem}.zpiter", catalog)
+    logger.info("eazy %s zeropoint iteration on %s; setup %s; %d bands; start %s", eazy.__version__,
+                catalog.name, setup.source, len(setup.bands()),
+                "from the setup's zeropoints" if setup.zeropoints else "at 1")
+    with contextlib.chdir(out):
+        ez = eazy.photoz.PhotoZ(param_file=str(param), translate_file=str(translate),
+                                zeropoint_file=str(zeropoint) if setup.zeropoints else None,
+                                load_prior=False, load_products=False)
+        ez.cat = ez.cat.filled(-99)
+        nbin = int(np.minimum(ez.NOBJ // 100, 180))
+        steps = []
+        for it in range(niter):
+            sn = ez.fnu / ez.efnu
+            clip = ((sn > min_snr).sum(axis=1) > min_bands) & (np.asarray(ez.cat["use_phot"]) == 1)
+            logger.info("iteration %d: %d sources", it, int(clip.sum()))
+            ez.iterate_zp_templates(idx=ez.idx[clip], update_templates=False, update_zeropoints=True,
+                                    iter=it, n_proc=n_proc, save_templates=False, error_residuals=(it > 0),
+                                    NBIN=nbin, get_spatial_offset=False)
+            steps.append(np.array(ez.zp, float))
+            plt_close()
+    names = list(ez.flux_columns)
+    table = Table({"band": [c.removeprefix("f_") for c in names], "f_number": np.asarray(ez.f_numbers, int),
+                   "pivot": np.asarray(ez.pivot, float) / 1e4})
+    for it, zp in enumerate(steps, start=1):
+        table[f"zp_{it}"] = zp
+    table.meta["EZSETUP"] = (setup.source[:68], "release setup")
+    table.meta["EZCAT"] = (catalog.name[:68], "catalog")
+    dest = out / f"{stem}.zpiter.fits"
+    table.write(dest, overwrite=True)
+    (out / f"{stem}.zpiter.zeropoint").write_text(zeropoint_lines(ez.f_numbers, steps[-1], names))
+    logger.info("wrote %s", dest)
+    return dest
+
+
+def plt_close() -> None:
+    """Closes the residual figures eazy opens in every iteration."""
+    import matplotlib.pyplot as plt
+
+    plt.close("all")
+
+
 def run(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, n_proc: int = 8,
         mask_flag: int = 0, mask_bands: list[str] | None = None, subset: int = 0,
         seed: int = 1, rf_filters: tuple[int, ...] = RF_FILTERS, write_h5: bool = True) -> Path:

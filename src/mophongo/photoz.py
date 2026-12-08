@@ -211,7 +211,11 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
     Returns:
         ``<stem>.zpiter.fits``: band, filter number, pivot (micron) and the
         zeropoint after each iteration (``zp_1`` ... ``zp_<niter>``); the final
-        values are also written as ``<stem>.zpiter.zeropoint``.
+        values are also written as ``<stem>.zpiter.zeropoint``. The sample of
+        the last iteration is fitted once more with the final zeropoints, and
+        ``<stem>.zpiter.resid.fits`` holds its residuals: ``id``, ``ra``,
+        ``dec``, ``z`` and per band ``r_<band>`` = flux x zeropoint / model
+        (NaN below ``min_snr``), for maps of the zeropoint across the field.
     """
     import eazy
     import eazy.photoz
@@ -247,6 +251,19 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
                 ez.zp[hold] = start[hold]
             steps.append(np.array(ez.zp, float))
             plt_close()
+        # residuals of the last sample under the final zeropoints, per source, for spatial maps
+        sample = ez.idx[clip]
+        ez.fit_catalog(idx=sample, n_proc=n_proc, prior=False, beta_prior=False)
+        fnu, efnu, model = ez.fnu[sample] * ez.zp, ez.efnu[sample], ez.fmodel[sample]
+        good = ez.ok_data[sample] & (ez.fnu[sample] / efnu > min_snr) & (model > 0)
+        ratio = np.where(good, fnu / np.where(model > 0, model, np.nan), np.nan)
+        resid = Table({"id": np.asarray(ez.cat["id"])[sample], "z": np.asarray(ez.zbest)[sample]})
+        for col in ("ra", "dec"):
+            if col in ez.cat.colnames:
+                resid[col] = np.asarray(ez.cat[col], float)[sample]
+        for j, col in enumerate(ez.flux_columns):
+            resid[f"r_{col.removeprefix('f_')}"] = ratio[:, j].astype(np.float32)
+        plt_close()
     names = list(ez.flux_columns)
     table = Table({"band": [c.removeprefix("f_") for c in names], "f_number": np.asarray(ez.f_numbers, int),
                    "pivot": np.asarray(ez.pivot, float) / 1e4})
@@ -256,6 +273,7 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
     table.meta["EZCAT"] = (catalog.name[:68], "catalog")
     dest = out / f"{stem}.zpiter.fits"
     table.write(dest, overwrite=True)
+    resid.write(out / f"{stem}.zpiter.resid.fits", overwrite=True)
     (out / f"{stem}.zpiter.zeropoint").write_text(zeropoint_lines(ez.f_numbers, steps[-1], names))
     logger.info("wrote %s", dest)
     return dest

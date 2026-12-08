@@ -60,8 +60,8 @@ def panel_grid(n: int) -> tuple[plt.Figure, np.ndarray]:
     """A figure with ``n`` map panels, up to four per row."""
     ncol = min(n, 4)
     nrow = int(np.ceil(n / ncol))
-    fig, axes = plt.subplots(nrow, ncol, figsize=(4.2 * ncol, 4.0 * nrow + 0.6), facecolor=SURFACE,
-                             squeeze=False)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(4.6 * ncol, 4.2 * nrow + 0.6), facecolor=SURFACE,
+                             squeeze=False, gridspec_kw={"wspace": 0.35, "hspace": 0.45})
     for ax in axes.flat[n:]:
         ax.set_visible(False)
     return fig, axes
@@ -122,7 +122,7 @@ def main() -> None:
         cells = med[np.isfinite(med)]
         scatter = float(1.4826 * np.median(np.abs(cells - np.median(cells)))) if cells.size > 2 else np.nan
         log.info("| %s | %d | %.3f | %.3f | %d |", label, n, glob, scatter, cells.size)
-        mesh = draw(ax, ra_e, dec_e, med, f"{label}: median {glob:.3f}, cell scatter {scatter:.3f} (n {n})",
+        mesh = draw(ax, ra_e, dec_e, med, f"{label}\nmedian {glob:.3f}, cell scatter {scatter:.3f}, n {n}",
                     args.span)
     if mesh is not None:
         cbar = fig.colorbar(mesh, ax=axes.ravel().tolist(), shrink=0.8, pad=0.02)

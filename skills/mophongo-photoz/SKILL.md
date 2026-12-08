@@ -110,6 +110,11 @@ python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --o
 - `fits` and `residuals` load both full EAZY runs (`eazy.hdf5.initialize_from_hdf5`
   refits every object at z_best, and the chi2 grid of a 350k-object field is over 1 GB):
   run them where eazy-py and the h5 files are, on a compute node for a full field.
+- **macOS: call eazy only from a script with `if __name__ == "__main__":`** (both drivers
+  have one). eazy fits through `mp.Pool`, and macOS spawns workers by re-importing the
+  main script: without the guard each worker reruns the top level, dies, and is replaced,
+  and the job hangs with no output (a top-level `extract_fits` check ran 4.5 h on
+  2026-12-07). Linux (OzStar) forks and is not affected.
 - `dja` fetches HST and NIRCam cutouts over HTTP from the DJA cutout service: laptop or
   OzStar login node only (compute nodes have no internet). `stamps` cuts the MIRI mosaic,
   the mophongo residual (`<field>_<band>/<field>_<band>_residual.fits` in `--run-dir`) and
@@ -121,8 +126,8 @@ python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --o
 **Validated (2026-12-07):** `select` reproduces the UNCOVER red lists exactly and in order
 (67 + 119 sources) when given UNCOVER's spectroscopic redshifts; `select`, `stamps` and `dja`
 run on the UDS `_wMIRI` catalog; `tests/test_sed_pages.py` (12 tests). **Not yet validated:**
-`fits` against the UNCOVER `objects/v2/eazy_fits.pkl` (a local check on two UNCOVER ids had
-not finished after 4.5 h), and `overview` and `pages` end to end on a real EAZY run.
+`fits` against the UNCOVER `objects/v2/eazy_fits.pkl` (the local check on two UNCOVER ids
+hung: its script had no main guard, see above), and `overview` and `pages` end to end on a real EAZY run.
 
 ## Keeping this skill true
 

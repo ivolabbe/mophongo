@@ -3,6 +3,38 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] PSF docs rewritten around `DrizzlePSF`; subphot diagnostic overlays
+  (2026-12-10).
+  * `docs/psf.md` now leads with `DrizzlePSF`: the six steps of one drizzled
+    stamp, construction from mosaic + `_wcs.csv`, grid loading (FOV-agnostic
+    patterns, edge taper), stamp sizes, the pipeline flow, MIRI broadening and
+    the `psf.ee_anchor` CRDS scale (previously undocumented). Stale facts
+    fixed: `date_mode` default `"all"` (was "modal"), `_FOV` token in grid
+    names, 101-native-pixel default FOV, pipeline kernels are Wiener (not the
+    window method). The `PSF` class section shows drizzled F444W/F770W stamps
+    wrapped in `PSF` with an optimized Wiener kernel. Two new figures:
+    `drizzle_psf_anatomy.png` (13 UDS F444W exposures, six visits, roll
+    difference 157 deg; per-visit growth curves within 0.5% of the composite
+    beyond 0.5", up to 2.4% inside 0.2") and `psf_drizzled_kernel.png`
+    (matched growth curve within 1% beyond 0.2"); scripts in
+    `scratch/docfigs/`. Snippets executed against `data/uds-test-*` and the
+    local `data/PSF` grids.
+  * `docs/psf_maps.md`: the region-map snippet now shows where footprints and
+    stamps come from (`DrizzlePSF.footprint`, `get_psf_radec` at centroids).
+    `docs/pipeline.md`: `psf` block gains `ee_anchor` and the current filename
+    format; em-dashes swept from pipeline/psf_maps/diagnostics pages.
+    `PSFFactory.fov_arcsec` docstring corrected (101 native pixels).
+  * Defaults aligned with the factory: `dates_from_csv(mode="all")` (was
+    `"modal"`) and `build_jwst_psf(fov_arcsec=None)` -> 101 native pixels (was
+    5 arcsec). Every caller in src/examples passes both explicitly, so no
+    current output changes. `tests/test_psf_grid_defaults.py` fails on the
+    previous commit and passes now.
+  * `Pipeline.diagnose_subphot(annotate=True)`: one-sided open crosshairs on
+    the catalog position, half-opaque dashed circle of the `aper_<i>`
+    aperture at the fitted position, target (yellow) and nearest-neighbor ids
+    on the seg panel, panel labels 15 -> 18 px. `annotate=False` keeps the
+    pixel-for-pixel IDL render. Test `test_diagnose_subphot_annotations`;
+    docs figure replaced (UNCOVER F770W id 26709). Full suite 613 passed.
 - [ ] Photo-z with the mophongo MIRI bands, MINERVA (2026-12-07, in progress).
   * `src/mophongo/photoz.py`: `EazySetup` reads a release EAzY run's own
     `.param`/`.translate`/`.zeropoint`, `with_bands` adds the MIRI totals at

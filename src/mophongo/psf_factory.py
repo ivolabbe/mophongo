@@ -109,7 +109,7 @@ def _cluster_mjds(mjd: np.ndarray, delta_day: float = 2.0) -> list[float]:
 
 def dates_from_csv(
     csv_path: str | os.PathLike,
-    mode: str | float | Time = "modal",
+    mode: str | float | Time = "all",
     *,
     span: float = 5.0,
     delta_day: float = 2.0,
@@ -122,7 +122,8 @@ def dates_from_csv(
     csv_path
         Path to a ``*_wcs.csv`` file with a ``mjd-avg`` column.
     mode
-        One of:
+        One of (default ``'all'``, the same as :attr:`PSFFactory.date_mode`
+        and ``psf.date_mode``):
 
         * ``'modal'``  -- centre of densest ``span``-day window (1 date)
         * ``'median'`` / ``'mean'`` -- summary statistic (1 date)
@@ -231,9 +232,9 @@ class PSFFactory:
     oversample
         Pixel-space oversampling factor. Default 4.
     fov_arcsec
-        Field of view per PSF in arcsec. ``None`` (default) omits the
-        keyword so ``stpsf`` applies its own pixel-based default
-        (4.09 arcsec for NIRCam, 8.10 for MIRI).
+        Field of view per PSF in arcsec. ``None`` (default) builds at
+        :data:`mophongo.jwst_psf.DEFAULT_FOV_PIXELS` (101) native pixels:
+        6.35 arcsec on the NIRCam long-wavelength detectors, 11.2 for MIRI.
     use_detsampled_psf
         Write detector-sampled rather than oversampled PSFs. Default False.
     date_mode

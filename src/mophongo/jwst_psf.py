@@ -111,7 +111,7 @@ def build_jwst_psf(
     date: float | str | Time | None = None,
     num_psfs: int = 1,
     oversample: int = 4,
-    fov_arcsec: float = 5.0,
+    fov_arcsec: float | None = None,
     use_detsampled_psf: bool = False,
     parity: str = "odd",
     opd_choice: str = "closest",
@@ -138,7 +138,10 @@ def build_jwst_psf(
     oversample
         Pixel-space oversampling factor used by ``stpsf``.
     fov_arcsec
-        Field of view of each PSF in arcsec.
+        Field of view of each PSF in arcsec. ``None`` (default) builds the
+        grid :data:`DEFAULT_FOV_PIXELS` native pixels wide, the size
+        :class:`~mophongo.psf_factory.PSFFactory` builds when no field of
+        view is set.
     use_detsampled_psf
         If True, return detector-sampled PSFs (``oversample`` is then the
         internal calculation factor only).

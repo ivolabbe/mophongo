@@ -1,0 +1,44 @@
+{
+  "name": "a2744_f770w",
+  "out_dir": "/fred/oz030/ilabbe/mophongo_uncover/run1/a2744/a2744_f770w",
+  "sci_hi": "/fred/oz030/ilabbe/mophongo_uncover/data/uncover_v7.2_abell2744clu_f444w_bcgs_sci_f444w-matched_row1.fits",
+  "wht_hi": "/fred/oz030/ilabbe/mophongo_uncover/data/uncover_v7.2_abell2744clu_f444w_bcgs_wht_f444w-matched_row1.fits",
+  "segmap": "/fred/oz030/ilabbe/mophongo_uncover/data/UNCOVER_v5.4.1_LW_SEGMAP_row1.fits",
+  "catalog": "/fred/oz030/ilabbe/mophongo_uncover/data/UNCOVER_v5.4.1_LW_SUPER_CATALOG_row1.fits",
+  "csv_hi": "/fred/oz030/ilabbe/mophongo_uncover/data/abell2744clu-grizli-v7.2-f444w-clear_wcs.csv",
+  "sci_lo": "/fred/oz030/ilabbe/mophongo_uncover/data/abell2744clu-uncovered-v0.2-80mas-f770w_bcgsub_drz_sci.fits",
+  "wht_lo": "/fred/oz030/ilabbe/mophongo_uncover/data/abell2744clu-uncovered-v0.2-80mas-f770w_drz_wht.fits",
+  "csv_lo": "/fred/oz030/ilabbe/mophongo_uncover/data/abell2744clu-uncovered-v0.2-80mas-f770w_wcs.csv",
+  "filter_lo": "f770w",
+  "trial": null,
+  "psf": {
+    "dir": "/fred/oz030/ilabbe/mophongo_uncover/PSF",
+    "pattern_hi": "STDPSF_NRC.._F444W_MJD\\d+_GRID25_OS4",
+    "size": 4.0,
+    "date_mode": "all",
+    "provenance": "warn",
+    "blur_fwhm": "default",
+    "pattern_lo": "STDPSF_MIRI_F770W_MJD\\d+_GRID9_OS4"
+  },
+  "footprint_filter": true,
+  "repair_saturated": true,
+  "repair_kwargs": {
+    "min_buffer_snr": 200
+  },
+  "bg_filter_sigma": 64.0,
+  "fit": {
+    "fit_astrometry_joint": true,
+    "scene_max_size": 1000,
+    "scene_max_merge_radius": 1000,
+    "phot": {
+      "aperture_ee": 0.7,
+      "aperture_catalog": "use_aper",
+      "kron_flux_col": "fauto_filled",
+      "aper_flux_col": "faper_f277w+f356w+f444w",
+      "kron_radius_col": "kron_radius_circ_filled",
+      "totcor_col": "tot_cor_cen"
+    }
+  },
+  "scene_plots": true,
+  "repair_cache_path": "../a2744_repair_cache.fits"
+}

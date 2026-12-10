@@ -1,0 +1,360 @@
+{
+ "scanned": "2026-12-05T11:00:15Z",
+ "arc": "arc:projects/minerva",
+ "fields": {
+  "uds": {
+   "versions": {
+    "nircam": "n3.0",
+    "miri": "m3.1",
+    "catalog": "n3.0_v1.3",
+    "segmap": "n3.0_v1.3"
+   },
+   "inputs": {
+    "sci_hi": {
+     "uri": "arc:projects/minerva/uds/mosaics/nircam/n3.0/bkgsub/uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_sci_bkgsub.fits.gz",
+     "name": "uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_sci_bkgsub.fits"
+    },
+    "wht_hi": {
+     "uri": "arc:projects/minerva/uds/mosaics/nircam/n3.0/grizli/uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_wht.fits.gz",
+     "name": "uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_wht.fits"
+    },
+    "csv_hi": {
+     "uri": "arc:projects/minerva/uds/mosaics/nircam/n3.0/grizli/uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_wcs.csv",
+     "name": "uds-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_wcs.csv"
+    },
+    "catalog": {
+     "uri": "arc:projects/minerva/uds/catalogs/n3.0_v1.3/ACS+WEBB_chi-mean/MINERVA-UDS_n3.0_v1.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits",
+     "name": "MINERVA-UDS_n3.0_v1.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"
+    },
+    "segmap": {
+     "uri": "arc:projects/minerva/uds/catalogs/n3.0_v1.3/ACS+WEBB_chi-mean/ancillary/MINERVA-UDS_n3.0_v1.3_ACS+WEBB_SEGMAP.fits.gz",
+     "name": "MINERVA-UDS_n3.0_v1.3_ACS+WEBB_SEGMAP.fits"
+    }
+   },
+   "bands": {
+    "f1280w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-sbkgsub-v3.1-80mas-f1280w_drz_sci_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1280w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/rms_maps/uds-sbkgsub-v3.1-80mas-f1280w_drz_rms_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1280w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-v3.1_f1280_wcs.csv",
+      "name": "uds-v3.1_f1280w_wcs.csv"
+     }
+    },
+    "f1500w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-sbkgsub-v3.1-80mas-f1500w_drz_sci_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1500w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/rms_maps/uds-sbkgsub-v3.1-80mas-f1500w_drz_rms_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1500w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-v3.1_f1500_wcs.csv",
+      "name": "uds-v3.1_f1500w_wcs.csv"
+     }
+    },
+    "f1800w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-sbkgsub-v3.1-80mas-f1800w_drz_sci_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1800w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/rms_maps/uds-sbkgsub-v3.1-80mas-f1800w_drz_rms_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f1800w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-v3.1_f1800_wcs.csv",
+      "name": "uds-v3.1_f1800w_wcs.csv"
+     }
+    },
+    "f770w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-sbkgsub-v3.1-80mas-f770w_drz_sci_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f770w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/rms_maps/uds-sbkgsub-v3.1-80mas-f770w_drz_rms_extrabkg.fits.gz",
+      "name": "uds-sbkgsub-v3.1-80mas-f770w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/uds/mosaics/miri/m3.1/uds-v3.1_f770_wcs.csv",
+      "name": "uds-v3.1_f770w_wcs.csv"
+     }
+    }
+   },
+   "skipped": {}
+  },
+  "cosmos": {
+   "versions": {
+    "nircam": "n3.0",
+    "miri": "m3.0",
+    "catalog": "n3.0_m3.0_v1.0.1",
+    "segmap": "n3.0_v1.0"
+   },
+   "inputs": {
+    "sci_hi": {
+     "uri": "arc:projects/minerva/cosmos/mosaics/nircam/n3.0/bkgsub/cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_sci_bkgsub.fits.gz",
+     "name": "cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_sci_bkgsub.fits"
+    },
+    "wht_hi": {
+     "uri": "arc:projects/minerva/cosmos/mosaics/nircam/n3.0/grizli/cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_wht.fits.gz",
+     "name": "cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_drc_wht.fits"
+    },
+    "csv_hi": {
+     "uri": "arc:projects/minerva/cosmos/mosaics/nircam/n3.0/grizli/cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_wcs.csv",
+     "name": "cosmos-grizli-v8.0-minerva-v3.0-40mas-f444w-clear_wcs.csv"
+    },
+    "catalog": {
+     "uri": "arc:projects/minerva/cosmos/catalogs/n3.0_m3.0_v1.0.1/ACS+WEBB_chi-mean/MINERVA-COSMOS_n3.0_m3.0_v1.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
+     "name": "MINERVA-COSMOS_n3.0_m3.0_v1.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"
+    },
+    "segmap": {
+     "uri": "arc:projects/minerva/cosmos/catalogs/n3.0_v1.0/ACS+WEBB_chi-mean/ancillary/MINERVA-COSMOS_n3.0_v1.0_ACS+WEBB_SEGMAP.fits.gz",
+     "name": "MINERVA-COSMOS_n3.0_v1.0_ACS+WEBB_SEGMAP.fits"
+    }
+   },
+   "bands": {
+    "f1000w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f1000w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1000w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f1000w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1000w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f1000_wcs.csv",
+      "name": "cosmos-v3.0_f1000w_wcs.csv"
+     }
+    },
+    "f1280w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f1280w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1280w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f1280w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1280w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f1280_wcs.csv",
+      "name": "cosmos-v3.0_f1280w_wcs.csv"
+     }
+    },
+    "f1500w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f1500w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1500w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f1500w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1500w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f1500_wcs.csv",
+      "name": "cosmos-v3.0_f1500w_wcs.csv"
+     }
+    },
+    "f1800w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f1800w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1800w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f1800w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f1800w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f1800_wcs.csv",
+      "name": "cosmos-v3.0_f1800w_wcs.csv"
+     }
+    },
+    "f2100w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f2100w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f2100w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f2100w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f2100w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f2100_wcs.csv",
+      "name": "cosmos-v3.0_f2100w_wcs.csv"
+     }
+    },
+    "f770w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-sbkgsub-v3.0-80mas-f770w_drz_sci_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f770w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/rms_maps/cosmos-sbkgsub-v3.0-80mas-f770w_drz_rms_extrabkg.fits.gz",
+      "name": "cosmos-sbkgsub-v3.0-80mas-f770w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/cosmos/mosaics/miri/m3.0/cosmos-v3.0_f770_wcs.csv",
+      "name": "cosmos-v3.0_f770w_wcs.csv"
+     }
+    }
+   },
+   "skipped": {}
+  },
+  "egs": {
+   "versions": {
+    "nircam": "n2.0",
+    "miri": "m2.1",
+    "catalog": "n2.0_m2.1_v1.3.1",
+    "segmap": "n2.0_v1.3"
+   },
+   "inputs": {
+    "sci_hi": {
+     "uri": "arc:projects/minerva/egs/mosaics/nircam/n2.0/bkgsub/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_sci_bkgsub.fits.gz",
+     "name": "egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_sci_bkgsub.fits"
+    },
+    "wht_hi": {
+     "uri": "arc:projects/minerva/egs/mosaics/nircam/n2.0/grizli/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_wht.fits.gz",
+     "name": "egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_wht.fits"
+    },
+    "csv_hi": {
+     "uri": "arc:projects/minerva/egs/mosaics/nircam/n2.0/grizli/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_wcs.csv",
+     "name": "egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_wcs.csv"
+    },
+    "catalog": {
+     "uri": "arc:projects/minerva/egs/catalogs/n2.0_m2.1_v1.3.1/ACS+WEBB_chi-mean/MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
+     "name": "MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"
+    },
+    "segmap": {
+     "uri": "arc:projects/minerva/egs/catalogs/n2.0_v1.3/ACS+WEBB_chi-mean/ancillary/MINERVA-EGS_n2.0_v1.3_ACS+WEBB_SEGMAP.fits.gz",
+     "name": "MINERVA-EGS_n2.0_v1.3_ACS+WEBB_SEGMAP.fits"
+    }
+   },
+   "bands": {
+    "f1000w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f1000w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1000w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f1000w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1000w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f1000_wcs.csv",
+      "name": "egs-m2.1_f1000w_wcs.csv"
+     }
+    },
+    "f1280w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f1280w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1280w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f1280w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1280w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f1280_wcs.csv",
+      "name": "egs-m2.1_f1280w_wcs.csv"
+     }
+    },
+    "f1500w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f1500w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1500w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f1500w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1500w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f1500_wcs.csv",
+      "name": "egs-m2.1_f1500w_wcs.csv"
+     }
+    },
+    "f1800w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f1800w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1800w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f1800w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f1800w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f1800_wcs.csv",
+      "name": "egs-m2.1_f1800w_wcs.csv"
+     }
+    },
+    "f2100w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f2100w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f2100w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f2100w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f2100w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f2100_wcs.csv",
+      "name": "egs-m2.1_f2100w_wcs.csv"
+     }
+    },
+    "f560w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f560w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f560w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f560w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f560w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f560_wcs.csv",
+      "name": "egs-m2.1_f560w_wcs.csv"
+     }
+    },
+    "f770w": {
+     "sci_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-sbkgsub-v2.1-80mas-f770w_drz_sci_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f770w_drz_sci_extrabkg.fits"
+     },
+     "wht_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f770w_drz_rms_extrabkg.fits.gz",
+      "name": "egs-sbkgsub-v2.1-80mas-f770w_drz_rms_extrabkg.fits"
+     },
+     "wht_lo_kind": "rms",
+     "csv_lo": {
+      "uri": "arc:projects/minerva/egs/mosaics/miri/m2.1/egs-m2.1_f770_wcs.csv",
+      "name": "egs-m2.1_f770w_wcs.csv"
+     }
+    }
+   },
+   "skipped": {}
+  }
+ }
+}

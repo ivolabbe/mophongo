@@ -1,34 +1,46 @@
 # PSF models and matching kernels
 
-Mophongo fits low-resolution images with templates derived from a
-high-resolution detection image, so every band needs a PSF model and a
-convolution kernel that transforms the high-resolution PSF into the
-low-resolution one. Three classes provide this machinery:
+A drizzled mosaic has no single PSF. Every exposure that contributes to a
+pixel brings its own PSF, set by the detector, the position on it, the roll
+angle of the telescope and the wavefront at that epoch, and drizzling then
+resamples all of them onto the output grid with its own kernel. Mophongo
+models the mosaic PSF the way the mosaic was made: it evaluates a model PSF in
+every exposure that covers a position and drizzles those stamps onto the
+mosaic grid. Everything downstream uses these drizzled stamps: the PSF region
+maps, the matching kernels, the template extension, and the conversion from a
+fitted amplitude to a total flux.
 
-- {class}`mophongo.psf.PSF` wraps a discrete PSF stamp and builds matching
-  kernels (windowed Fourier ratio, Tikhonov, Wiener, ForWaRD), including
-  optimizers for the window and regularization parameters.
-- {class}`mophongo.psf.DrizzlePSF` drizzles STDPSF-format effective PSF
-  (ePSF) grids through the per-exposure WCS onto the mosaic grid, so the
-  model PSF at any position reflects the actual exposure stack, roll angles,
-  and drizzle parameters.
-- {class}`mophongo.psf_factory.PSFFactory` generates STDPSF grids with
-  `stpsf` for the observation epoch, via the backend utilities in
-  `mophongo.jwst_psf`.
+Three pieces do the work:
 
-Spatially varying PSFs across a mosaic are handled by region maps; see
-{doc}`psf_maps`. The pipeline wires these pieces together automatically; see
-{doc}`pipeline`. Kernel and PSF diagnostics are described in
-{doc}`diagnostics`.
+- {class}`mophongo.psf.DrizzlePSF` produces the mosaic PSF at any sky
+  position from the per-exposure WCS table and a set of model ePSF grids.
+  This is the PSF every run fits with.
+- {class}`mophongo.psf_factory.PSFFactory` builds those grids with `stpsf`,
+  one per detector, filter and observation epoch, and caches them on disk.
+- {class}`mophongo.psf.PSF` holds a single stamp and computes PSF-matching
+  kernels between two stamps, with optimizers for the kernel regularization.
+  Its analytic constructors (Moffat, Gaussian, delta) serve tests, mocks and
+  examples.
+
+In a run the pieces connect as follows. The
+{class}`~mophongo.pipeline.Pipeline` builds one `DrizzlePSF` per band from the
+band's mosaic and per-exposure WCS table, loads the grids that match the
+configured filename pattern, and builds any epoch that is missing.
+{meth}`~mophongo.pipeline.Pipeline.build_psfs` then drizzles one stamp per
+region of a {class}`~mophongo.psf_map.PSFRegionMap` (a region being an area
+covered by one fixed set of exposures; see {doc}`psf_maps`), and
+{meth}`~mophongo.pipeline.Pipeline.build_kernels` turns each high- and
+low-resolution pair into a matching kernel. The run settings are in
+{doc}`pipeline`; kernel and PSF diagnostics are in {doc}`diagnostics`.
 
 ## Shape versus throughput convention
 
 Fitting uses unit-sum PSF *shapes*. A realistic pixelated PSF stamp sums to
 less than one because flux exists outside the finite stamp; that stamp sum is
-kept separately as filter-level throughput metadata. The consequences:
+kept separately as throughput metadata. The consequences:
 
 - Pipeline-facing code normalizes PSF stamps to unit sum before building
-  matching kernels or extending templates, and records the native stamp sum.
+  matching kernels or extending templates, and keeps the native stamp sum.
 - {func}`mophongo.utils.matching_kernel` does not normalize its inputs or
   output: if `sum(psf_lo) / sum(psf_hi)` is not one, that ratio propagates
   into `sum(kernel)`. Pass unit-sum shapes unless you deliberately want a
@@ -36,17 +48,365 @@ kept separately as filter-level throughput metadata. The consequences:
 - {meth}`mophongo.pipeline.Pipeline.run` writes raw fitted template
   amplitudes as `flux_<i>` and throughput-corrected totals as
   `flux_<i>_total` (see {doc}`outputs`).
+- The native stamp sums are put on the absolute scale of the JWST flux
+  calibration by one factor per band (`psf.ee_anchor`, described below).
 
-## The `PSF` class
+## `DrizzlePSF`: the PSF of a drizzled mosaic
 
-{class}`mophongo.psf.PSF` is a small dataclass wrapping a pixel-grid PSF
-stamp (`array`, with optional `wcs` and `pos` metadata). Analytic stamps come
-from {meth}`~mophongo.psf.PSF.moffat`, {meth}`~mophongo.psf.PSF.gaussian`,
-and {meth}`~mophongo.psf.PSF.delta` (a single unit pixel, useful as an
-identity PSF); {meth}`~mophongo.psf.PSF.from_array` wraps an existing pixel
-array unchanged, and {meth}`~mophongo.psf.PSF.from_data` cuts a stamp out of
-an image around a star — given in pixel or sky coordinates — optionally
-recentering on the quadratic centroid and carrying the cutout WCS.
+### What one stamp is
+
+{meth}`~mophongo.psf.DrizzlePSF.get_psf` builds the PSF at one sky position
+in six steps:
+
+1. **Exposures.** It selects the exposures whose sky footprint contains the
+   position. A position outside every footprint (the centroid of a thin
+   region can fall there) gets the PSF of the nearest exposure, with a
+   warning.
+2. **Detector position.** It converts the position to pixel coordinates of
+   each exposure through that exposure's full WCS, including the SIP
+   distortion, and splits the result into an integer pixel and a sub-pixel
+   phase.
+3. **Grid.** It resolves the configured filename pattern to one loaded grid
+   per exposure: the NIRCam detector is decoded from the exposure filename,
+   and among grids of several epochs the one nearest the exposure's
+   `mjd-avg` is taken (see "Epoch-aware grid selection" below).
+4. **PSF within the grid.** It interpolates bilinearly between the PSFs of
+   the grid (3×3 across the MIRI imager, 5×5 across a NIRCam detector in
+   the pipeline's grids) to the detector position.
+5. **Evaluation.** It evaluates the oversampled ePSF with cubic interpolation
+   on the detector pixels around the source, at the source's sub-pixel phase.
+   Outside the field of view of the grid the model is zero.
+6. **Drizzle.** It drizzles this detector-frame stamp through the exposure WCS
+   onto the output WCS, with the mosaic's drizzle kernel and `pixfrac`, and
+   weights it by the exposure time. The roll angle and the geometric
+   distortion of each exposure enter here.
+
+The stamp is the sum of these drizzled contributions. It is not renormalized:
+the loaded grids are on an absolute flux scale, so the stamp sum is the
+fraction of a point source's light that lands inside the stamp, a realized
+encircled energy (0.963 for a 4 arcsec F444W stamp in the example below).
+
+```{figure} images/drizzle_psf_anatomy.png
+:width: 100%
+:alt: Drizzled F444W PSFs from six single visits at one position, the composite of all thirteen exposures, a difference image between two roll angles, and growth-curve ratios
+
+The drizzled F444W PSF at one position in UDS, covered by 13 exposures from
+six visits at roll angles between −110° and +47° and five epochs. Top: the
+exposures of each visit drizzled alone onto the same 4 arcsec stamp (log
+stretch). Bottom left: all 13 drizzled together, the stamp the pipeline uses.
+Bottom center: the +47° visit minus a −110° visit as unit-sum shapes, on a
+symmetric logarithmic scale: the diffraction spikes are rotated by the
+157° roll difference, and the core differs at the 10% level of the peak
+because two or three exposures sample the sub-pixel phase differently. Bottom
+right: the growth curve of each visit divided by that of the composite.
+Beyond 0.5 arcsec they agree to 0.5%; inside 0.2 arcsec they differ by up to
+2.4%.
+```
+
+### Building one
+
+A `DrizzlePSF` needs two inputs. The drizzled mosaic (`driz_image`) supplies
+the output WCS, the pixel scale and, through its `KERNEL` and `PIXFRAC`
+header keywords, the drizzle parameters. The per-exposure WCS table
+(`csv_file`, a `*_wcs.csv`) holds one row per exposure that entered the
+mosaic: file name and extension, the WCS keywords with SIP distortion,
+exposure time and observation dates. Its format and how to generate it from
+public MAST headers are in {doc}`pipeline` ("Per-frame WCS CSVs"). When
+`csv_file` is not given, the path is derived from the mosaic name, and a
+missing table is reconstructed from MAST; the parser is the static method
+{meth}`~mophongo.psf.DrizzlePSF.read_wcs_csv`.
+
+Two attributes expose the exposure geometry: `footprint`, a dict mapping each
+exposure key to its sky-footprint `shapely` Polygon, and `driz_footprint`,
+the mosaic outline. The region maps of {doc}`psf_maps` are built from them.
+
+```python
+from mophongo.psf import DrizzlePSF
+
+dpsf = DrizzlePSF(driz_image="data/uds-test-f444w_sci.fits",
+                  csv_file="data/uds-test-f444w_wcs.csv")
+dpsf.load_jwst_stdpsf(local_dir="data/PSF",
+                      filter_pattern=r"STDPSF_NRC.._F444W_MJD\d+_FOV8_GRID25_OS4")
+cube = dpsf.get_psf_radec([(34.30323, -5.11131)], size=4.0)
+print(len(dpsf.flt_keys), cube.shape, f"{dpsf.ee_box:.3f}")  # 297 (1, 100, 100) 0.963
+```
+
+The mosaic and its WCS table are in the repository; the grids under
+`data/PSF` are not, and are built by {class}`~mophongo.psf_factory.PSFFactory`
+(below). The table lists all 297 exposures behind the mosaic; five of them
+cover this position.
+
+### Loading ePSF grids
+
+{meth}`~mophongo.psf.DrizzlePSF.load_jwst_stdpsf` forwards to
+`EffectivePSF.load_jwst_stdpsf`, which fills the `epsf` dictionary keyed by
+the grid filename without `.fits`. With `local_dir` and `filter_pattern`
+given (the mode the pipeline uses), it loads every `*.fits` file under
+`local_dir`, recursively, whose name matches the `filter_pattern` regex:
+
+- A pattern without an `_FOV` token also matches names that carry one
+  ({func}`mophongo.jwst_psf.fov_agnostic_pattern`), so patterns written
+  before grids were named by field of view still find them. A pattern that
+  names a field of view matches only that one.
+- Each grid gets a cosine edge taper, 4 native pixels wide by default
+  (`edge_taper_pixels`), which removes the discontinuity at the edge of the
+  finite grid without renormalizing it.
+- Each grid records its PSF positions on the detector (`IPSFX*`/`JPSFY*`
+  header keywords), its oversampling (`OVERSAMP`, default 4), its epoch
+  (`MJD-AVG`) and its field of view (`FOV`).
+
+Without `local_dir` and `filter_pattern` the method downloads library STDPSF
+files from the STScI JWST1PASS archive instead. Those carry no epoch, so the
+pipeline does not use them.
+
+### Epoch-aware grid selection
+
+When `get_psf` looks up the grid for an exposure, the filename pattern is
+resolved per exposure: a literal `NRC..` token is replaced by the NIRCam
+detector decoded from the exposure filename (so one pattern covers all
+detectors), the pattern is matched against the loaded grid names, and when
+several epochs match, the grid whose `MJD-AVG` is nearest the exposure's
+`mjd-avg` is chosen. Loading one grid per observation date therefore gives
+each exposure the wavefront model of its own epoch.
+
+### Stamps and stamp sizes
+
+{meth}`~mophongo.psf.DrizzlePSF.get_psf` drizzles the PSF at one position
+onto an output WCS, by default the full mosaic grid; callers pass the WCS of
+a small cutout instead. It uses the drizzle kernel and `pixfrac` exactly as
+passed.
+
+{meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` returns a `(N, size, size)`
+cube of drizzled PSFs at a list of `(ra, dec)` positions, reading the drizzle
+kernel and `pixfrac` from the mosaic header. It is what the pipeline calls
+for every region map. The stamp side is given by `size` (a float in arcsec,
+an integer in output pixels) or, when `size` is `None`, by the native ePSF
+stamp or by a requested absolute encircled-energy fraction `ee_fraction`.
+Sizes derived from `ee_fraction` are rounded up to a multiple of 0.160 arcsec
+so that mosaics on the nested 20/40/80 mas pixel ladder share integer pixel
+ratios. An odd pixel count is bumped to the next even one by default
+(`parity="even"`), and no stamp is smaller than 9 pixels. Runs use
+`psf.size`, 4 arcsec by default.
+
+A stamp wider than the field of view of the grid it comes from is padded with
+zeros: the wings outside the grid are missing from the kernel and from every
+template. The pipeline warns when `psf.size` exceeds the `FOV` of any loaded
+grid.
+
+After each call, the properties of the delivered (not the requested) cube are
+stored on the instance: `psf_size`, `ee_box`, `ee_circ`, `r_circ`, `r_ee`.
+They describe the cube as returned; re-measure if you modify it afterwards,
+as the pipeline does after broadening the low-resolution stamps.
+
+```python
+cube = dpsf.get_psf_radec(positions, size=4.0)
+```
+
+The measurement is {func}`mophongo.psf.stamp_encircled_energy`, which works
+on one stamp or a whole cube: its `ee_box` (the full square-stamp sum) is the
+quantity that converts a fitted template amplitude into a total flux, while
+`ee_circ` (the sum inside the inscribed circle) is what to compare against
+tabulated encircled-energy curves.
+
+```python
+import numpy as np
+from mophongo.psf import PSF, stamp_encircled_energy
+
+wide = PSF.gaussian(101, fwhm=10.0).array   # unit flux on the large grid
+stamp = wide[38:63, 38:63]                  # 25x25 crop truncates the wings
+ee = stamp_encircled_energy(stamp, pscale=0.04)
+print(f"ee_box={ee['ee_box']:.3f}  ee_circ={ee['ee_circ']:.3f}")  # ee_box=0.994  ee_circ=0.987
+```
+
+### Cutouts and registration
+
+{meth}`~mophongo.psf.DrizzlePSF.get_driz_cutout` returns an
+`astropy.nddata.Cutout2D` of the mosaic, with WCS, around a position; the
+cutout WCS is what `get_psf_radec` drizzles onto.
+{meth}`~mophongo.psf.DrizzlePSF.register` iteratively shifts the model
+position until the centroid of the drizzled PSF matches the centroid of the
+data and returns `((ra, dec), data_cutout, psf_model)`. It is useful for
+checking the astrometric registration against isolated stars.
+
+### In the pipeline
+
+The pipeline creates the high- and low-resolution `DrizzlePSF` from
+`sci_hi`/`csv_hi` and `sci_lo`/`csv_lo`, and loads the grids that match
+`psf.pattern_hi` and `psf.pattern_lo` under `psf.dir`. Before loading, it
+compares the epochs the exposure list implies (under `psf.date_mode`) with the
+`_MJD` tokens of the grids on disk, and with `psf.autobuild` on (the default)
+builds the missing epochs with `PSFFactory`; nothing already on disk is
+rebuilt. {meth}`~mophongo.pipeline.Pipeline.build_psfs` then drizzles one
+stamp per region at the region centroid, broadens the low-resolution stamps
+(`psf.blur_fwhm`), puts both maps on the absolute scale (`psf.ee_anchor`) and
+writes them to the run directory, where later runs reuse them while the
+pattern, stamp size and broadening are unchanged.
+
+### Broadening the MIRI model
+
+The low-resolution model PSF can be broadened by an extra Gaussian before the
+kernels are built (`psf.blur_fwhm`). The `"default"` setting looks the FWHM up
+per filter in `mophongo.mock_mosaic.DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC`, which
+holds MIRI values (0.08 arcsec at F560W and F770W rising to 0.30 arcsec at
+F2100W; no broadening for filters it does not list). The broadening accounts
+for real MIRI mosaics being broader than the optical `stpsf` model. Keep it on
+for MIRI bands in production; disable it (`psf.blur_fwhm` null) only to test
+the unbroadened model, for example when comparing drizzled model PSFs with
+real stars to measure the broadening itself.
+
+```{figure} images/star_vs_model_f770w.png
+:width: 100%
+:alt: Real F770W star compared with the drizzled model PSF, with residuals, radial profiles, and growth curves
+
+A drizzled F770W model PSF compared with a real star: star cutout, model,
+and residuals before and after convolving the model with a small Gaussian
+diffusion kernel, with radial profiles and growth curves below. The
+unmodified model growth curve runs a few percent low in the core; the
+broadened model tracks the star to within a percent at all radii.
+```
+
+```{figure} images/miri_blur_growth_curves.png
+:width: 100%
+:alt: Stacked star-to-model growth-curve ratios per band, before and after a single per-band Gaussian blur
+
+Stacked star-to-model growth-curve ratios per band. Against the raw model
+(top) the ratio falls below one in the core, increasingly so toward longer
+MIRI wavelengths; a single per-band Gaussian (bottom, best-fit FWHM rising
+from 0.03 arcsec at F444W to 0.25 arcsec at F1800W) flattens the median
+ratio, which is what the per-filter defaults encode.
+```
+
+### Absolute scale: `psf.ee_anchor`
+
+The stamp sums convert fitted amplitudes and aperture fluxes into totals, so
+they must be on an absolute scale, and `stpsf` does not guarantee one. For
+MIRI below 13 µm it adds the detector-scattering cruciform on the PSF array
+and rescales the array to its previous sum, so a grid computed on a small
+field of view scatters less light and keeps all of it: between an 11 and a 40
+arcsec field the light inside 4 arcsec differs by 4% at F560W and 2.5% at
+F770W, while the shape inside the stamp agrees to four decimals.
+
+With `psf.ee_anchor = "crds"` (the default), the pipeline ties each band's
+stamps to the encircled-energy curve of the CRDS aperture-correction
+reference files, with which the JWST flux calibration is defined (for MIRI,
+Gordon et al. 2025, AJ 169, 6). One factor per band makes the median stamp
+hold the reference encircled energy inside the largest reference radius that
+fits in the stamp; the shapes are not changed. The factor and the radius are
+recorded on the map (`ee_scale`, `ee_radius`) and in the catalog header, and
+the pipeline warns when the stamps and the reference curve differ by more
+than 2% at another radius or when the factor is more than 10% from one.
+`"none"` uses the stamp sums as the grids give them. The reference table and
+its CRDS sources are in `mophongo.ee_anchor`.
+
+## `PSFFactory`: building the grids
+
+{class}`mophongo.psf_factory.PSFFactory` is a configure-once dataclass that
+dispatches grid construction to a telescope backend registered in
+`mophongo.psf_factory.BACKENDS` (currently JWST, through
+{class}`mophongo.jwst_psf.JWSTBackend`; another telescope registers a backend
+with the same small protocol). The factory holds the grid layout and
+sampling, the output directory and the epoch selection; every field can be
+overridden per call.
+
+A grid depends on the instrument, detector, filter, epoch and field of view,
+and not on the sky field, so one file serves every field observed at that
+epoch. Saved grids are named
+
+`{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS4|DET}.fits`
+
+for example `STDPSF_NRCA5_F444W_MJD60308_FOV6_GRID25_OS4.fits`, with prefix
+`STDPSF` by default. The field-of-view token is always written; without an
+explicit `fov_arcsec` the grid is 101 native pixels wide, 6.35 arcsec on the
+NIRCam long-wavelength detectors (`FOV6`) and 11.2 arcsec for MIRI (`FOV11`).
+`DrizzlePSF` finds the epoch of a grid from its `MJD-AVG` header keyword.
+
+{meth}`~mophongo.psf_factory.PSFFactory.build` builds one grid for a given
+telescope, instrument, filter and detector, with the wavefront model (OPD)
+measured nearest the requested date.
+{meth}`~mophongo.psf_factory.PSFFactory.from_csv` builds every grid a mosaic
+needs from its per-exposure WCS table: it decodes telescope, instrument,
+filter and detectors from the table and writes one file per
+`(detector, date)` pair, skipping existing files unless `overwrite` is set.
+The dates come from {func}`~mophongo.psf_factory.dates_from_csv` under the
+`date_mode` setting. The factory default is `"all"`, one grid per unique
+integer MJD in the table: because each exposure takes the grid nearest its
+own date, collapsing a list that spans years onto one date (`"modal"`, the
+centre of the densest 5-day window) or a few (`"cluster"`) would give most
+exposures another epoch's wavefront. A literal date is used as given.
+`workers` builds several grids in parallel processes.
+
+```python
+from mophongo.psf_factory import PSFFactory
+
+fac = PSFFactory(outdir="data/PSF", num_psfs=25)
+fac.from_csv("data/uds-test-f444w_wcs.csv", save=True)
+
+grid = fac.build(telescope="JWST", instrument="NIRCAM",
+                 detector="NRCA5", filter="F444W", date=60000.0)
+```
+
+## The `PSF` class: stamps and matching kernels
+
+{class}`mophongo.psf.PSF` is a small dataclass wrapping one pixel-grid PSF
+stamp (`array`, with optional `wcs` and `pos` metadata). In a run it holds
+the median unit-sum high- and low-resolution shapes on which the kernel
+regularization is optimized; elsewhere it carries analytic or measured
+stamps. Analytic stamps come from {meth}`~mophongo.psf.PSF.moffat`,
+{meth}`~mophongo.psf.PSF.gaussian` and {meth}`~mophongo.psf.PSF.delta` (a
+single unit pixel, useful as an identity PSF). The analytic profiles have
+unit flux to infinity and are not renormalized on the finite stamp.
+{meth}`~mophongo.psf.PSF.from_array` wraps an existing array, such as a
+drizzled stamp, unchanged, and {meth}`~mophongo.psf.PSF.from_data` cuts a
+stamp out of an image around a star given in pixel or sky coordinates,
+optionally recentering on the quadratic centroid and keeping the cutout WCS.
+
+The stamps a run matches are drizzled ones. The example below drizzles the
+F444W and F770W PSFs at one UDS position, wraps their unit-sum shapes in
+`PSF`, and builds the Wiener kernel with the regularization optimized as the
+pipeline does it:
+
+```python
+import numpy as np
+from mophongo.psf import PSF, DrizzlePSF
+from mophongo.utils import fftconvolve
+
+pos = [(34.30323, -5.11131)]
+hi = DrizzlePSF(driz_image="data/uds-test-f444w_sci.fits",
+                csv_file="data/uds-test-f444w_wcs.csv")
+hi.load_jwst_stdpsf(local_dir="data/PSF",
+                    filter_pattern=r"STDPSF_NRC.._F444W_MJD\d+_FOV8_GRID25_OS4")
+lo = DrizzlePSF(driz_image="data/uds-test-f770w_sci.fits",
+                csv_file="data/uds-v2.3_f770_wcs.csv")
+lo.load_jwst_stdpsf(local_dir="data/PSF",
+                    filter_pattern=r"STDPSF_MIRI_F770W_MJD\d+_FOV11_GRID9_OS4")
+
+stamp_hi = hi.get_psf_radec(pos, size=4.0)[0]       # native sums: 0.963, 0.906
+stamp_lo = lo.get_psf_radec(pos, size=4.0)[0]
+psf_hi = PSF.from_array(stamp_hi / stamp_hi.sum())  # unit-sum shapes for matching
+psf_lo = PSF.from_array(stamp_lo / stamp_lo.sum())
+
+fit = psf_hi.optimize_matching_kernel_regularization(psf_lo, method="wiener")
+matched = fftconvolve(psf_hi.array, fit.kernel)
+print(f"sums {stamp_hi.sum():.3f} {stamp_lo.sum():.3f}, reg {fit.reg:.1e}, "
+      f"max|matched - lo| / peak {np.abs(matched - psf_lo.array).max() / psf_lo.array.max():.3f}")
+# sums 0.963 0.906, reg 3.2e-03, max|matched - lo| / peak 0.063
+```
+
+```{figure} images/psf_drizzled_kernel.png
+:width: 100%
+:alt: Drizzled F444W and F770W PSF stamps, the Wiener matching kernel between them, and the residual of the matched stamp
+
+The example above. From left: the drizzled F444W and F770W stamps as unit-sum
+shapes (log stretch, both at 0.04 arcsec per pixel), the Wiener kernel
+(symmetric log scale), and the matched F444W stamp minus the F770W stamp in
+units of the F770W peak. The residual is confined to the core, where four
+MIRI exposures drizzled from 0.11 arcsec pixels leave a pixel pattern that no
+smooth kernel reproduces; the growth curve of the matched stamp is within 1%
+of the F770W one beyond 0.2 arcsec and within 0.4% beyond 0.35 arcsec.
+```
+
+Analytic stamps need no inputs and are what the tests and the examples below
+use:
 
 ```python
 import numpy as np
@@ -62,13 +422,21 @@ print(psf_hi.array.shape, round(psf_hi.array.sum(), 4), round(psf_lo.array.sum()
 {meth}`~mophongo.psf.PSF.matching_kernel` returns the convolution kernel `k`
 such that `psf_hi * k ≈ psf_lo` (as `float32`), zeroing non-finite pixels
 and zero-padding PSFs of unequal shape to a common grid first. The `method`
-argument selects the regularization — `"window"` (the default), `"tikhonov"`,
-`"wiener"`, or `"forward"`, described below — with a single dimensionless
-scalar, `reg` (default `1e-3`), controlling the non-window methods.
+argument selects the regularization: `"window"` (the default of this
+method), `"tikhonov"`, `"wiener"` or `"forward"`, described below, with a
+single dimensionless scalar, `reg` (default `1e-3`), controlling the
+non-window methods.
 
 ```python
 kernel = psf_hi.matching_kernel(psf_lo, method="wiener", reg=3e-4)
 ```
+
+The pipeline does not use the window method. The window low-passes the model,
+which biases every fitted amplitude high (by 2.2% for the F444W/F770W pair,
+independent of stamp size), so
+{meth}`~mophongo.pipeline.Pipeline.build_kernels` uses `"wiener"`, with `reg`
+optimized once on the median PSF shapes of the run and reused for every
+region.
 
 The underlying function is {func}`mophongo.utils.matching_kernel`, which adds
 a `pixel_ratio` argument for PSFs sampled on different pixel scales: the pair
@@ -161,25 +529,13 @@ a core radius, plus a kernel-stability penalty
 Fourier power near the Nyquist scale and `C = sum(|K|)/|sum(K)| - 1`
 measures positive/negative flux cancellation.
 
-{meth}`~mophongo.psf.PSF.auto_matching_kernel_window` is the production entry
-point for the window method: it grid-searches the split-cosine-bell
-parameters and returns the `SplitCosineBellWindow` to pass to
-{meth}`~mophongo.psf.PSF.matching_kernel`. A named figure-of-merit preset
-(`fom`, default `"c2"`: growth MSE + core MSE + `1e-3 * C(K)^2`) sets the
-stability weights, and `diagnostic_path` writes the standard PNG diagnostic.
-It wraps {meth}`~mophongo.psf.PSF.optimize_matching_kernel_window`, the
-underlying grid search with explicit stability weights, which returns a
-{class}`mophongo.psf.MatchingKernelWindowFit` carrying the best window
-parameters, kernel, matched PSF, and the full score and error-component
-grids.
-
 For the regularized methods,
 {meth}`~mophongo.psf.PSF.optimize_matching_kernel_regularization` scans the
-scalar regularization parameter over a logarithmic grid using the same
-figure of merit and returns a {class}`mophongo.psf.MatchingKernelRegFit`
-with the best `reg`, kernel, matched PSF, and scan vectors. Its
-`diagnostic_path` option writes the standard diagnostic figure; use it
-rather than inventing ad hoc kernel diagnostics.
+scalar regularization parameter over a logarithmic grid using this figure of
+merit and returns a {class}`mophongo.psf.MatchingKernelRegFit` with the best
+`reg`, kernel, matched PSF, and scan vectors. This is the scan the pipeline
+runs. Its `diagnostic_path` option writes the standard diagnostic figure; use
+it rather than inventing ad hoc kernel diagnostics.
 
 ```python
 import numpy as np
@@ -206,9 +562,17 @@ the ±2% band; below are the source and target PSFs, the kernel, the matched
 PSF, and the residual, with the scan configuration and error terms listed.
 ```
 
-{meth}`~mophongo.psf.PSF.matching_kernel_basis` builds an alternative kernel
-from a linear fit to a stack of kernel basis images
-({func}`mophongo.utils.fit_kernel_fourier`).
+For the window method, {meth}`~mophongo.psf.PSF.auto_matching_kernel_window`
+grid-searches the split-cosine-bell parameters and returns the
+`SplitCosineBellWindow` to pass to {meth}`~mophongo.psf.PSF.matching_kernel`.
+A named figure-of-merit preset (`fom`, default `"c2"`: growth MSE + core MSE
++ `1e-3 * C(K)^2`) sets the stability weights, and `diagnostic_path` writes
+the standard PNG diagnostic. It wraps
+{meth}`~mophongo.psf.PSF.optimize_matching_kernel_window`, the underlying grid
+search with explicit stability weights, which returns a
+{class}`mophongo.psf.MatchingKernelWindowFit` carrying the best window
+parameters, kernel, matched PSF, and the full score and error-component
+grids.
 
 ```python
 import numpy as np
@@ -221,188 +585,17 @@ window = psf_hi.auto_matching_kernel_window(psf_lo, diagnostic_path="diag/")
 kernel = psf_hi.matching_kernel(psf_lo, window=window)
 ```
 
-## `DrizzlePSF`: model PSFs on the mosaic grid
-
-{class}`mophongo.psf.DrizzlePSF` reproduces the mosaic PSF at any sky
-position by evaluating the loaded ePSF grid in each contributing exposure
-frame and drizzling the stamps onto the output WCS with the same kernel and
-`pixfrac` as the mosaic (read from the mosaic header keywords `KERNEL` and
-`PIXFRAC` when present).
-
-A `DrizzlePSF` is constructed from the drizzled mosaic FITS (`driz_image`,
-whose header defines the output WCS and pixel scale) and a per-exposure WCS
-table, the `*_wcs.csv` written alongside mophongo mosaics. The CSV path is
-derived from the mosaic filename when not given, and a missing CSV is
-reconstructed from public MAST cal-file headers; the static helper doing the
-parsing is {meth}`~mophongo.psf.DrizzlePSF.read_wcs_csv`. After construction
-two public attributes expose the exposure geometry: `DrizzlePSF.footprint`,
-a dict mapping each frame key to its sky-footprint `shapely` Polygon, and
-`DrizzlePSF.driz_footprint`, the mosaic outline Polygon. Region maps are
-built from these footprints ({doc}`psf_maps`).
-
-```python
-from mophongo.psf import DrizzlePSF
-
-dpsf = DrizzlePSF(driz_image="uds_f444w_drz_sci.fits")
-dpsf.load_jwst_stdpsf(local_dir="data/PSF", filter_pattern="F444W")
-```
-
-### Loading ePSF grids
-
-{meth}`~mophongo.psf.DrizzlePSF.load_jwst_stdpsf` forwards to
-`EffectivePSF.load_jwst_stdpsf`, which fills the `epsf` dictionary keyed by
-the STDPSF filename stem (basename without `.fits`). In the local-directory
-mode the pipeline uses, it recursively loads the `*.fits` files under
-`local_dir` whose basenames match the `filter_pattern` regex, applying a
-cosine edge taper (4 native pixels by default) to remove finite-grid edge
-discontinuities without renormalizing the loaded planes. Without both
-arguments it downloads library STDPSF files from the STScI JWST1PASS
-archive instead.
-
-Each grid stores its spatial knot positions (`IPSFX*`/`JPSFY*` header
-keywords) and oversampling factor (`OVERSAMP`, default 4); local-directory
-loads also record the epoch (`MJD-AVG`) that drives the lookup described
-below. `EffectivePSF.get_at_position(x, y, filter, rot90=0)`
-bilinearly interpolates the tile grid to a detector position, and
-`eval_ePSF` evaluates the oversampled stamp at sub-pixel offsets with cubic
-interpolation.
-
-### MJD-aware key resolution
-
-When `get_psf` looks up the ePSF for an exposure, the user-supplied filter
-pattern is resolved per frame: a literal `NRC..` token is replaced by the
-NIRCam detector decoded from the exposure filename (so one pattern covers
-all SCAs), the pattern is regex-matched against loaded keys, and when
-several epochs match, the grid whose stored MJD is nearest the frame's
-`MJD-AVG` is chosen. Loading several `..._MJD{int}_...` grids per filter
-therefore gives each exposure the wavefront model closest to its epoch.
-
-### Producing PSF stamps
-
-{meth}`~mophongo.psf.DrizzlePSF.get_psf` drizzles the PSF model at one sky
-position onto an output WCS (default: the full mosaic grid). The returned
-stamp is the finite-integral flux landing on the output footprint; it is
-deliberately not renormalized (see the shape/throughput convention above).
-
-{meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` is the workhorse for building
-per-region PSF cubes ({doc}`psf_maps`): it returns a `(N, size, size)` cube
-of drizzled PSFs at a list of `(ra, dec)` positions. The stamp size can be
-given in arcsec or output pixels, or derived from a requested absolute
-encircled-energy fraction, `ee_fraction`; derived sizes are rounded up to a
-multiple of 0.160 arcsec so that mosaics on the nested 20/40/80 mas pixel
-ladder share integer pixel ratios for clean block-binning. After each call
-the delivered (not requested) stamp properties — `psf_size`, `ee_box`,
-`ee_circ` and friends — are measured on the returned cube and stored on the
-instance; re-measure if you modify the cube afterwards.
-
-```python
-cube = dpsf.get_psf_radec(positions, ee_fraction=0.90)
-```
-
-The measurement itself is {func}`mophongo.psf.stamp_encircled_energy`, which
-works on one stamp or a whole cube: its `ee_box` (the full square-stamp sum)
-is the quantity that converts a fitted template amplitude into a total flux,
-while `ee_circ` (the inscribed-circle sum) is what to compare against
-tabulated encircled-energy curves.
-
-```python
-import numpy as np
-from mophongo.psf import PSF, stamp_encircled_energy
-
-wide = PSF.gaussian(101, fwhm=10.0).array   # unit flux on the large grid
-stamp = wide[38:63, 38:63]                  # 25x25 crop truncates the wings
-ee = stamp_encircled_energy(stamp, pscale=0.04)
-print(f"ee_box={ee['ee_box']:.3f}  ee_circ={ee['ee_circ']:.3f}")  # ee_box=0.994  ee_circ=0.987
-```
-
-{meth}`~mophongo.psf.DrizzlePSF.get_driz_cutout` returns an
-`astropy.nddata.Cutout2D` of the mosaic (with WCS) around a position — the
-cutout WCS is what `get_psf` drizzles onto — and
-{meth}`~mophongo.psf.DrizzlePSF.register` iteratively shifts the model
-position until the drizzled PSF centroid matches the data centroid,
-returning `((ra, dec), data_cutout, psf_model)` — useful for verifying
-astrometric registration against isolated stars.
-
-## `PSFFactory`: generating PSF grids
-
-{class}`mophongo.psf_factory.PSFFactory` is a configure-once dataclass that
-dispatches PSF construction to a telescope backend registered in
-`mophongo.psf_factory.BACKENDS` (currently JWST via
-{class}`mophongo.jwst_psf.JWSTBackend`; new telescopes register a backend
-implementing the same small protocol). The factory holds the grid layout and
-sampling defaults, the output directory, and the epoch-selection defaults;
-every field can be overridden per call. Saved grids follow the canonical
-filename order `{prefix}_{DET}_{FILT}[_MJD{int}]_GRID{N}_{OS4|DET}.fits`,
-and stripping the MJD token yields the key used by `DrizzlePSF` for
-nearest-MJD lookup.
-
-{meth}`~mophongo.psf_factory.PSFFactory.build` builds one grid explicitly
-for a given telescope/instrument/filter/detector, using the wavefront model
-(OPD) nearest the requested date.
-{meth}`~mophongo.psf_factory.PSFFactory.from_csv` builds every grid a mosaic
-needs from its per-exposure `*_wcs.csv` listing: telescope, instrument,
-filter, and detector list are decoded from the CSV, and one file is produced
-per `(detector, date)` pair, skipping existing files unless `overwrite` is
-set. The epoch selection behind it is
-{func}`~mophongo.psf_factory.dates_from_csv`, which turns the CSV's
-`mjd-avg` column into one or more grid dates via the `date_mode` setting —
-`"modal"` (densest window, the default), `"median"`/`"mean"`, `"cluster"`
-(one date per epoch cluster), `"all"`, or a literal date used as-is.
-
-```python
-from mophongo.psf_factory import PSFFactory
-
-fac = PSFFactory(prefix="MYPROJ", outdir="data/PSF", num_psfs=9)
-fac.from_csv("image_wcs.csv", date_mode="cluster", save=True)
-
-grid = fac.build(telescope="JWST", instrument="NIRCAM",
-                 detector="NRCA5", filter="F444W", date=60000.0)
-```
-
-### Automatic grid generation and per-band blur defaults
-
-The pipeline calls `PSFFactory.from_csv` itself when its ePSF loader finds
-no files matching the configured filename pattern and `psf.autobuild` is on
-(the default); see {doc}`pipeline`. The pipeline can also broaden the
-low-resolution model PSF by an extra Gaussian before kernel construction
-(`psf.blur_fwhm`): the `"default"` setting looks the FWHM up per filter in
-`mophongo.mock_mosaic.DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC`, which carries MIRI
-defaults (0.08 arcsec at F560W/F770W rising to 0.30 arcsec at F2100W, no
-broadening for unlisted filters), accounting for the broadening of real
-MIRI mosaics relative to the optical `stpsf` model. Production runs should
-keep this default blur on for MIRI bands; disable it (`psf.blur_fwhm` null)
-only when deliberately testing the unblurred optical model, for example
-when comparing drizzled model PSFs against real stars to measure the
-broadening itself.
-
-```{figure} images/star_vs_model_f770w.png
-:width: 100%
-:alt: Real F770W star compared with the drizzled model PSF, with residuals, radial profiles, and growth curves
-
-A drizzled F770W model PSF compared with a real star: star cutout, model,
-and residuals before and after convolving the model with a small Gaussian
-diffusion kernel, with radial profiles and growth curves below. The
-unmodified model growth curve runs a few percent low in the core; the
-blurred model tracks the star to within a percent at all radii.
-```
-
-```{figure} images/miri_blur_growth_curves.png
-:width: 100%
-:alt: Stacked star-to-model growth-curve ratios per band, before and after a single per-band Gaussian blur
-
-Stacked star-to-model growth-curve ratios per band. Against the raw model
-(top) the ratio falls below one in the core, increasingly so toward longer
-MIRI wavelengths; a single per-band Gaussian blur (bottom, best-fit FWHM
-rising from 0.03 arcsec at F444W to 0.25 arcsec at F1800W) flattens the
-median ratio, which is what the per-filter blur defaults encode.
-```
+{meth}`~mophongo.psf.PSF.matching_kernel_basis` builds an alternative kernel
+from a linear fit to a stack of kernel basis images
+({func}`mophongo.utils.fit_kernel_fourier`).
 
 ## `jwst_psf` utilities
 
 {func}`~mophongo.jwst_psf.build_jwst_psf` is the low-level `stpsf` wrapper
-returning a `photutils.psf.GriddedPSFModel` for one instrument/filter
-(/detector for NIRCam), using the measured wavefront OPD nearest `date` and
-recording the epoch as `MJD-AVG`.
+returning a `photutils.psf.GriddedPSFModel` for one instrument and filter
+(and detector, for NIRCam), using the measured wavefront OPD nearest `date`
+and recording the epoch as `MJD-AVG`. Without `fov_arcsec` it builds the
+grid 101 native pixels wide (`DEFAULT_FOV_PIXELS`), as `PSFFactory` does.
 
 {func}`~mophongo.jwst_psf.blend_psf` blends an empirical PSF core into a
 theoretical halo with a linear taper and matched enclosed flux.

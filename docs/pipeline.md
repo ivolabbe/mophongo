@@ -63,14 +63,14 @@ fit.
      signal-to-noise. The composite is normalized over the whole stamp
      *before* pixels owned by a neighbouring segment are zeroed
      (`FitConfig.extend_wings_background_only`), so wing flux landing on a
-     neighbour is dropped rather than counted twice — such a template
+     neighbour is dropped rather than counted twice; such a template
      deliberately sums to slightly less than one, and the neighbour's own
      template fits that light.
    - `"none"`: segment-masked detection data only, left truncated at the
      segment boundary.
    - `"psf_convolution"` (deprecated alias `"psf"`): `"none"` followed by
      {meth}`mophongo.templates.Templates.extend_with_psf`, which fills the
-     zero-valued pixels with the template convolved with the detection PSF —
+     zero-valued pixels with the template convolved with the detection PSF,
      not the least-squares scaled-PSF wings of `"psf_wings"`.
    - `"psf_model"`: `"none"` followed by
      {meth}`mophongo.templates.Templates.extend_with_psf_model`, replacing
@@ -158,8 +158,8 @@ fit.
 :alt: Flow diagram of the flux scale through the pipeline, from PSF grid to fit
 
 The flux-scale path through a run. The native stamp sum measured after
-drizzling is stored untouched, while everything that enters the fit — PSF
-copies, matching kernels, templates, convolved cutouts — is normalized to
+drizzling is stored untouched, while everything that enters the fit (PSF
+copies, matching kernels, templates, convolved cutouts) is normalized to
 unit sum; the stored encircled energy is applied once at the end, converting
 the fitted amplitude into a total flux.
 ```
@@ -199,54 +199,54 @@ table, residuals, pipe = mophongo.pipeline.run(
 
 All arguments after `images` and `segmap` are keyword-only:
 
-- `images` (*Sequence[np.ndarray]*, required) — image list; `images[0]` is
+- `images` (*Sequence[np.ndarray]*, required): image list; `images[0]` is
   the high-resolution reference, `images[1:]` are fitted.
-- `segmap` (*np.ndarray*, required) — segmentation map on the reference grid;
+- `segmap` (*np.ndarray*, required): segmentation map on the reference grid;
   pixel labels are catalog ids.
-- `catalog` (*astropy.table.Table | None*, default `None`) — source catalog
+- `catalog` (*astropy.table.Table | None*, default `None`): source catalog
   with at least `id`, `x`, `y` (reference-grid pixels). Required in practice:
   catalog generation from the segmentation map is not implemented as of this
   writing.
-- `psfs` (*Sequence[np.ndarray | PSFRegionMap] | None*, default `None`) — one
+- `psfs` (*Sequence[np.ndarray | PSFRegionMap] | None*, default `None`): one
   PSF per image; `psfs[0]` is the high-resolution PSF the template build
   scheme uses. Every scheme but `"none"` requires it, so with the default
   `extend_mode` an array-level run without `psfs[0]` raises. Must match
   `len(images)` when given.
-- `weights` (*Sequence[np.ndarray] | None*, default `None`) — inverse-variance
+- `weights` (*Sequence[np.ndarray] | None*, default `None`): inverse-variance
   maps, one per image (`None` entries allowed). Must match `len(images)`.
-- `wht_images` (*Sequence[np.ndarray] | None*, default `None`) — alias for
+- `wht_images` (*Sequence[np.ndarray] | None*, default `None`): alias for
   `weights`, used only when `weights` is not given.
-- `kernels` (*Sequence[np.ndarray | PSFRegionMap] | None*, default `None`) —
+- `kernels` (*Sequence[np.ndarray | PSFRegionMap] | None*, default `None`):
   PSF-matching kernels per image (`kernels[0]` unused). A
   {class}`~mophongo.psf_map.PSFRegionMap` gives spatially varying kernels.
-- `psf_throughputs` (*Sequence[float] | None*, default `None`) — explicit
+- `psf_throughputs` (*Sequence[float] | None*, default `None`): explicit
   filter-level finite-support PSF sums, one per image, used for
   `flux_<i>_total` when callers pass unit-sum PSF shapes in `psfs`. Must
   match `len(images)` when given. When `None`, the throughput is measured as
   the mean stamp sum of `psfs[i]`.
-- `wcs` (*Sequence[astropy.wcs.WCS] | None*, default `None`) — one WCS per
+- `wcs` (*Sequence[astropy.wcs.WCS] | None*, default `None`): one WCS per
   image; needed for multi-resolution bin factors, PSF-map lookups by sky
   position, and arcsec apertures.
-- `window` (default `None`) — accepted and stored, but not used anywhere in
+- `window` (default `None`): accepted and stored, but not used anywhere in
   the pipeline as of this writing.
-- `extend_mode` (*str | None*, default `None`) — constructor override for
+- `extend_mode` (*str | None*, default `None`): constructor override for
   the template build scheme. When given it names a scheme (`"none"`,
   `"psf_wings"`, `"psf_convolution"`, `"psf_model"`, `"wren"`, `"classic"`,
   or the aliases `"default"` for `"psf_wings"` and `"psf"` for
   `"psf_convolution"`; anything else raises) and overrides the config field.
   `None` leaves the choice to `FitConfig.extend_mode`, whose own default is
-  `"psf_wings"` — so `None` does *not* mean "no extension", which is
+  `"psf_wings"`, so `None` does *not* mean "no extension", which is
   `"none"`. `extend_templates` is a deprecated alias for this argument and
   logs a warning. The resolved scheme is stored as `Pipeline.extend_mode`.
-- `templates` (*Templates | Sequence[Template] | None*, default `None`) —
+- `templates` (*Templates | Sequence[Template] | None*, default `None`):
   prebuilt templates; skips extraction and the build scheme when given.
-- `config` (*FitConfig | None*, default `None`) — fitting configuration; a
+- `config` (*FitConfig | None*, default `None`): fitting configuration; a
   default {class}`mophongo.fit.FitConfig` is created when `None`.
 
 {meth}`Pipeline.run <mophongo.pipeline.Pipeline.run>` itself takes one
 optional argument:
 
-- `config` (*FitConfig | None*, default `None`) — when given, replaces the
+- `config` (*FitConfig | None*, default `None`): when given, replaces the
   stored configuration (it stays on the instance for later calls).
 
 ## `RunConfig`: config-driven runs
@@ -256,7 +256,7 @@ hi-res + one lo-res band). It loads from JSON with
 {meth}`~mophongo.pipeline.RunConfig.from_json` (lines starting with `#` are
 stripped, so the file can carry comments); unknown keys raise an error.
 Configs written before the scheme merge that carry the removed
-`extend_templates` key fail to load for that reason — move the value into
+`extend_templates` key fail to load for that reason: move the value into
 the `fit` dict as `"fit": {"extend_mode": "psf_wings"}`.
 {meth}`Pipeline.from_config <mophongo.pipeline.Pipeline.from_config>` accepts
 a config JSON path, a directory containing exactly one `*.json`, or a
@@ -285,28 +285,28 @@ pipe.run_all()     # build_psfs + build_kernels + run + write_outputs, logged
 
 Required fields:
 
-- `name` (*str*) — run label; prefixes every output file.
-- `out_dir` (*str*) — output directory for products and the geojson PSF and
+- `name` (*str*): run label; prefixes every output file.
+- `out_dir` (*str*): output directory for products and the geojson PSF and
   kernel caches (never inputs).
-- `sci_hi` (*str*) — high-resolution template (detection) image, FITS.
-- `segmap` (*str*) — segmentation map on the hi-res grid; labels are catalog
+- `sci_hi` (*str*): high-resolution template (detection) image, FITS.
+- `segmap` (*str*): segmentation map on the hi-res grid; labels are catalog
   ids.
-- `catalog` (*str*) — source catalog, in any format `Table.read` infers from
+- `catalog` (*str*): source catalog, in any format `Table.read` infers from
   the extension (FITS, ECSV, CSV). Needs `id`, `x`, `y` on the hi-res pixel
   grid, plus `ra`, `dec` when `r_trial` cuts a trial patch. Column names are
   matched literally; see "Running with an external input catalog" in
   {doc}`catalog` for the optional and configuration-named columns.
-- `sci_lo` (*str*) — low-resolution science mosaic to fit.
-- `wht_lo` (*str*) — low-resolution noise map: an inverse variance, or a
+- `sci_lo` (*str*): low-resolution science mosaic to fit.
+- `wht_lo` (*str*): low-resolution noise map: an inverse variance, or a
   1-sigma rms map with `wht_lo_kind = "rms"`.
-- `csv_hi`, `csv_lo` (*str*) — per-frame WCS csv of the hi-res and lo-res
+- `csv_hi`, `csv_lo` (*str*): per-frame WCS csv of the hi-res and lo-res
   mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and
   how to generate them.
 
 Optional fields:
 
-- `wht_lo_kind` (*str*, default `"ivar"`) — what the pixels of `wht_lo` are.
+- `wht_lo_kind` (*str*, default `"ivar"`): what the pixels of `wht_lo` are.
   `"ivar"`: an inverse variance, or any map proportional to one. `"rms"`: a
   1-sigma noise map in the science units, read as 1/rms**2 (weight 0 where rms
   is not finite or not positive). For MIRI mosaics use `"rms"` with the
@@ -317,7 +317,7 @@ Optional fields:
   ratio. `get_bg_and_ivar` rescales the map by one number, which cannot
   follow that: on such a map the errors were off by up to 4x between programs
   (MINERVA COSMOS F770W; Abell 2744 F770W in program 4530).
-- `wht_hi` (*str | None*, default `None`) — detection-band weight map, the
+- `wht_hi` (*str | None*, default `None`): detection-band weight map, the
   counterpart of `wht_lo` and what turns the detection image into a
   calibrated inverse variance. `None` derives it from `sci_hi` by the
   standard `_sci.fits` -> `_wht.fits` substitution. The path is resolved on
@@ -328,33 +328,33 @@ Optional fields:
   high-resolution weight map costs as much memory as the mosaic. The
   detection background is measured alongside it but, unlike the low-resolution
   side, not subtracted.
-- `filter_lo` (*str*, default `""`) — lo-res filter name (e.g. `"f770w"`),
+- `filter_lo` (*str*, default `""`): lo-res filter name (e.g. `"f770w"`),
   used for the default Gaussian-blur lookup and for figure labels. A fallback
   only: the `FILTER` card of `sci_lo` is read first, since the mosaic header
   cannot disagree with the pixels being fitted. Set this for a mosaic whose
   header carries no filter, or to override one that carries the wrong one.
-- `psf` (*dict*, default `{}`) — the PSF block, loaded into a
+- `psf` (*dict*, default `{}`): the PSF block, loaded into a
   {class}`mophongo.pipeline.PsfConfig` (see below). Like `fit`, it is a
   nested object in the JSON rather than a row of top-level keys.
-- `bg_filter_sigma` (*float*, default `64.0`) — background filter scale
+- `bg_filter_sigma` (*float*, default `64.0`): background filter scale
   passed to {func}`mophongo.catalog.get_bg_and_ivar`; the fitted image is the
   lo-res science image minus this background.
-- `footprint_filter` (*bool*, default `True`) — keep only catalog sources
+- `footprint_filter` (*bool*, default `True`): keep only catalog sources
   where `wht_lo > 0`.
-- `r_trial` (*float*, default `0.0`) — trial-patch radius in arcmin; `0`
+- `r_trial` (*float*, default `0.0`): trial-patch radius in arcmin; `0`
   fits the full catalog. Requires `trial_center` when positive.
-- `trial_center` (*list[float] | None*, default `None`) — `[ra, dec]` in
+- `trial_center` (*list[float] | None*, default `None`): `[ra, dec]` in
   degrees of the trial patch.
-- `fit` (*dict*, default `{}`) — keyword arguments forwarded to
+- `fit` (*dict*, default `{}`): keyword arguments forwarded to
   {class}`mophongo.fit.FitConfig`. The template build scheme is one of them
   (`fit: {"extend_mode": ...}`); there is no separate config field for it.
-- `scene_plots` (*bool*, default `True`) — write per-scene diagnostic PNGs
+- `scene_plots` (*bool*, default `True`): write per-scene diagnostic PNGs
   in {meth}`~mophongo.pipeline.Pipeline.write_outputs`.
-- `scene_plots_max` (*int*, default `200`) — how many of those PNGs to write:
+- `scene_plots_max` (*int*, default `200`): how many of those PNGs to write:
   half the budget on the worst `chi2_dof`, half on the largest
   `astrom_floor`. `0` or negative writes one per scene, which on a full field
   is ~1600 figures.
-- `save_stamps` (*bool*, default `True`) — write the per-source stamps FITS
+- `save_stamps` (*bool*, default `True`): write the per-source stamps FITS
   (native-size hi/lo templates plus fit metadata; see
   {meth}`~mophongo.pipeline.Pipeline.write_stamps`).
 
@@ -377,28 +377,36 @@ their defaults.
 }
 ```
 
-- `dir` (*str*, default `"data/PSF"`) — directory of STDPSF grid files;
+- `dir` (*str*, default `"data/PSF"`): directory of STDPSF grid files;
   generated grids are cached here too.
-- `pattern_hi`, `pattern_lo` (*str*, default `""`) — STDPSF filename regex
-  for each band, of the form
-  `{prefix}_{DET}_{FILT}[_MJD..]_GRID{N}_{OS4|DET}`.
-- `size` (*float | None*, default `4.0`) — PSF stamp size in arcsec; `None`
+- `pattern_hi`, `pattern_lo` (*str*, defaults the MINERVA pair
+  `STDPSF_NRC.._F444W_MJD\d+_GRID25_OS4` and
+  `STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4`): STDPSF filename regex for each
+  band. Grid files are named
+  `{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS4|DET}`; a pattern
+  without an `_FOV` token matches any field of view (see {doc}`psf`).
+- `size` (*float | None*, default `4.0`): PSF stamp size in arcsec; `None`
   keeps the full native ePSF stamp.
-- `autobuild` (*bool*, default `True`) — generate missing PSF grids with
+- `autobuild` (*bool*, default `True`): generate missing PSF grids with
   {class}`mophongo.psf_factory.PSFFactory` (see caching below).
-- `provenance` (*str*, default `"warn"`) — what to do when the exposure list
+- `provenance` (*str*, default `"warn"`): what to do when the exposure list
   implies epochs no grid provides and `autobuild` is off: `"warn"` names them
   and fits with the grids that exist, `"error"` refuses to run, `"off"` skips
   the check.
-- `workers` (*int*, default `1`) — processes used when building ePSF grids;
+- `ee_anchor` (*str*, default `"crds"`): absolute scale of the PSF stamps,
+  whose sums turn fitted amplitudes and aperture fluxes into totals. `"crds"`
+  ties each band's stamps, with one factor, to the encircled-energy curve of
+  the CRDS aperture-correction reference; `"none"` uses the stamp sums as the
+  grids give them (see {doc}`psf`).
+- `workers` (*int*, default `1`): processes used when building ePSF grids;
   it parallelises within one pattern only, since bands of a field share
   `pattern_hi` and would race on the same filenames.
-- `fov_arcsec` (*float | None*, default `None`) — PSFFactory field of view;
+- `fov_arcsec` (*float | None*, default `None`): PSFFactory field of view;
   `None` uses the backend default.
-- `date_mode` (*str | float*, default `"all"`) — which exposure dates get
+- `date_mode` (*str | float*, default `"all"`): which exposure dates get
   their own grid when autobuilding (`"all"` = one per unique integer MJD; see
   {func}`mophongo.psf_factory.dates_from_csv`).
-- `blur_fwhm` (*float | str | None*, default `"default"`) — extra Gaussian
+- `blur_fwhm` (*float | str | None*, default `"default"`): extra Gaussian
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
   per-filter value keyed by `filter_lo`; a number applies that value; `None`
   applies no broadening.
@@ -412,7 +420,7 @@ matrix, SIP `a_*`/`b_*` distortion coefficients), array sizes (`naxis*`),
 exposure time, and observation dates (`mjd-beg`, `mjd-avg`, `mjd-end`). From
 these rows {class}`mophongo.psf.DrizzlePSF` rebuilds each frame's WCS and
 sky footprint, so it can drizzle a position-dependent PSF from the exposures
-— and observation dates — that cover a given position.
+(and observation dates) that cover a given position.
 
 {func}`mophongo.utils.reconstruct_wcs` generates the file from public MAST
 data without downloading any frames: per frame it fetches only the header
@@ -426,17 +434,17 @@ reconstruct_wcs("mosaic-f770w_drz_sci.fits", out_csv="frames_lo.csv")
 
 Parameters (all but `mosaic` keyword-only):
 
-- `mosaic` (*str | Path*, required) — drizzled mosaic FITS path.
-- `out_csv` (*str | Path | None*, default `None`) — output CSV path; `None`
+- `mosaic` (*str | Path*, required): drizzled mosaic FITS path.
+- `out_csv` (*str | Path | None*, default `None`): output CSV path; `None`
   writes `<stem>_wcs.recon.csv` next to the mosaic.
-- `source` (*str*, default `"s3"`) — where headers are fetched from: the
+- `source` (*str*, default `"s3"`): where headers are fetched from: the
   public MAST S3 bucket (`"s3"`) or the MAST download API (`"mast"`).
-- `workers` (*int*, default `32`) — parallel header fetches.
-- `filelist` (*str | Path | None*, default `None`) — text file with one
+- `workers` (*int*, default `32`): parallel header fetches.
+- `filelist` (*str | Path | None*, default `None`): text file with one
   input frame name per line, overriding the frame-list discovery below.
-- `limit` (*int*, default `0`) — when positive, reconstruct only the first
+- `limit` (*int*, default `0`): when positive, reconstruct only the first
   `limit` frames (debugging).
-- `companion_csv` (*str | Path | None*, default `None`) — fallback
+- `companion_csv` (*str | Path | None*, default `None`): fallback
   frame-list source (its `file` column) when the mosaic header names no
   frames.
 
@@ -451,11 +459,11 @@ When none of these is available the function raises.
 reading the frame headers themselves, for the case where the stage-2 frames
 are on local disk:
 
-- `mosaic_or_glob` (*Path | str*, required) — a glob pattern matching local
+- `mosaic_or_glob` (*Path | str*, required): a glob pattern matching local
   stage-2 frames (e.g. `"data/*/F770W/stage2/*_cal.fits"`), or a mosaic
   FITS whose primary-header COMMENT cards name the JWST datasets (the frame
   headers are then read from MAST).
-- `out_csv` (*str | None*, default `None`) — output path; `None` derives
+- `out_csv` (*str | None*, default `None`): output path; `None` derives
   `<stem>_wcs.csv` from the mosaic (or first matched frame) name by
   stripping any `_drz_wht`/`_drz_sci`/`_i2d`/`_wht`/`_sci` suffix.
 
@@ -479,42 +487,42 @@ Config-driven runs decompose into steps; the state-carrying ones return `self`
 so they chain (`run` returns `(table, residuals)` and `info` returns its
 summary text). Expensive products are cached in `out_dir`:
 
-- {meth}`~mophongo.pipeline.Pipeline.build_psfs` `(overwrite=False)` — build
+- {meth}`~mophongo.pipeline.Pipeline.build_psfs` `(overwrite=False)`: build
   or reload the per-band PSF region maps, with PSFs drizzled at each map's own
   region centroids.
 - {meth}`~mophongo.pipeline.Pipeline.build_kernels` `(overwrite=False,
-  method="wiener", reg=None)` — build or reload the matching-kernel map on
+  method="wiener", reg=None)`: build or reload the matching-kernel map on
   the hi/lo overlay. `method` is passed to
   {func}`mophongo.utils.matching_kernel`; when `reg` is `None` and the
   method is regularized, the regularization is optimized once on the median
   PSF shape and reused for every region. Kernels are matched between
   unit-sum PSF shapes and renormalized to unit sum, so the kernel carries no
   flux scale of its own.
-- {meth}`~mophongo.pipeline.Pipeline.load_data` `(kernels=True)` — read
+- {meth}`~mophongo.pipeline.Pipeline.load_data` `(kernels=True)`: read
   images, segmentation map, and catalog; subtract the low-resolution
   background; zero non-finite pixels in both image and weight; apply the
   footprint and trial filters. The detection-band weight map is resolved
   here as well, and read into `weights[0]` when the selected build scheme
   uses it. With `kernels=False` the PSF/kernel maps are skipped for quick
   inspection and built later by `run()`.
-- {meth}`~mophongo.pipeline.Pipeline.run` — the fit itself (loads data
+- {meth}`~mophongo.pipeline.Pipeline.run`: the fit itself (loads data
   and maps first when needed, after snapshotting the config).
-- {meth}`~mophongo.pipeline.Pipeline.write_outputs` — write
+- {meth}`~mophongo.pipeline.Pipeline.write_outputs`: write
   `<name>_residual.fits` (on the hi-res reference grid, with the `sci_hi`
   header), `<name>_fit_table.fits`, `<name>_templates.fits` (the per-template
   fit state: component amplitudes, applied shifts, scene membership), the
   stamps file (when `save_stamps`), a scene catalog CSV (`id`,
   `n_templates`, `is_bright`, `ra`, `dec`, and a per-scene image-viewer URL),
   and optional per-scene PNGs.
-- {meth}`~mophongo.pipeline.Pipeline.run_all` — all of the above in
+- {meth}`~mophongo.pipeline.Pipeline.run_all`: all of the above in
   order, with everything the run emits (logging, `print`, progress bars)
   captured to `<out_dir>/<name>.log`.
-- {meth}`~mophongo.pipeline.Pipeline.load_outputs` — reload a finished run's
+- {meth}`~mophongo.pipeline.Pipeline.load_outputs`: reload a finished run's
   catalog-level products into a fresh session: the fit table, the residual
   image, and the per-template fit table when present. Pixel data are not
   read, so catalog diagnostics work but image-based ones still need
   `load_data`.
-- {meth}`~mophongo.pipeline.Pipeline.load_fit` `(ifilt=1)` — restore the full
+- {meth}`~mophongo.pipeline.Pipeline.load_fit` `(ifilt=1)`: restore the full
   post-run state without refitting: calls `load_data` and `load_outputs`,
   then rebuilds the fitted templates from the stamps file. When the stamps
   file is missing the templates are regenerated through the run's own
@@ -527,7 +535,7 @@ summary text). Expensive products are cached in `out_dir`:
 - {meth}`~mophongo.pipeline.Pipeline.rerun_photometry` `(ifilt=1)`: redo the
   aperture photometry of a finished run from its written products, without
   refitting, and rewrite the fit table. See the next section.
-- {meth}`~mophongo.pipeline.Pipeline.info` — print a summary of config,
+- {meth}`~mophongo.pipeline.Pipeline.info`: print a summary of config,
   inputs, cache state, loaded data, and results at any stage.
 
 Inspection and diagnostic helpers
@@ -628,45 +636,45 @@ fields come from the `fit` dict of the JSON config.
 
 Solver:
 
-- `positivity` (*bool*, default `True`) — constrain fitted amplitudes to be
+- `positivity` (*bool*, default `True`): constrain fitted amplitudes to be
   non-negative.
-- `reg_flux` (*float*, default `0.0`) — flux regularization strength.
-- `bad_value` (*float*, default `np.nan`) — fill value for catalog entries of
+- `reg_flux` (*float*, default `0.0`): flux regularization strength.
+- `bad_value` (*float*, default `np.nan`): fill value for catalog entries of
   sources that were not fitted.
-- `normal` (*str*, default `"tree"`) — normal-matrix assembly strategy. Only
+- `normal` (*str*, default `"tree"`): normal-matrix assembly strategy. Only
   `"tree"` (STRtree overlap search) is implemented; any other value raises.
-- `multi_resolution_method` (*str*, default `"upsample"`) — `"upsample"`
+- `multi_resolution_method` (*str*, default `"upsample"`): `"upsample"`
   (block-replicate the lo-res image onto the reference grid) or
   `"downsample"` (downsample templates and kernels to the lo-res grid).
 
 Astrometry:
 
-- `fit_astrometry_niter` (*int*, default `5`) — maximum astrometry
+- `fit_astrometry_niter` (*int*, default `5`): maximum astrometry
   refinement passes; `0` disables shift fitting (one fitting pass still
   runs).
-- `astrom_shift_tol` (*float*, default `0.1`) — stop iterating a scene once its
+- `astrom_shift_tol` (*float*, default `0.1`): stop iterating a scene once its
   largest per-template shift increment of a pass drops below this tolerance
   (fit-grid pixels). The increment compared is the damped one that was
   actually applied.
-- `astrom_damping` (*float*, default `0.8`) — factor applied to each pass's
+- `astrom_damping` (*float*, default `0.8`): factor applied to each pass's
   predicted shift before it moves the templates. The central-difference
   shift basis underestimates the gradients of sharp structure, so the
   linearized step can overshoot; damping keeps the iteration contracting for
   scenes dominated by marginally sampled cores, at the cost of roughly one
   extra pass. `1.0` is undamped.
-- `fit_astrometry_joint` (*bool*, default `True`) — solve shifts jointly
+- `fit_astrometry_joint` (*bool*, default `True`): solve shifts jointly
   with fluxes rather than as a separate step.
-- `astrom_reg` (*float*, default `1e-4`) — regularization of the astrometric
+- `astrom_reg` (*float*, default `1e-4`): regularization of the astrometric
   shift solve.
-- `astrom_minimum_snr` (*float*, default `15.0`) — minimum SNR for a source
+- `astrom_minimum_snr` (*float*, default `15.0`): minimum SNR for a source
   to constrain astrometry; `0` keeps all sources.
-- `astrom_isolation_thresh` (*float*, default `0.7`) — minimum flux
+- `astrom_isolation_thresh` (*float*, default `0.7`): minimum flux
   dominance (0–1) for inclusion in the astrometric fit; `0.0` applies no
   cut. In effect a separation cut: 0.6 admits blends down to ~1.2 PSF sigma,
-  0.7 to ~2. `astrom_robust` does not replace it — a blended anchor's implied
+  0.7 to ~2. `astrom_robust` does not replace it: a blended anchor's implied
   shift is shrunk toward zero *coherently*, so blended anchors agree with one
   another and a robust estimator follows them instead of rejecting them.
-- `astrom_robust` (*bool*, default `True`) — weight each anchor by its
+- `astrom_robust` (*bool*, default `True`): weight each anchor by its
   agreement with the shift field its neighbours define, and by how well its
   own stamp fits once it is allowed to move. Catches the bright extended
   source whose colour gradient reads as a displacement, which the flux²
@@ -675,45 +683,45 @@ Astrometry:
   supersedes `astrom_leverage_cap`: both bound how much one anchor can move
   the field, but this one sets the ceiling from the anchors' measured scatter
   rather than from a quantile.
-- `astrom_exclude_stars` (*bool*, default `False`) — exclude sources flagged
+- `astrom_exclude_stars` (*bool*, default `False`): exclude sources flagged
   `is_star` from the shift fit. Off by default: unsaturated stars are good
   astrometric anchors, and saturated ones are already isolated into their
   own scenes.
-- `astrom_model` (*str*, default `"poly"`) — spatial shift model,
+- `astrom_model` (*str*, default `"poly"`): spatial shift model,
   `"poly"` or `"gp"`; any other value raises. Read only by the non-joint
   astrometry step; the joint path (the default) always uses the polynomial
   basis at `astrom_kwargs["poly"]["order"]`.
-- `astrom_centroid` (*str*, default `"centroid"`) — shift measurement,
+- `astrom_centroid` (*str*, default `"centroid"`): shift measurement,
   `"centroid"` or `"correlation"`.
 - `astrom_kwargs` (*dict*, default
-  `{"poly": {"order": 0}, "gp": {"length_scale": 400}}`) — per-model
+  `{"poly": {"order": 0}, "gp": {"length_scale": 400}}`): per-model
   parameters.
 
-Apertures — all of these live in the `phot` block of `fit`, e.g.
+Apertures: all of these live in the `phot` block of `fit`, e.g.
 `"fit": {"phot": {"aperture_diam": 0.7}}`, and are read as
 `FitConfig.phot.<name>`:
 
-- `aperture_diam` (*float | np.ndarray | None*, default `None`) —
+- `aperture_diam` (*float | np.ndarray | None*, default `None`):
   measurement aperture **diameter** on the fitted image: a scalar applies to
   all bands, an array of length `len(images) - 1` gives one per band, and
   `None` hands the sizing to `aperture_ee`. An explicit diameter always wins,
   so a run tied to an external catalog's aperture is never resized.
-- `aperture_ee` (*float | None*, default `0.50`) — aperture size as a
+- `aperture_ee` (*float | None*, default `0.50`): aperture size as a
   fraction of the band's encircled energy, used when `aperture_diam` is
   `None`: the diameter enclosing that fraction of the band's model PSF. Where
   the stamp never reaches the requested fraction, the run warns and falls back
   to 1.5 times the band PSF FWHM (3.0-pixel radius with no PSF at all). See
   {doc}`outputs` for why EE sizing keeps a colour aperture-correction-free.
-- `aperture_catalog` (*float | str | None*, default `None`) — catalog
+- `aperture_catalog` (*float | str | None*, default `None`): catalog
   aperture: a fixed diameter, the name of a catalog column with per-source
   diameters, or `None`.
-- `units` (*str*, default `"arcsec"`) — units of the aperture settings
+- `units` (*str*, default `"arcsec"`): units of the aperture settings
   above, `"arcsec"` or `"pix"`.
 - `totcor_col` (*str | None*, default `None`): name of the input catalog's
   aperture-to-total column (`tot_cor` in the UNCOVER and MINERVA SUPER
   catalogs). Read as given into `totcor_cat`; no Kron column is needed.
 - `kron_flux_col`, `aper_flux_col`, `kron_radius_col` (*str | None*, default
-  `None`) — names of the input catalog's Kron (AUTO) flux, own-aperture flux
+  `None`): names of the input catalog's Kron (AUTO) flux, own-aperture flux
   and circularized Kron radius (arcsec) columns. Without `totcor_col`, all
   three are needed to rebuild the catalog-side aperture-to-total `totcor_cat`;
   with any of them unset or absent from the table the column is skipped and a
@@ -727,14 +735,14 @@ Apertures — all of these live in the `phot` block of `fit`, e.g.
 
 Templates:
 
-- `template_dilate_segmap` (*int*, default `0`) — dilate each segment by
+- `template_dilate_segmap` (*int*, default `0`): dilate each segment by
   this disk radius (pixels) before extraction. Off by default: dilation
   mostly adds a ring of sky noise, and wing recovery is the job of the
   build scheme.
-- `skip_template_extension_for_deblended` (*bool*, default `False`) — leave
+- `skip_template_extension_for_deblended` (*bool*, default `False`): leave
   catalog deblend children unextended. Applies to the post-extraction modes
   `"psf"` and `"psf_model"` only; the build-time schemes ignore it.
-- `extend_wings_background_only` (*bool*, default `True`) — wing completion
+- `extend_wings_background_only` (*bool*, default `True`): wing completion
   keeps only pixels that no other segment owns, so blended neighbours keep
   their own pixels and the wing flux that falls on them is fitted once, by
   their own template. `False` keeps every filled pixel. Used by
@@ -743,60 +751,60 @@ Templates:
 Template build scheme (see the flow above; the per-scheme knobs are ignored
 by the other schemes):
 
-- `extend_mode` (*str*, default `"psf_wings"`) — one of `"none"`,
+- `extend_mode` (*str*, default `"psf_wings"`): one of `"none"`,
   `"psf_wings"`, `"psf"`, `"psf_model"`, `"wren"`, `"classic"`, with
   `"default"` accepted as a spelling of `"psf_wings"`. Any other value
   raises.
-- `psf_wings_snrlo` (*float*, default `5.0`) — in-segment signal-to-noise at
+- `psf_wings_snrlo` (*float*, default `5.0`): in-segment signal-to-noise at
   which a `"psf_wings"` template is pure data; below it the core rolls off
   towards the scaled PSF, reaching a pure point source at zero.
-- `psf_wings_blend_p` (*float*, default `2.0`) — rolloff exponent of that
+- `psf_wings_blend_p` (*float*, default `2.0`): rolloff exponent of that
   blend weight.
-- `psf_wings_rms` (*float | None*, default `None`) — scalar detection-image
+- `psf_wings_rms` (*float | None*, default `None`): scalar detection-image
   noise used for the signal-to-noise when no detection weight map is
   available; `None` measures it from the detection image itself. A run with
   neither a weight map nor a positive measured value raises rather than
   evaluating the faint limit against zero noise.
-- `wren_ee_fraction` (*float*, default `0.95`) — encircled-energy fraction
+- `wren_ee_fraction` (*float*, default `0.95`): encircled-energy fraction
   setting the support cap of a `"wren"` template.
-- `wren_fit_snrlo_psf` (*float*, default `10.0`) — core-weight onset of
+- `wren_fit_snrlo_psf` (*float*, default `10.0`): core-weight onset of
   `"wren"` is 1.5 times this value.
-- `wren_wings_snr_psf` (*float*, default `3.0`) — per-annulus weight onset.
-- `wren_blend_p` (*float*, default `2.0`) — rolloff exponent of the wren
+- `wren_wings_snr_psf` (*float*, default `3.0`): per-annulus weight onset.
+- `wren_blend_p` (*float*, default `2.0`): rolloff exponent of the wren
   blend weight.
-- `wren_blend_annulus` (*float*, default `0.15`) — halo annulus width in
+- `wren_blend_annulus` (*float*, default `0.15`): halo annulus width in
   arcsec (four detection pixels when no WCS is available).
-- `wren_bg_rms` (*float | None*, default `None`) — detection-image sky rms
+- `wren_bg_rms` (*float | None*, default `None`): detection-image sky rms
   for `"wren"` when no detection weight map is given; `None` measures it.
   Every wren weight comes from a signal-to-noise, so a run with neither
   raises instead of turning every template into a bare point source.
-- `classic_tmpl_snrlo` (*float*, default `15.0`) — in-segment
+- `classic_tmpl_snrlo` (*float*, default `15.0`): in-segment
   signal-to-noise below which the IDL scheme replaces the template by a pure
   point source; `0` disables the branch, as in the original.
-- `classic_rms` (*float | None*, default `None`) — the same scalar-noise
+- `classic_rms` (*float | None*, default `None`): the same scalar-noise
   fallback for `"classic"`.
 
 Scenes:
 
-- `run_scene_solver` (*bool*, default `True`) — must stay `True`; the scene
+- `run_scene_solver` (*bool*, default `True`): must stay `True`; the scene
   solver is the only fitting path and `False` raises.
-- `scene_coupling_thresh` (*float*, default `1e-3`) — template-coupling
+- `scene_coupling_thresh` (*float*, default `1e-3`): template-coupling
   (leakage) threshold for splitting scenes.
-- `scene_max_size` (*int | None*, default `1000`) — soft cap on templates per
+- `scene_max_size` (*int | None*, default `1000`): soft cap on templates per
   scene; oversized components are split by raising the coupling threshold
   locally. `None` disables the cap.
-- `scene_max_merge_radius` (*float*, default `1500.0`) — the scene length
+- `scene_max_merge_radius` (*float*, default `1500.0`): the scene length
   scale in pixels, read three ways: a scene wider than this is split along its
   longer axis, an underfilled scene looks no further than this for a merge
   partner, and a merge that would leave the scene wider than this is refused.
   `np.inf` disables all three. The size cap above bounds a scene's template
   count and leaves its shape free; this bounds the shape.
-- `scene_minimum_anchors` (*int*, default `10`) — minimum number of bright
+- `scene_minimum_anchors` (*int*, default `10`): minimum number of bright
   anchors per scene. Also the gate below which `astrom_robust` declines to
   judge a scene, which raises it to `max(scene_minimum_anchors, 2p)` for a
   `p`-term shift field, so a wider astrometric basis does not need this
   changed with it.
-- `generate_scene_catalog` (*bool*, default `False`) — write a scene catalog
+- `generate_scene_catalog` (*bool*, default `False`): write a scene catalog
   (`scene_catalog_<i>.ecsv`) and exit without fitting.
 
 ## Caching, provenance, and PSF auto-build
@@ -804,11 +812,11 @@ Scenes:
 Config-driven runs cache the expensive PSF products as geojson region maps in
 `out_dir` (see {doc}`psf_maps`):
 
-- `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson` — per-band
+- `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson`: per-band
   {class}`~mophongo.psf_map.PSFRegionMap` objects: exposure-overlap regions
   with a PSF drizzled at each region centroid. The lo-res map already
   includes the configured Gaussian broadening.
-- `<name>_kernel.geojson` — the matching-kernel map on the hi/lo region
+- `<name>_kernel.geojson`: the matching-kernel map on the hi/lo region
   overlay, with kernels built from PSF pairs drizzled at the overlay
   centroids.
 
@@ -818,7 +826,7 @@ records `kernel_method`, `kernel_reg`, and `psf_size`. On reload,
 `build_psfs` compares the cached provenance against the current config and
 rebuilds when any field disagrees (a map written before provenance existed
 also counts as stale). `build_kernels` reuses a cached map only when its
-recorded method matches the requested one — the matching method changes the
+recorded method matches the requested one: the matching method changes the
 flux scale at the percent level, so a map built another way is rebuilt rather
 than silently reused. Passing `overwrite=True` to either step forces a
 rebuild.

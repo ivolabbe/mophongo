@@ -42,15 +42,37 @@ the geometry cleanup:
 cube in `psfs` is indexed by `psf_key`, so the cube must stay aligned with
 the regions table.
 
+The footprints and the stamps both come from the band's
+{class}`mophongo.psf.DrizzlePSF` ({doc}`psf`): its `footprint` attribute maps
+each exposure to its sky polygon, and
+{meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` drizzles one PSF at each
+region centroid, in region order. This is what
+{meth}`mophongo.pipeline.Pipeline.build_psfs` does for each band:
+
 ```python
+from mophongo.psf import DrizzlePSF
 from mophongo.psf_map import PSFRegionMap
 
-prm = PSFRegionMap.from_footprints(footprints, name="F444W")
-key = prm.lookup_key(ra, dec)      # integer psf_key, or None
-prm.psfs = stamps                  # (n_regions, ny, nx) cube, indexed by psf_key
-psf = prm.get_psf(ra, dec)         # 2-D stamp for that region
+dpsf = DrizzlePSF(driz_image="data/uds-test-f444w_sci.fits",
+                  csv_file="data/uds-test-f444w_wcs.csv")
+dpsf.load_jwst_stdpsf(local_dir="data/PSF",
+                      filter_pattern=r"STDPSF_NRC.._F444W_MJD\d+_FOV8_GRID25_OS4")
+
+# regions from the exposure footprints, clipped to the mosaic outline
+prm = PSFRegionMap.from_footprints(dpsf.footprint, name="F444W").overlay_with(dpsf.driz_footprint)
+centroids = [(c.x, c.y) for c in prm.regions.geometry.centroid]
+prm.psfs = dpsf.get_psf_radec(centroids, size=4.0)  # (n_regions, ny, nx), indexed by psf_key
+prm.pscale = dpsf.driz_pscale                       # arcsec per stamp pixel
+
+ra, dec = 34.30323, -5.11131
+key = prm.lookup_key(ra, dec)      # integer psf_key, or None outside every region
+psf = prm.get_psf(ra, dec)         # the stamp of that region
+print(len(prm.regions), prm.psfs.shape, key, psf.shape)  # 20 (20, 100, 100) 5 (100, 100)
 fig, ax = prm.plot()               # colored region overview
 ```
+
+The rows of `regions` are in `psf_key` order, which is why the cube can be
+filled straight from the list of centroids.
 
 ```python
 from shapely.geometry import box
@@ -186,7 +208,7 @@ kept pixels never do, so nothing is double-counted and the seams carry no
 discontinuity beyond the difference between the two kernels themselves.
 
 This is the operation to reach for when a PSF-matched *image* is wanted rather
-than PSF-matched templates — smoothing a detection image to another band's
+than PSF-matched templates: smoothing a detection image to another band's
 resolution, for instance, with the same kernel map the fit itself used.
 
 Two entry points, one per level. The method works on arrays and needs the
@@ -215,8 +237,8 @@ convolve_fits("f444w_sci.fits", "out/uds_f770w/uds_f770w_kernel.geojson",
               "f444w_matched_f770w.fits")
 ```
 
-Pixels that fall in no region — outside the footprint the map was built from
-— are set to `fill_value` (0 by default), and their count is logged. Regions
+Pixels that fall in no region (outside the footprint the map was built from)
+are set to `fill_value` (0 by default), and their count is logged. Regions
 are the drizzle-footprint intersections, so a kernel map covers only the
 overlap of the two bands: convolving a full hi-res mosaic with a kernel map
 leaves everything outside the lo-res band's coverage empty, which is
@@ -427,7 +449,7 @@ single kernel array or a kernel `PSFRegionMap`; in the map case each
 template's kernel is looked up at the template's sky position with
 `get_psf`. The hi-res PSF map supplies the detection-band PSF that the
 template build scheme (`FitConfig.extend_mode`, default `"psf_wings"`)
-looks up at each source position — the composite schemes scale it into the
+looks up at each source position: the composite schemes scale it into the
 template halo, and the `"psf_convolution"` post-pass fills zero-valued pixels with the
 template convolved by it (see {doc}`templates`). The lo-res map provides the
 encircled-energy metadata recorded in the output catalog, both the per-source

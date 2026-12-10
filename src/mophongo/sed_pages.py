@@ -87,8 +87,6 @@ QUIESCENT_BINS = ((1.0, 1.5), (1.5, 2.0), (2.0, 3.0), (3.0, 4.0))
 LRD_MATCH = 0.3
 #: Source classes, in page order.
 CLASSES = ("stars", "red", "red_flagged", "z9", "lrds", "highz", "quiescent")
-#: A fit whose z_phot is further than this from z_spec, in (1 + z_spec), is also drawn at z_spec.
-OUTLIER = 0.15
 #: Stamp side and the wide view of the summary page (arcsec), and the catalog
 #: aperture radius drawn where the catalog has no ``use_aper`` (a diameter).
 BOX, WIDE, APER = 4.0, 12.0, 0.16
@@ -448,10 +446,11 @@ def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], 
                    "band": bands, "pivot": np.asarray(ez.pivot) / 1e4, "fnu": np.asarray(ez.fnu[k]) * scale,
                    "efnu": np.asarray(ez.efnu_orig[k]) * scale, "ok": np.asarray(ez.ok_data[k], bool)}
             zs = z_spec.get(int(sid))
-            if zs is not None and abs(fit["z"] - zs) / (1 + zs) > OUTLIER:
+            if zs is not None and np.isfinite(zs):
                 fixed = ez.show_fit(k, id_is_idx=True, zshow=zs, get_spec=True, show_fnu=1)
                 fit["fixed"] = {"z": float(zs), "wave": np.asarray(fixed["templz"]) / 1e4,
-                                "flux": np.asarray(fixed["templf"]) * unit}
+                                "flux": np.asarray(fixed["templf"]) * unit,
+                                "model": np.asarray(fixed["model"]) * unit, "chi2": float(fixed["chi2"])}
             out[int(sid)] = fit
     return out
 
@@ -462,8 +461,8 @@ def extract_fits(h5: dict[str, Path], ids: list[int], z_spec: dict[int, float], 
     Args:
         h5: Label -> ``.eazypy.h5``, e.g. ``{"release": ..., "with MIRI": ...}``.
         ids: Catalog ids.
-        z_spec: Spectroscopic redshift by id, for the sources that have one; a
-            fit whose z_phot is more than OUTLIER (1 + z) away is also made there.
+        z_spec: Spectroscopic redshift by id, for the sources that have one; each
+            run is also fitted there (the pages draw only that fit).
         workdir: Directory holding ``FILTER.RES.latest`` (see :func:`load_run`).
 
     Returns:
@@ -471,8 +470,8 @@ def extract_fits(h5: dict[str, Path], ids: list[int], z_spec: dict[int, float], 
         (bands fitted), the template SED ``wave`` (micron) and ``flux``
         (microjansky), ``model`` (microjansky at the bands), ``zgrid`` and ``pz``
         (p(z) from chi2, no prior), the photometry the run fitted (``band``,
-        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky, ``ok``), and, when
-        far from z_spec, ``fixed``: ``z``, ``wave``, ``flux`` of the fit at z_spec.
+        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky, ``ok``), and, with a
+        z_spec, ``fixed``: ``z``, ``wave``, ``flux``, ``model``, ``chi2`` of the fit there.
     """
     out: dict[int, dict] = {int(i): {} for i in ids}
     for label, path in h5.items():
@@ -481,6 +480,22 @@ def extract_fits(h5: dict[str, Path], ids: list[int], z_spec: dict[int, float], 
             out[sid][label] = fit
         logger.info("%s: %d fits from %s", label, len(ids), Path(path).name)
     return out
+
+
+def shown_fit(fit: dict) -> tuple[dict, str]:
+    """The fit a page draws, and where: at z_spec if the source has one, else at z_phot.
+
+    Args:
+        fit: One fit of :func:`extract_fits`.
+
+    Returns:
+        The fit (``wave``, ``flux``, ``model``, ``chi2`` and the rest of ``fit``)
+        and its redshift as text, ``"at z_spec = 4.467"`` or ``"z = 4.66"``.
+    """
+    g = fit.get("fixed")
+    if g is None:
+        return fit, f"z = {fit['z']:.2f}"
+    return {**fit, **g}, f"at z_spec = {g['z']:.3f}"
 
 
 def catalog_miri(cat: Table, k: int, bands: list[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -508,7 +523,7 @@ def style(ax: Axes) -> None:
 def overview_page(eazy_fits: dict[int, dict], ids: list[int], titles: list[str], notes: list[tuple[str, ...]],
                   path: Path, suptitle: str, left_out: dict[int, tuple[np.ndarray, np.ndarray]] | None = None, *,
                   label: str = "with MIRI", draw_fit: bool = True, overlay: str | None = None) -> None:
-    """A page of SED panels, four to a row: photometry and the EAZY fit.
+    """A page of SED panels, four to a row: photometry and the EAZY fit (at z_spec where there is one).
 
     Args:
         eazy_fits: :func:`extract_fits` output.
@@ -538,15 +553,16 @@ def overview_page(eazy_fits: dict[int, dict], ids: list[int], titles: list[str],
         with np.errstate(invalid="ignore", divide="ignore"):
             ok = fit["ok"] & np.isfinite(flux) & (err > 0)
             if draw_fit:
-                ax.plot(fit["wave"], fit["flux"], color=INK_2, linewidth=0.8, zorder=1,
-                        label=f"EAZY, z = {fit['z']:.2f}")
-                ax.scatter(wave[ok], fit["model"][ok], s=22, facecolor="none", edgecolor=INK_2, linewidth=0.8,
+                shown, where = shown_fit(fit)
+                ax.plot(shown["wave"], shown["flux"], color=INK_2, linewidth=0.8, zorder=1, label=f"EAZY, {where}")
+                ax.scatter(wave[ok], shown["model"][ok], s=22, facecolor="none", edgecolor=INK_2, linewidth=0.8,
                            zorder=2)
             if overlay is not None and overlay in eazy_fits[sid]:
-                other = eazy_fits[sid][overlay]
+                other, where = shown_fit(eazy_fits[sid][overlay])
                 ax.plot(other["wave"], other["flux"], color=PURPLE, linewidth=0.9, linestyle=(0, (4, 2)),
-                        zorder=1.5, label=f"{overlay}, z = {other['z']:.2f}")
-                note = (*note, f"{overlay}: z = {other['z']:.2f}")
+                        zorder=1.5, label=f"{overlay}, {where}")
+                if "fixed" not in eazy_fits[sid][overlay]:
+                    note = (*note, f"{overlay}: z = {other['z']:.2f}")
                 ax.legend(frameon=False, fontsize=6.5, labelcolor=INK_2, loc="lower right")
             for sel, color, name in ((ok & ~is_miri, BLUE, "HST, NIRCam"), (ok & is_miri, ORANGE, "MIRI")):
                 det = sel & (flux / err > 2)
@@ -1005,13 +1021,9 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
     ax.set_facecolor(SURFACE)
     names = {setup.release: f"EAZY {setup.release}", setup.new: f"EAZY {setup.eazy_run} {setup.new}"}
     for label, color in ((setup.release, BLUE), (setup.new, ORANGE)):
-        f = fit[label]
+        f, where = shown_fit(fit[label])          # with a z_spec, the fit there only; p(z) keeps the photo-z
         ax.plot(f["wave"], f["flux"], color=color, linewidth=1.0, alpha=0.85,
-                label=f"{names[label]}: z = {f['z']:.2f}, chi2 = {f['chi2']:.0f} ({f['nband']} bands)")
-        g = f.get("fixed")
-        if g is not None:
-            ax.plot(g["wave"], g["flux"], color=color, linewidth=0.9, linestyle=(0, (4, 2)), alpha=0.9,
-                    label=f"{names[label]} at z_spec = {g['z']:.3f}")
+                label=f"{names[label]} {where}, chi2 = {f['chi2']:.0f} ({f['nband']} bands)")
     phot = fit[setup.new]
     wave = phot["pivot"]
     is_miri = np.array([b in MIRI_FILTERS for b in phot["band"]])

@@ -107,6 +107,12 @@ python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --o
   into `targets.json`; more only on request (`--per-class`, or `--ids` on later steps).
   `lrds` stays empty unless `--lrds <table with ra, dec>` is given. Spectroscopic redshifts
   are the catalog's `z_spec` where positive.
+- **With a z_spec, every SED fit on the pages is drawn at z_spec only** (Ivo, 2026-12-10):
+  `fits` refits each run there from the saved h5 (`show_fit(zshow=z_spec)`, template
+  coefficients at fixed z, no new photo-z run) and `shown_fit` picks that fit, with its
+  model band fluxes and chi2. No SED is drawn at the photo-z of such a source; the p(z)
+  panel and the panel text keep the photo-z of both runs. A run whose photo-z failed
+  (`z_phot = -1`, chi2 minimum on the grid edge, e.g. extreme LRDs) still gets its SED.
 - `fits` and `residuals` load both full EAZY runs (`eazy.hdf5.initialize_from_hdf5`
   refits every object at z_best, and the chi2 grid of a 350k-object field is over 1 GB):
   run them where eazy-py and the h5 files are, on a compute node for a full field.

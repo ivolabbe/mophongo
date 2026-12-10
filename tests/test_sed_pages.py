@@ -232,8 +232,17 @@ def _fit(z: float, scale: float, fixed: bool = False) -> dict:
            "band": BANDS, "pivot": PIVOT, "fnu": scale * PIVOT ** 0.5 * 1.05, "efnu": 0.05 * scale * PIVOT ** 0.5,
            "ok": np.array([True, True, True, False])}
     if fixed:
-        fit["fixed"] = {"z": 3.0, "wave": wave, "flux": 0.8 * scale * wave ** 0.5}
+        fit["fixed"] = {"z": 3.0, "wave": wave, "flux": 0.8 * scale * wave ** 0.5,
+                        "model": 0.8 * scale * PIVOT ** 0.5, "chi2": 30.0}
     return fit
+
+
+def test_a_source_with_z_spec_is_drawn_at_z_spec_only() -> None:
+    shown, where = sp.shown_fit(_fit(2.0, 1.0, fixed=True))
+    assert where == "at z_spec = 3.000" and shown["chi2"] == 30.0
+    assert np.allclose(shown["flux"], 0.8 * shown["wave"] ** 0.5) and np.allclose(shown["model"], 0.8 * PIVOT ** 0.5)
+    shown, where = sp.shown_fit(_fit(2.0, 1.0))
+    assert where == "z = 2.00" and shown["chi2"] == 12.0
 
 
 @pytest.fixture

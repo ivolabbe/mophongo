@@ -7,9 +7,11 @@ This file tracks future desired features, checks, and investigations.
   `examples/uncovered/a2744_f770w` the 12 most concentrated F444W sources
   have a median data-minus-model offset of 0.85 px (34 mas) against 0.135 px
   for the rest, in varied directions. F444W median epoch 2022-11, F770W 2025-11
-  (3.0 yr), so ~11 mas/yr: halo stars missed by `flag_star`. 26712 moved
-  ~0.1-0.2" and got almost no flux. Their F770W fluxes and their neighbors'
-  are biased. Options: flag point sources with large offsets; give point
+  (3.0 yr), so ~11 mas/yr: halo stars missed by `flag_star`. Their F770W
+  fluxes and their neighbors' are biased. Not 26712 (next to 26709): it
+  sits on a cluster galaxy the F770W bcgsub mosaic subtracted at a shifted
+  position (bcgmodel peak 260 sky rms; bcgsub -35 to +43 rms within 0.5"),
+  so its dipole is in the input image. Options: flag point sources with large offsets; give point
   sources a free per-source shift (wider than the scene shift); or fit
   stars with a proper-motion-corrected position. Check on the full field
   and in the other MIRI bands first.

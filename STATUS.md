@@ -34,7 +34,8 @@ This file records completed implementations, validation runs, and the current wo
     aperture at the fitted position, target (yellow) and nearest-neighbor ids
     on the seg panel, panel labels 15 -> 18 px. `annotate=False` keeps the
     pixel-for-pixel IDL render. Test `test_diagnose_subphot_annotations`;
-    docs figure replaced (UNCOVER F770W id 26709). Full suite 613 passed.
+    docs figure replaced (UNCOVER F770W id 29023; the first choice, 26709,
+    sat next to a bcgsub artifact). Full suite 613 passed.
 - [ ] Photo-z with the mophongo MIRI bands, MINERVA (2026-12-07, in progress).
   * `src/mophongo/photoz.py`: `EazySetup` reads a release EAzY run's own
     `.param`/`.translate`/`.zeropoint`, `with_bands` adds the MIRI totals at

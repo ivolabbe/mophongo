@@ -190,13 +190,14 @@ comparison against IDL PNGs of the same source.
 :width: 100%
 :alt: Six-panel diagnose_subphot diagnostic with crosshairs, aperture circle and segment ids: low-resolution image, high-resolution stamp, segmentation map, model, residual, and neighbor-cleaned image.
 
-`diagnose_subphot` output for UNCOVER source 26709 in F770W. The source sits
-inside its dashed aperture (0.82 arcsec diameter) in every panel, and its residual
-(`res`) is consistent with noise. The segmentation panel names it and its
-neighbors; the neighbor to the lower right (a compact source with a stellar
-template) leaves a dipole residual, the signature of a position mismatch
-between the two bands; the `clean` panel subtracts only the neighbor models,
-so that residual stays in it.
+`diagnose_subphot` output for UNCOVER source 29023 in F770W (flux/err 37).
+The crosshairs mark the catalog position and the dashed circle the 1.4 arcsec
+aperture the photometry used. The `seg` panel names the source (yellow) and
+its nearest neighbors. The `model` panel holds every fitted template in the
+stamp, including the bright edge-on galaxy at the top; the residual (`res`)
+is at the noise level (its sum inside the aperture is 0.2 times the
+empty-aperture noise), and the `clean` panel, the image minus the neighbor
+models, leaves the source alone in its aperture.
 ```
 
 It requires a completed run, and the fitting grid must match the reference

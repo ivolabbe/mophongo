@@ -1235,6 +1235,90 @@ def _fptv_panel(
     return np.repeat(np.repeat(out, os, axis=0), os, axis=1)
 
 
+def _subphot_overlays(
+    rgb: "Image.Image",
+    *,
+    size: int,
+    os: int,
+    src_xy: tuple[float, float],
+    ap_xy: tuple[float, float],
+    r_ap: float,
+    source_id: int,
+    neighbors: list[tuple[int, float, float]],
+) -> "Image.Image":
+    """Crosshairs, aperture circle and segment ids on a 2x3 subphot canvas.
+
+    Positions are stamp pixel coordinates (origin at the stamp's lower-left
+    pixel centre, as in the arrays before the display flip); ``os`` is the
+    display zoom. Each panel gets its own layer, so nothing spills into the
+    next panel.
+
+    Args:
+        rgb: The rendered canvas, ``(2*os*size, 3*os*size)`` RGB.
+        size: Stamp side in pixels.
+        os: Display zoom factor.
+        src_xy: Source (catalog) position, where the crosshairs point.
+        ap_xy: Aperture centre, the fitted position the photometry used.
+        r_ap: Aperture radius in stamp pixels.
+        source_id: Id written in yellow on the seg panel.
+        neighbors: ``(id, x, y)`` of the sources to label on the seg panel,
+            the source itself included; drawn only inside the stamp.
+
+    Returns:
+        The annotated canvas as RGB.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    t2 = os * size
+
+    def disp(x: float, y: float) -> tuple[float, float]:
+        # stamp pixel centre -> PIL pixel coordinate in a flipped, zoomed panel
+        return os * (x + 0.5) - 0.5, t2 - os * (y + 0.5) - 0.5
+
+    cross = (90, 230, 255, 255)
+    circle = (255, 70, 70, 140)  # alpha 140: half opaque
+    layer = Image.new("RGBA", (t2, t2), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    ax, ay = disp(*ap_xy)
+    ra = os * float(r_ap)
+    if np.isfinite(ra) and ra > 0:
+        box = (ax - ra, ay - ra, ax + ra, ay + ra)
+        for start in range(0, 360, 15):  # 24 dashes, 9 deg drawn and 6 deg open
+            draw.arc(box, start, start + 9, fill=circle, width=2)
+    sx, sy = disp(*src_xy)
+    gap = max(ra + 3.0, 6.0) if np.isfinite(ra) else 6.0
+    arm = max(0.12 * t2, 8.0)
+    draw.line((sx - gap - arm, sy, sx - gap, sy), fill=cross, width=2)  # left arm
+    draw.line((sx, sy - gap - arm, sx, sy - gap), fill=cross, width=2)  # top arm
+
+    try:
+        import matplotlib
+
+        font = ImageFont.truetype(
+            str(Path(matplotlib.get_data_path()) / "fonts/ttf/DejaVuSans-Bold.ttf"), 12
+        )
+    except Exception:
+        font = ImageFont.load_default()
+    seg_layer = layer.copy()
+    sdraw = ImageDraw.Draw(seg_layer)
+    # the source's own id last, so a crowded neighbor label never covers it
+    for sid, x, y in sorted(neighbors, key=lambda n: int(n[0]) == int(source_id)):
+        if not (0 <= x < size and 0 <= y < size):
+            continue
+        fill = (255, 230, 0, 255) if int(sid) == int(source_id) else (255, 255, 255, 255)
+        try:
+            sdraw.text(disp(x, y), str(int(sid)), fill=fill, font=font, anchor="mm",
+                       stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        except (TypeError, ValueError):
+            sdraw.text(disp(x, y), str(int(sid)), fill=fill, font=font)
+
+    out = rgb.convert("RGBA")
+    for i in range(6):
+        r, c = divmod(i, 3)
+        out.alpha_composite(seg_layer if i == 2 else layer, dest=(c * t2, r * t2))
+    return out.convert("RGB")
+
+
 @dataclass
 class SceneRefit:
     """One scene solved once or twice, and the comparison between the two.
@@ -7004,6 +7088,7 @@ class Pipeline:
         sys_err: float = 0.02,
         photbin: int = 1,
         raper: float | None = None,
+        annotate: bool = True,
         save: str | os.PathLike | None = None,
     ) -> np.ndarray:
         """IDL subphot-style 6-panel diagnostic (img/tmpl/seg/model/res/clean).
@@ -7039,6 +7124,13 @@ class Pipeline:
                 photometry-based panels (IDL ``photbin``).
             raper: Aperture radius in pixels for the rms block size ``na``;
                 default from the fit configuration.
+            annotate: Draw the overlays the IDL diagnostic does not have: on
+                every panel, one-sided open crosshairs (left and top arms) on
+                the catalog position and a half-opaque dashed circle of the
+                aperture the photometry used (``aper_<ifilt>``, centered on
+                the fitted position; ``raper`` when the column is absent); on
+                the ``seg`` panel, the ids of the source and its nearest
+                neighbors. ``False`` gives the pixel-for-pixel legacy render.
             save: Optional PNG output path.
 
         Returns:
@@ -7067,16 +7159,21 @@ class Pipeline:
             ]
             if not own:
                 raise KeyError(f"source id {source_id} not found in fitted templates")
+            shift_xy = tuple(float(v) for v in own[0].shifted[:2])
         else:
             # resumed session: rebuild this source's convolved template and
             # apply the saved fitted shift/flux from the template table
             templates = None
             _, _, final = self._rebuild_source_stage_templates(source_id, ifilt=ifilt)
             flux = None
+            shift_xy = (0.0, 0.0)
             ttab = getattr(self, "template_table", None)
             if ttab is not None:
                 rows = ttab[np.asarray(ttab["id_parent"], dtype=int) == int(source_id)]
                 if len(rows):
+                    # the table holds the in-session template's `shifted`, so
+                    # the overlay lands where the in-session render puts it
+                    shift_xy = (float(rows["dx"][0]), float(rows["dy"][0]))
                     final.to_shift[:] = [float(rows["dx"][0]), float(rows["dy"][0])]
                     Templates.apply_template_shifts([final])
                     flux = float(np.sum(rows["flux"]))
@@ -7199,7 +7296,7 @@ class Pipeline:
 
             font = ImageFont.truetype(
                 str(Path(matplotlib.get_data_path()) / "fonts/ttf/DejaVuSans-Bold.ttf"),
-                15,
+                18,
             )
         except Exception:
             font = ImageFont.load_default()
@@ -7212,9 +7309,40 @@ class Pipeline:
                 except (TypeError, ValueError):
                     draw.text((xy[0], xy[1] - 12), lab, fill=(255, 255, 255), font=font)
 
+        if annotate:
+            r_ap = self._subphot_aperture_radius_pix(source_id, ifilt, float(raper))
+            neighbors = [(sid, x - x1, y - y1) for sid, x, y in order[:6]]
+            rgb = _subphot_overlays(
+                rgb, size=size, os=2,
+                src_xy=(xc_full - x1, yc_full - y1),
+                ap_xy=(xc_full - x1 + shift_xy[0], yc_full - y1 + shift_xy[1]),
+                r_ap=r_ap, source_id=int(source_id), neighbors=neighbors,
+            )
+
         if save is not None:
             rgb.save(save)
         return np.asarray(rgb)
+
+    def _subphot_aperture_radius_pix(self, source_id: int, ifilt: int, r_default: float) -> float:
+        """Radius in fit-grid pixels of the aperture the photometry used for ``source_id``.
+
+        Read from the ``aper_<ifilt>`` column (diameter in arcsec, the larger of
+        the catalog and encircled-energy apertures); ``r_default`` when the
+        column, the value or the pixel scale is missing.
+        """
+        col = f"aper_{ifilt}"
+        table = getattr(self, "table", None)
+        if table is None or col not in table.colnames:
+            return r_default
+        ids = np.asarray(table["id"], dtype=int)
+        idx = np.flatnonzero(ids == int(source_id))
+        pscale = self._pixel_scale_arcsec(self.wcs[ifilt] if self.wcs is not None else None)
+        if idx.size == 0 or not pscale or not np.isfinite(pscale) or pscale <= 0:
+            return r_default
+        diam = float(table[col][int(idx[0])])
+        if not np.isfinite(diam) or diam <= 0:
+            return r_default
+        return 0.5 * diam / float(pscale)
 
     def plot_result(
         self,

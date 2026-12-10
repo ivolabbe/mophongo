@@ -117,3 +117,40 @@ def test_template_fit_table_and_resumed_render(fitted_pipeline, tmp_path):
     clean_run = img_run[t2:, 2 * t2 :].astype(float)
     clean_res = img_res[t2:, 2 * t2 :].astype(float)
     assert np.mean(np.abs(clean_res - clean_run)) < 2.0
+
+
+def test_diagnose_subphot_annotations(fitted_pipeline):
+    """Crosshairs, aperture circle and segment ids are drawn only with annotate."""
+    pipe = fitted_pipeline
+    sid = int(pipe.table["id"][0])
+    size = 41
+    t2 = 2 * size
+    plain = pipe.diagnose_subphot(sid, size=size, annotate=False)
+    marked = pipe.diagnose_subphot(sid, size=size)
+
+    def colored(a: np.ndarray) -> np.ndarray:
+        a = a.astype(int)
+        return (np.abs(a[..., 0] - a[..., 1]) > 30) | (np.abs(a[..., 1] - a[..., 2]) > 30)
+
+    # the legacy render is pure grayscale
+    assert not colored(plain).any()
+    # every panel carries a colored overlay, and only overlay pixels changed
+    for r in range(2):
+        for c in range(3):
+            assert colored(marked[r * t2:(r + 1) * t2, c * t2:(c + 1) * t2]).any()
+    changed = np.any(marked != plain, axis=-1)
+    assert changed.mean() < 0.1
+
+    # the left crosshair arm sits on the source row, left of the source
+    x1 = int(np.clip(round(pipe._source_position(sid)[0] - (size - 1) / 2.0), 0, 121 - size))
+    y1 = int(np.clip(round(pipe._source_position(sid)[1] - (size - 1) / 2.0), 0, 121 - size))
+    xs, ys = pipe._source_position(sid)
+    row = int(round(t2 - 2 * (ys - y1 + 0.5) - 0.5))
+    left = int(round(2 * (xs - x1 + 0.5) - 0.5))
+    arm = marked[row, max(left - 40, 0):left, :].astype(int)
+    assert np.any((arm[:, 2] > 200) & (arm[:, 0] < 150))  # cyan arm pixels
+
+    # the seg panel labels the source id in yellow
+    seg = marked[:t2, 2 * t2:3 * t2].astype(int)
+    yellow = (seg[..., 0] > 200) & (seg[..., 1] > 180) & (seg[..., 2] < 80)
+    assert yellow.sum() > 5

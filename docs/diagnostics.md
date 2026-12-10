@@ -29,8 +29,8 @@ above shows one cell of (see {doc}`outputs`):
   segmentation map to do it, so a full field is decimated for display.
 - `<name>_scene_blobs.png` draws each *scene* as the convex hull of its
   templates, labelled with its id in grey. It answers "where are the scenes,
-  how big did they get, and which one is number 87". Being pure vector — no
-  raster, no decimation — its cost is the scene count rather than the field
+  how big did they get, and which one is number 87". Being pure vector (no
+  raster, no decimation), its cost is the scene count rather than the field
   size, and scenes are drawn largest first so a compact scene sitting inside a
   sprawling one is still visible. Scenes too small to hold a number are drawn
   but left unlabelled; on a real partition most scenes are small, and
@@ -60,9 +60,9 @@ stamps and cutouts for a grid share one source-centered window (set by
 directly. Image 0 is the high-resolution detection image, so the fitted-band
 index `ifilt` is 1-based, as everywhere else in the pipeline.
 
-Every helper on this page works on a small synthetic run — two Gaussian
+Every helper on this page works on a small synthetic run (two Gaussian
 sources, a `photutils` segmentation map, and an array-based fit as in the
-{doc}`quickstart` — so a `pipe` to experiment with costs a few lines (the
+{doc}`quickstart`), so a `pipe` to experiment with costs a few lines (the
 later examples reuse it):
 
 ```python
@@ -166,27 +166,37 @@ brightest sources by a flux column.
 ### The legacy subphot diagnostic
 
 {meth}`mophongo.pipeline.Pipeline.diagnose_subphot` renders the IDL
-`subphot.pro` six-panel diagnostic (`mkdiag`/`fptv`) for one source. It is a
-pixel-for-pixel port of the legacy code — same panel layout, byte scalings,
+`subphot.pro` six-panel diagnostic (`mkdiag`/`fptv`) for one source. The
+panels are a port of the legacy code (same layout, byte scalings,
 background/rms estimator, circular fit mask, and grayscale segmentation
-coloring — so its output compares one-to-one against IDL PNGs of the same
-source. The panels are the low-resolution stamp, the high-resolution stamp,
-the masked segmentation map, the full best-fit model, the masked
-error-normalized residual, and the neighbor-cleaned image. The stamp size
-(IDL `tsz`) defaults to the source's template footprint; pass the IDL tile
-size via `size` for exact comparisons, and adjust the display stretch with
-`nsig` (the default 3 matches the survey-era `subphot_nsigma=3` runs).
+coloring): the low-resolution stamp, the high-resolution stamp, the masked
+segmentation map, the full best-fit model, the masked error-normalized
+residual, and the neighbor-cleaned image. The stamp size (IDL `tsz`) defaults
+to the source's template footprint; pass the IDL tile size via `size` for
+exact comparisons, and adjust the display stretch with `nsig` (the default 3
+matches the survey-era `subphot_nsigma=3` runs).
+
+Three overlays, which the IDL diagnostic does not have, are drawn by default
+(`annotate=True`): one-sided open crosshairs (a left and a top arm, stopping
+short of the aperture) pointing at the catalog position; a half-opaque dashed
+circle of the aperture the photometry used for this source (the `aper_<i>`
+diameter, centered on the fitted position, so an astrometric shift shows as
+an offset between circle and crosshairs); and, on the segmentation panel, the
+ids of the source (yellow) and its nearest neighbors (white). With
+`annotate=False` the render is the pixel-for-pixel port, for one-to-one
+comparison against IDL PNGs of the same source.
 
 ```{figure} images/subphot_six_panel.png
 :width: 100%
-:alt: Six-panel diagnose_subphot diagnostic: low-resolution image, high-resolution stamp, segmentation map, model, residual, and neighbor-cleaned image.
+:alt: Six-panel diagnose_subphot diagnostic with crosshairs, aperture circle and segment ids: low-resolution image, high-resolution stamp, segmentation map, model, residual, and neighbor-cleaned image.
 
-`diagnose_subphot` output for one source. The low-resolution stamp (`img`)
-resolves into separate sources in the high-resolution stamp (`tmpl`); the
-grayscale segmentation map (`seg`) carries the circular fit mask; the
-best-fit model reproduces both sources, leaving a residual (`res`)
-consistent with noise; the `clean` panel removes the neighbor models so
-only the target source remains.
+`diagnose_subphot` output for UNCOVER source 26709 in F770W. The source sits
+inside its dashed aperture (0.82 arcsec diameter) in every panel, and its residual
+(`res`) is consistent with noise. The segmentation panel names it and its
+neighbors; the neighbor to the lower right (a compact source with a stellar
+template) leaves a dipole residual, the signature of a position mismatch
+between the two bands; the `clean` panel subtracts only the neighbor models,
+so that residual stays in it.
 ```
 
 It requires a completed run, and the fitting grid must match the reference
@@ -280,7 +290,7 @@ as astropy, drizzlepac, and stpsf), captured `warnings.warn` messages, and
 teed stdout/stderr (bare `print` and `tqdm`) all land in the file while the
 console stays unchanged. Each entry starts with a header recording the run
 name, timestamp, Python version, platform, and output directory, and ends
-with the elapsed time — or a `FAILED after <t>s` line if the block raises.
+with the elapsed time, or a `FAILED after <t>s` line if the block raises.
 
 ## From the command line
 
@@ -308,7 +318,7 @@ mophongo config default.json
 
 `config` writes a template to start a new run from. Every `RunConfig`,
 `PsfConfig` and `FitConfig` setting appears with its default value, so the file
-doubles as a listing of what is available without reading the source — the
+doubles as a listing of what is available without reading the source: the
 `fit` block especially, which is an empty dict on `RunConfig` and would
 otherwise say nothing. The nine fields that have no default are input paths and
 a run name, written as `<angle bracket>` placeholders: the file parses, but it
@@ -321,8 +331,8 @@ position, inheriting the orientation and pixel scale of the mosaic the map
 was drizzled onto; the run config beside the map names that mosaic, and
 `--pixel-scale` in arcsec covers the case where there is none (a north-up
 tangent plane). The header carries the region key, the stamp's encircled
-energy, and the map's provenance — PSF pattern, stamp size, broadening,
-kernel method and regularization.
+energy, and the map's provenance (PSF pattern, stamp size, broadening,
+kernel method and regularization).
 
 `stamps` and `diag` restore the run with
 {meth}`~mophongo.pipeline.Pipeline.load_fit`, so they read the mosaics;
@@ -456,8 +466,8 @@ rather than `mophongo.psf`.
 
 ## See also
 
-- {doc}`pipeline` — running the fit and the `Pipeline` constructor.
-- {doc}`outputs` — catalog columns, residual images, and throughput-corrected
+- {doc}`pipeline`: running the fit and the `Pipeline` constructor.
+- {doc}`outputs`: catalog columns, residual images, and throughput-corrected
   total fluxes.
-- {doc}`psf` — PSF construction, `DrizzlePSF`, and matching-kernel methods.
-- {doc}`psf_maps` — spatially varying PSFs via `PSFRegionMap`.
+- {doc}`psf`: PSF construction, `DrizzlePSF`, and matching-kernel methods.
+- {doc}`psf_maps`: spatially varying PSFs via `PSFRegionMap`.

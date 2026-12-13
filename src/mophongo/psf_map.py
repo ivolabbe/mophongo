@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import warnings
 warnings.filterwarnings(
     "ignore",
@@ -262,19 +263,15 @@ class PSFRegionMap:
                 pa_list = ()
                 fid_list = tuple(sorted(frames))
 
-            if geom.geom_type == "MultiPolygon":
-                for part in geom.geoms:
+            # one record per polygon: intersections and differences also return MultiPolygons and
+            # GeometryCollections (polygons plus stray lines or points), whose polygons must not be lost
+            for part in shapely.get_parts(shapely.get_parts(geom)):
+                if part.geom_type == "Polygon" and part.area > 0:
                     records.append({
                         "geometry": part,
                         "frame_list": fid_list,
                         "pa_list": pa_list,
                     })
-            else:
-                records.append({
-                    "geometry": geom,
-                    "frame_list": fid_list,
-                    "pa_list": pa_list,
-                })
 
         gdf = gpd.GeoDataFrame(records, crs=crs)
         group_col = "pa_list" if pa_class is not None else "frame_list"
@@ -524,52 +521,53 @@ class PSFRegionMap:
         return shapely.set_precision(poly, self.snap_tol)
 
     def _merge_slivers(self, gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
-        """Dissolve regions whose area < self._area_min."""
+        """Merge every part smaller than self._area_min into the touching part with which it shares the longest
+        edge, smallest first, repeated until no small part has a neighbor left. A merged part keeps the attributes
+        (psf_key, frame_list) of the part it joins. Then dissolve by psf_key.
+
+        Slivers often border slivers only (dithered exposures leave strips of a few arcsec next to each other), so
+        a single pass would move a sliver into another sliver and leave the result small.
+        """
         if gdf.empty:
             return gdf
 
-        gdf = gdf.copy()
-        gdf["area"] = gdf.geometry.area
-        rtree = STRtree(list(gdf.geometry))
+        gdf = gdf.reset_index(drop=True)
+        parts = list(gdf.geometry)
+        rtree = STRtree(parts)
+        geom = {i: g for i, g in enumerate(parts) if g is not None and not g.is_empty}
+        owner = np.arange(len(parts))                      # part i now belongs to part owner[i]
 
-        small_idx = gdf.query("area < @self._area_min").index
-        for idx in small_idx:
-            poly = gdf.at[idx, "geometry"]
-            if poly is None or poly.is_empty:
+        def find(i: int) -> int:
+            while owner[i] != i:
+                owner[i] = owner[owner[i]]
+                i = owner[i]
+            return i
+
+        heap = [(g.area, i) for i, g in geom.items() if g.area < self._area_min]
+        heapq.heapify(heap)
+        while heap:
+            area, i = heapq.heappop(heap)
+            if i not in geom or geom[i].area != area:          # merged away, or grown since it was queued
                 continue
-            nbrs = [
-                j
-                for j in rtree.query(poly)
-                if (
-                    j != idx
-                    and gdf.at[j, "geometry"] is not None
-                    and not gdf.at[j, "geometry"].is_empty
-                    and poly.touches(gdf.at[j, "geometry"])
-                )
-            ]
+            poly = geom[i]
+            nbrs = {find(int(j)) for j in rtree.query(poly)} - {i}
+            nbrs = [j for j in nbrs if j in geom and poly.touches(geom[j])]
             if not nbrs:
                 continue
-            
-            # Check if poly.boundary is valid before using it
-            if poly.boundary is None:
-                continue
-                
-            # Filter again for safety in lambda
-            nbr = max(
-                nbrs,
-                key=lambda j: (
-                    poly.boundary.intersection(gdf.at[j, "geometry"]).length
-                    if (gdf.at[j, "geometry"] is not None 
-                        and not gdf.at[j, "geometry"].is_empty 
-                        and poly.boundary is not None)
-                    else -1
-                ),
-            )
-            gdf.at[idx, "psf_key"] = gdf.at[nbr, "psf_key"]
+            nbr = max(nbrs, key=lambda j: poly.boundary.intersection(geom[j]).length)
+            merged = geom[nbr].union(poly)
+            if merged.geom_type == "GeometryCollection":         # a union can add stray lines: keep its polygons
+                merged = shapely.union_all([g for g in shapely.get_parts(merged) if g.geom_type == "Polygon"])
+            geom[nbr] = merged
+            owner[i] = nbr
+            del geom[i]
+            if geom[nbr].area < self._area_min:
+                heapq.heappush(heap, (geom[nbr].area, nbr))
 
-        result = gdf.dissolve(by="psf_key", as_index=False, aggfunc="first").drop(
-            columns="area"
-        )
+        keep = sorted(geom)
+        gdf = gdf.loc[keep].copy()
+        gdf["geometry"] = [geom[i] for i in keep]
+        result = gdf.dissolve(by="psf_key", as_index=False, aggfunc="first")
         # Remove non-polygon geometries
         result = result[result.geometry.type.isin(["Polygon", "MultiPolygon"])].reset_index(drop=True)
         return result

@@ -363,6 +363,37 @@ def test_drizzlepsf_grid_image_drizzles_onto_the_nesting_grid(tmp_path):
                                rtol=0, atol=1e-6 * stamp_lo.max())
 
 
+def test_drizzlepsf_grid_image_reaches_the_whole_nesting_grid(tmp_path):
+    """get_psf_radec cuts the stamp grid from the ``grid_image`` pixels, not the mosaic's.
+
+    The detection grid has twice the pixels of the mosaic along each axis. A position in
+    the far corner sits at detection-grid pixels beyond the mosaic array; cutting there
+    from the mosaic array raised NoOverlapError (A2744 F560W trial, 2026-12-14).
+    """
+    lo_wcs, hi_wcs = _make_test_wcs(size=64, pscale=0.08), _make_test_wcs(size=128, pscale=0.04)
+    lo_hdr = lo_wcs.to_header()
+    lo_hdr["KERNEL"], lo_hdr["PIXFRAC"] = "square", 1.0
+    fits.writeto(tmp_path / "lo.fits", np.zeros((64, 64), np.float32), lo_hdr)
+    fits.writeto(tmp_path / "hi.fits", np.zeros((128, 128), np.float32), hi_wcs.to_header())
+    flt_wcs = _make_test_wcs(size=48, pscale=0.11)
+    flt_wcs.expweight = 1.0
+    key = ("synthetic_flt.fits", 1)
+
+    def make(**kw):
+        info = ([key], {key: flt_wcs}, {key: Polygon(flt_wcs.calc_footprint())}, {key: fits.Header()})
+        return DrizzlePSF(driz_image=str(tmp_path / "lo.fits"), info=info,
+                          epsf_obj=_FakeEffectivePSF(), **kw)
+
+    on_lo, on_hi = make(), make(grid_image=str(tmp_path / "hi.fits"))
+    ra, dec = (float(v) for v in lo_wcs.pixel_to_world_values(50.3, 50.3))
+    x_hi, y_hi = on_hi.driz_wcs.world_to_pixel_values(ra, dec)
+    assert min(x_hi, y_hi) > 64 + 16  # no overlap with a 64 x 64 array for a 32-pixel stamp
+    stamp_lo = on_lo.get_psf_radec([(ra, dec)], filter="TEST", size=16)[0]
+    stamp_hi = on_hi.get_psf_radec([(ra, dec)], filter="TEST", size=32)[0]
+    np.testing.assert_allclose(stamp_hi.reshape(16, 2, 16, 2).sum(axis=(1, 3)), stamp_lo,
+                               rtol=0, atol=1e-6 * stamp_lo.max())
+
+
 def test_basis_kernel_fit_preserves_native_flux_ratio_without_normalizing():
     source = np.zeros((9, 9), dtype=float)
     source[4, 4] = 2.0

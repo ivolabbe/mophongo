@@ -2969,11 +2969,13 @@ class DrizzlePSF:
 
         psf_cube: list[np.ndarray] = []
         # Only the cutout WCS is used below: read the mosaic once, not once
-        # per position (a .fits.gz mosaic is decompressed on every read).
+        # per position (a .fits.gz mosaic is decompressed on every read). The
+        # cutout is cut on the output grid, so its pixels must come from that
+        # grid: ``grid_image`` when the stamps go onto another mosaic's grid.
         driz_data = None
         for ra, dec in tqdm(positions, desc="Drizzling PSFs"):
             if driz_data is None:
-                driz_data = fits.getdata(self.driz_image)
+                driz_data = fits.getdata(self.grid_image or self.driz_image)
             cutout = self.get_driz_cutout(
                 ra,
                 dec,

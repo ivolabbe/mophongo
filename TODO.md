@@ -2,6 +2,19 @@
 
 This file tracks future desired features, checks, and investigations.
 
+- [ ] Matching kernels carry a shift (found 2026-12-13, `STATUS.md` "Lo-res
+  PSFs drizzled onto the detection grid"). Each band's stamp is drizzled at
+  its own region centroid, so the PSF sits off the stamp center by that
+  position's sub-pixel phase, and `build_kernels` matches without
+  recentering: every kernel moves its templates by the phase difference.
+  A2744 F560W trial: 22 mas median, 52 mas max with both bands on 0.04" (34
+  and 80 mas with MIRI on 0.08"). The astrometry fit (poly order 0) cannot
+  absorb a shift that changes from region to region. Trial fix (main checkout
+  `scratch/lo_psf_grid/v1/`, run `snap`): drizzle at the nearest pixel corner
+  of the detection grid, so even stamps are centered in both bands. Kernel
+  shift 5 mas median (max 14); against the 0.04" run, `flux_1_total` +0.07%
+  (S/N > 20) and +0.40% (S/N > 50), est3 +0.03% and +0.13%, residual chi^2
+  -0.03%.
 - [ ] Moving point sources in the UNCOVER F770W fit (2026-12-10; analysis in
   `scratch/uncover/dipoles/v1/`). In the trial patch of
   `examples/uncovered/a2744_f770w` the 12 most concentrated F444W sources

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import astropy.units as u
 import numpy as np
 import pytest
 import requests
+from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -17,6 +19,35 @@ from astropy.wcs import WCS
 from mophongo import sed_pages as sp
 
 RA0, DEC0 = 34.40, -5.20
+
+
+# --------------------------------------------------------------------------- inputs of any survey
+
+
+def test_requested_ids_join_their_own_class_once() -> None:
+    chosen = {"red": [5, 7], "z9": [9]}
+    out = sp.add_requested(chosen, [7, 11, 3])
+    assert out == {"red": [5, 7], "z9": [9], sp.REQUESTED: [11, 3]}
+    assert sp.add_requested(out, [3, 12])[sp.REQUESTED] == [11, 3, 12]
+    assert chosen == {"red": [5, 7], "z9": [9]}                 # the input is not changed
+    assert sp.class_title(sp.REQUESTED)
+
+
+@pytest.mark.parametrize("name, survey", [
+    ("MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI_mMIRI_v0.1.fits", "MINERVA UDS"),
+    ("UNCOVER_v5.5-setC_LW_SUPER_CATALOG_mMIRI_v0.5.fits", "UNCOVER"),
+])
+def test_survey_name_from_the_catalog_file(name: str, survey: str) -> None:
+    assert sp.survey_name(Path("/data") / name) == survey
+
+
+def test_band_configs_take_the_run_named_after_the_band() -> None:
+    names = {Path("uds_f770w.json"): "uds_f770w", Path("uds_f770w_trial.json"): "uds_f770w_trial",
+             Path("uds_f1280w.json"): "uds_f1280w", Path("a.json"): "uds_f444w"}
+    assert sp.band_configs(names, ("f770w", "f1280w", "f1800w")) == {
+        "f770w": Path("uds_f770w.json"), "f1280w": Path("uds_f1280w.json")}
+    with pytest.raises(ValueError, match="two run configs"):
+        sp.band_configs(names | {Path("cosmos_f770w.json"): "cosmos_f770w"}, ("f770w",))
 
 
 # --------------------------------------------------------------------------- selection
@@ -168,6 +199,33 @@ def test_stamp_is_centered_on_the_position(tmp_path: Path) -> None:
     assert np.isnan(edge[:, :12]).all() and np.isfinite(edge[:, 12:]).all()
 
 
+def test_extent_puts_the_position_at_the_origin(tmp_path: Path) -> None:
+    # a point 0.3 pixel east and 0.4 pixel north of a bright pixel: the cutout centers on the nearest whole
+    # pixel, so a symmetric extent would draw the bright pixel at (0, 0) instead of 0.3 pixel west, 0.4 south
+    scale = 0.08
+    wcs = _wcs(scale, (100.5, 100.5))
+    image = np.zeros((200, 200), np.float32)
+    image[80, 120] = 7.0
+    fits.writeto(tmp_path / "stamp.fits", image, wcs.to_header())
+    ra, dec = (float(v) for v in wcs.all_pix2world(119.7, 80.4, 0))
+    center = SkyCoord(ra * u.deg, dec * u.deg)
+    item = sp.stamp(tmp_path / "stamp.fits", center)
+    e = sp.extent(item, center)
+    ny, nx = item[0].shape
+    iy, ix = np.unravel_index(np.nanargmax(item[0]), item[0].shape)
+    east = e[0] + (ix + 0.5) * (e[1] - e[0]) / nx
+    north = e[2] + (iy + 0.5) * (e[3] - e[2]) / ny
+    assert np.allclose((east, north), (-0.3 * scale, -0.4 * scale), atol=1e-6)
+
+
+def test_flam_of_one_microjansky_at_one_micron() -> None:
+    expect = (1 * u.uJy).to_value(1e-20 * u.erg / u.s / u.cm**2 / u.AA, equivalencies=u.spectral_density(1 * u.um))
+    assert np.isclose(sp.in_unit(1.0, 1.0, "flam"), expect) and np.isclose(expect, 29.9792458)
+    assert sp.in_unit(2.0, 3.0, "fnu") == 3.0
+    with pytest.raises(ValueError):
+        sp.in_unit(1.0, 1.0, "lnu")
+
+
 def test_binned_stamp_matches_the_stamp_of_the_binned_image(tmp_path: Path) -> None:
     # a residual on a 40 mas grid whose 2 x 2 blocks from its first pixel are the 80 mas pixels
     crpix_hi = (200.5, 150.5)
@@ -280,7 +338,8 @@ def test_summary_page_renders(tmp_path: Path, eazy_fits: dict[int, dict]) -> Non
     sp.cut_stamps(tmp_path / "seg.fits", "seg", "lw", pos, stamps)
     sp.cut_stamps(tmp_path / "nircam.fits", "dja", "f444w", pos, stamps)
     setup = sp.PageSetup(survey="TEST", miri_version="v0", eazy_run="v1", mophongo_run="run0", stamps=stamps,
-                         hst=("f814w",), nircam=("f150w", "f444w"), miri=("f770w", "f1500w"))
+                         hst=("f814w",), nircam=("f150w", "f444w"), miri=("f770w", "f1500w"),
+                         catalog="TEST_mMIRI_v0", lines=(("line", 1.0),))
     path = tmp_path / "red" / "01_1_summary.png"
     sp.summary_page(1, "red", 1, cat, 0, eazy_fits[1], release, zout, 3.0, setup, path, z_origin="catalog")
     assert path.stat().st_size > 50_000
@@ -300,3 +359,24 @@ def test_run_diagnostics_render(tmp_path: Path, tables: tuple[Table, Table, Tabl
     q = sp.quantities(cat, zout, release)
     lines = sp.photoz_comparison(q, np.asarray(cat["use_phot"]) == 1, tmp_path / "photoz.png")
     assert lines[0] == "## Redshifts" and (tmp_path / "photoz.png").stat().st_size > 10_000
+
+
+def test_load_run_reads_a_relative_h5_from_the_callers_directory(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """A relative h5 path belongs to the caller's directory, not to workdir (2026-12-12: alma_eazy/alma_eazy/...)."""
+    import sys
+    import types
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "x.h5").touch()
+    opened: dict[str, Path] = {}
+    hdf5 = types.ModuleType("eazy.hdf5")
+    hdf5.initialize_from_hdf5 = lambda path, verbose: opened.update(path=Path(path), cwd=Path.cwd())
+    eazy = types.ModuleType("eazy")
+    eazy.hdf5 = hdf5
+    monkeypatch.setitem(sys.modules, "eazy", eazy)
+    monkeypatch.setitem(sys.modules, "eazy.hdf5", hdf5)
+    monkeypatch.chdir(tmp_path)
+    sp.load_run(Path("run/x.h5"), Path("run"))
+    assert opened["path"] == (tmp_path / "run" / "x.h5").resolve()
+    assert opened["cwd"] == (tmp_path / "run").resolve()

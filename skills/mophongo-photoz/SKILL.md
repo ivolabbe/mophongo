@@ -69,7 +69,13 @@ ZPiter zout and h5 only), so `--release-zout` takes the staged file name there.
 `use_phot` objects: n 1967, median |dz|/(1+z) 0, 95th percentile 2.2e-7, none above 0.02
 (eazy 0.8.6 against her 0.8.5). The control on OzStar (NIRCam bands of the UDS mMIRI v0.1
 catalog against the release `n3.0_v1.2` ZPiter zout): n 1980, median 0, 95th percentile
-1.5e-7, none above 0.02.
+1.5e-7, none above 0.02. EGS (mMIRI v0.1 on `n2.0_m2.1_v1.3.1` against the release `n2.0_v1.3`
+zout, 2026-12-12): n 1972, median 1.6e-8, 95th percentile 1.1e-6, but 32 (1.6%) above 0.02. All
+32 are objects whose NIRCam/HST photometry changed between the catalogs: `n2.0_v1.3` stores masked
+fluxes as `f_<band>.mask` columns and the release EAzY run fitted the masked values; `v1.3.1`
+(the wMIRI base) has them as NaN (49,976 band values in 21,417 objects, 4.1%; nothing else
+differs). The setup itself reproduces the release, and a release-vs-mMIRI difference for such an
+object is partly this, not MIRI.
 
 ## Outputs in `--out`
 
@@ -89,18 +95,36 @@ a new `--out`, never a renamed file.
 Ported from the UNCOVER MIRI diagnostics (`eazy/diagnostics.py`, `objects/v2/`). Library:
 `src/mophongo/sed_pages.py` (`select_classes`, `extract_fits`, `overview_page`,
 `photoz_comparison`, `residual_page`, `cut_stamps`, `fetch_cutout`, `summary_page`); driver:
-`examples/minerva/sed_pages.py`, one subcommand per step, all reading and writing `--out`
-(a version directory):
+`examples/sed_pages.py`, one subcommand per step, all reading and writing `--out`
+(a version directory). **Any survey** (since 2026-12-11): an aperpy NIRCam catalog with the
+mophongo MIRI columns added (MINERVA UDS, COSMOS, EGS; UNCOVER), its EAZY run with MIRI, the
+release EAZY run, and the mophongo run configs. Nothing in the driver names a survey:
 
 ```bash
-cd examples/minerva
-python sed_pages.py select   --catalog <mMIRI> --zout <new zout> --release-zout <zout> --out <dir>
-python sed_pages.py fits     --catalog <mMIRI> --h5 <new h5> --release-h5 <h5> --out <dir>
-python sed_pages.py stamps   --catalog <mMIRI> --run-dir <run>/uds --out <dir>
-python sed_pages.py dja      --catalog <mMIRI> --out <dir>
-python sed_pages.py overview --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
-python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
+python examples/sed_pages.py select   --catalog <mMIRI> --zout <new zout> --release-zout <zout> --out <dir>
+python examples/sed_pages.py fits     --catalog <mMIRI> --h5 <new h5> --release-h5 <h5> --out <dir>
+python examples/sed_pages.py stamps   --catalog <mMIRI> --configs <run>/config --out <dir>
+python examples/sed_pages.py dja      --catalog <mMIRI> --out <dir>
+python examples/sed_pages.py overview --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
+python examples/sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
 ```
+
+- **One source by id, no `select`:** give `--ids <id> ...` to `fits`, `stamps`, `dja` and
+  `pages`. Ids that no class holds join the class `requested` in `targets.json` (created if
+  need be; a later `select` keeps them); the page is `requested/<NN>_<id>_summary.png`.
+- `--configs`: the run configs (files, a directory of them, or a glob such as
+  `run1/config/uds_*_ozstar.json`). The run named `<field>_<band>` is that band's
+  (`uds_f770w_trial` is not); two runs of one band stop the step. From it `stamps` cuts
+  `sci_lo` (the image fitted), `segmap`, and the residual `<out_dir>/<name>_residual.fits`
+  (`--run-dir <dir>` reads `<dir>/<name>/` instead, for a run that moved).
+- Where mophongo fitted another image than the observed one (UNCOVER: bCG-subtracted
+  mosaics), give the observed mosaics with `--observed f770w=<path> ...` to `stamps` and
+  `pages`, and `--fitted-label bCG-subtracted`: the band stamps then show the mosaics as
+  observed, the model and residual panels the fitted image (stamp kind `miri_fit`).
+- Page titles: `--survey` (default: the catalog file name up to its first underscore,
+  `MINERVA-UDS_...` -> "MINERVA UDS", `UNCOVER_...` -> "UNCOVER"), `--miri-version` and
+  `--mophongo-run` (default: catalog header `MIRIVER`, `MIRIRUN`), `--eazy-run` (default:
+  the directory of `--zout`).
 
 - Classes (`CLASSES`): `stars`, `red` (red F444W-F770W), `red_flagged`, `z9`, `lrds`,
   `highz`, `quiescent` (UVJ). `select` takes the first `--per-class` (default **5**) of each
@@ -116,24 +140,27 @@ python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --o
 - `fits` and `residuals` load both full EAZY runs (`eazy.hdf5.initialize_from_hdf5`
   refits every object at z_best, and the chi2 grid of a 350k-object field is over 1 GB):
   run them where eazy-py and the h5 files are, on a compute node for a full field.
-- **macOS: call eazy only from a script with `if __name__ == "__main__":`** (both drivers
-  have one). eazy fits through `mp.Pool`, and macOS spawns workers by re-importing the
+- **macOS: call eazy only from a script with `if __name__ == "__main__":`** (`run_eazy.py`
+  and `sed_pages.py` have one). eazy fits through `mp.Pool`, and macOS spawns workers by re-importing the
   main script: without the guard each worker reruns the top level, dies, and is replaced,
   and the job hangs with no output (a top-level `extract_fits` check ran 4.5 h on
   2026-12-07). Linux (OzStar) forks and is not affected.
 - `dja` fetches HST and NIRCam cutouts over HTTP from the DJA cutout service: laptop or
-  OzStar login node only (compute nodes have no internet). `stamps` cuts the MIRI mosaic,
-  the mophongo residual (`<field>_<band>/<field>_<band>_residual.fits` in `--run-dir`) and
-  the segmentation map named by the band configs of `--site`.
+  OzStar login node only (compute nodes have no internet); copy `cutouts/dja_*` to the
+  `--out` where `pages` runs. The service has no cutouts of some bands (UDS: f775w,
+  f850lp, f098m, f105w, f335m, f430m, f480m on 2026-12-11); those stamps are empty.
 - Outputs: `sed_<class>.png`, `photoz_comparison.png`, `diagnostics.md`,
   `miri_fit_residuals.png/.csv`, and `<class>/<NN>_<id>_summary.png` (NN is the panel on
   `sed_<class>.png`).
 
 **Validated (2026-12-07):** `select` reproduces the UNCOVER red lists exactly and in order
 (67 + 119 sources) when given UNCOVER's spectroscopic redshifts; `select`, `stamps` and `dja`
-run on the UDS `_wMIRI` catalog; `tests/test_sed_pages.py` (12 tests). **Not yet validated:**
-`fits` against the UNCOVER `objects/v2/eazy_fits.pkl` (the local check on two UNCOVER ids
-hung: its script had no main guard, see above), and `overview` and `pages` end to end on a real EAZY run.
+run on the UDS `_wMIRI` catalog. **2026-12-11:** `fits`, `stamps` and `pages` end to end on
+OzStar for UDS sources by id (mMIRI v0.1 of Alma's run1, its EAZY run and the release ZPiter
+run; about 8 min for one source, most of it loading the two h5 files); the generic driver's
+page equals the MINERVA driver's pixel for pixel; `tests/test_sed_pages.py` (19 tests).
+**Not yet validated:** `fits` against the UNCOVER `objects/v2/eazy_fits.pkl`, an UNCOVER page
+through this driver (`--observed`, `--fitted-label`), and `overview` on a real EAZY run.
 
 ## Keeping this skill true
 

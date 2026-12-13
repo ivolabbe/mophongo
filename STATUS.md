@@ -29,6 +29,30 @@ This file records completed implementations, validation runs, and the current wo
     decomposed: the real stamps carry the default blur and the non-Gaussian
     MIRI PSF. The shift is pre-existing and not fixed here.
   * Not validated: other bands on real data, a full field, OzStar.
+- [x] SED and summary pages for any survey (2026-12-11).
+  * Validated on OzStar: the page of UDS 1075125 made from `--ids` and `--configs` alone (no
+    `targets.json`) equals the old MINERVA driver's pixel for pixel, and its 9 MIRI and
+    segmap stamps are identical. `--configs <dir>` holding several fields stops with the
+    "two run configs" error; a field glob (`run1/config/uds_*_ozstar.json`) is the use.
+  * Layout fix on the summary page: the photometry caption on two lines (a long catalog
+    name ran into the p(z) title) and `wspace` 0.2 -> 0.3 between the SEDs (the f_nu AB
+    magnitudes overlapped the f_lambda label); the facts block moved up 0.07".
+  * Driver moved from `examples/minerva/sed_pages.py` to `examples/sed_pages.py` and freed
+    of MINERVA: the MIRI mosaics, segmap and residuals now come from the mophongo run
+    configs (`--configs` files, directory or glob; the run named `<field>_<band>`), not
+    from `sites.py` and the `MINERVA-<FIELD>_` file name (`--site`, `--field` removed);
+    page titles from `--survey`, default the catalog name up to its first underscore.
+  * Any source by id: `--ids` on `fits`, `stamps`, `dja`, `pages` puts ids that no class
+    holds into the class `requested` of `targets.json` (`select` keeps them).
+  * `--observed band=path` and `--fitted-label` for runs that fitted another image than
+    the one observed (UNCOVER bCG-subtracted mosaics): stamp kind `miri_fit`.
+  * New in `sed_pages`: `REQUESTED`, `add_requested`, `survey_name`, `band_configs`;
+    4 tests (19 in `tests/test_sed_pages.py`, all pass).
+  * First use: MINERVA UDS 1075125 (z_spec 4.544) on the mMIRI v0.1 catalog of Alma's
+    run1, OzStar `photoz/uds/v0.1/pages/`.
+  * 2026-12-12: `--release-label` names the comparison run on the pages (e.g. "Alma v1 no
+    MIRI"). Fix: `load_run` resolved a relative `--h5` after its chdir into the work
+    directory (`alma_eazy/alma_eazy/...`, EGS pages); regression test added, 20 tests pass.
 - [x] PSF docs rewritten around `DrizzlePSF`; subphot diagnostic overlays
   (2026-12-10).
   * `docs/psf.md` now leads with `DrizzlePSF`: the six steps of one drizzled

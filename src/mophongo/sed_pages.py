@@ -12,9 +12,9 @@ and ``miri_flag_<band>``, fluxes in units of AB zeropoint :data:`ZP`.
 * :func:`overview_page`: one page of SED panels per class.
 * :func:`cut_stamps` and :func:`fetch_cutout`: image stamps, from local mosaics
   and from the DJA cutout service.
-* :func:`summary_page`: one page per source: facts, SED with both fits, p(z),
-  color images, segmentation map, the mophongo model and residual, and a stamp
-  of every band.
+* :func:`summary_page`: one page per source: facts, the SED in f_nu and in
+  f_lambda with both fits, p(z), color images, segmentation map, the image
+  mophongo fitted with its model and residual, and a stamp of every band.
 * :func:`photoz_comparison` and :func:`residual_stats`: run-level diagnostics.
 
 Stamp files are ``<kind>_<id>_<band>.fits`` in one directory, with these kinds:
@@ -24,9 +24,9 @@ mophongo fitted where that differs (UNCOVER ``miri_bcgsub``), ``miri_resid``
 ``lw``, the name of the UNCOVER detection image; kept so that UNCOVER stamp
 directories read as they are).
 
-Survey paths and run labels come from the callers
-(``examples/minerva/sed_pages.py``). eazy-py, reproject and requests are
-imported inside the functions that need them.
+Survey paths and run labels come from the caller (``examples/sed_pages.py``,
+for any aperpy NIRCam catalog with mophongo MIRI columns). eazy-py, reproject
+and requests are imported inside the functions that need them.
 """
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 from matplotlib.axes import Axes
 from matplotlib.colors import AsinhNorm
 from matplotlib.figure import Figure
-from matplotlib.patches import Circle, Rectangle
+from matplotlib.patches import Circle
 
 from mophongo.photoz import MIRI_FILTERS, uvj_class
 from mophongo.value_added import FLAG_ASTROMETRY, FLAG_NO_COUNTERPART, FLAG_NO_REFERENCE, FLAG_SATURATED
@@ -87,9 +87,19 @@ QUIESCENT_BINS = ((1.0, 1.5), (1.5, 2.0), (2.0, 3.0), (3.0, 4.0))
 LRD_MATCH = 0.3
 #: Source classes, in page order.
 CLASSES = ("stars", "red", "red_flagged", "z9", "lrds", "highz", "quiescent")
-#: Stamp side and the wide view of the summary page (arcsec), and the catalog
-#: aperture radius drawn where the catalog has no ``use_aper`` (a diameter).
-BOX, WIDE, APER = 4.0, 12.0, 0.16
+#: The class of sources asked for by id that no selection class holds.
+REQUESTED = "requested"
+#: Stamp side of the summary page (arcsec), and the catalog aperture radius
+#: drawn where the catalog has no ``use_aper`` (a diameter).
+BOX, APER = 4.0, 0.16
+#: Stamps are cut this much (arcsec) beyond BOX, so that a stamp centered off
+#: the pixel grid still fills its frame (:func:`extent`).
+MARGIN = 0.2
+#: f_lambda in 1e-20 erg s-1 cm-2 A-1 of 1 microjansky at 1 micron (c / lambda^2, units folded in).
+FLAM_PER_UJY = 29.9792458
+#: Display resolution of the template SEDs on the summary page (lambda / FWHM of a Gaussian).
+SED_RESOLUTION = 80.0
+SED_YLABEL = {"fnu": "f_nu (microjansky)", "flam": "f_lambda (1e-20 erg s-1 cm-2 A-1)"}
 #: DJA cutout service; NIRCam filters need the pupil (``f150w-clear``).
 CUTOUT_URL = "https://grizli-cutout.herokuapp.com"
 NIRCAM_FILTERS = frozenset({
@@ -102,6 +112,8 @@ FILTER_NAME = re.compile(r"f\d+(w|m|n|lp|w2)")
 # chart colors (validated pair), inks and surface
 SURFACE, INK, INK_2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9"
 BLUE, ORANGE, AQUA, PURPLE = "#2a78d6", "#eb6834", "#1baf7a", "#8a5cd1"
+#: MIRI photometry on the summary page SEDs (a darker step of ORANGE, which draws the fit with MIRI).
+RUST = "#b2421a"
 
 
 # --------------------------------------------------------------------------- catalog columns
@@ -365,6 +377,7 @@ def class_title(cls: str) -> str:
         "quiescent": f"Quiescent galaxies at {QUIESCENT_BINS[0][0]:g} < z < {QUIESCENT_BINS[-1][1]:g} (UVJ, "
                      "release run) detected in MIRI, unflagged: the brightest in F444W of each redshift bin "
                      "in turn, in order of bin, with the EAZY fit",
+        REQUESTED: "Sources requested by id, in order of request, with the EAZY fit",
     }[cls]
 
 
@@ -403,6 +416,53 @@ def panel_text(cls: str, cat: Table, rows: list[int], q: Quantities) -> tuple[li
     return [f"{prefix}{ids[i]}" for i in rows], notes
 
 
+def add_requested(chosen: dict[str, list[int]], ids: list[int]) -> dict[str, list[int]]:
+    """``chosen`` (class -> ids) with each of ``ids`` that no class holds appended to class :data:`REQUESTED`."""
+    known = {i for v in chosen.values() for i in v}
+    out = {cls: list(v) for cls, v in chosen.items()}
+    extra = [int(i) for i in ids if int(i) not in known]
+    if extra:
+        out[REQUESTED] = list(dict.fromkeys(out.get(REQUESTED, []) + extra))
+    return out
+
+
+def survey_name(catalog: Path) -> str:
+    """Survey and field for page titles: the catalog file name up to its first underscore.
+
+    ``MINERVA-UDS_n3.0_m3.1_v1.2.1_..._mMIRI_v0.1.fits`` gives ``"MINERVA UDS"``,
+    ``UNCOVER_v5.5-setC_LW_SUPER_CATALOG_mMIRI_v0.5.fits`` gives ``"UNCOVER"``.
+    """
+    return Path(catalog).name.split("_")[0].replace("-", " ")
+
+
+def band_configs(names: dict[Path, str], bands: tuple[str, ...]) -> dict[str, Path]:
+    """The mophongo run config of each band, found by run name.
+
+    The run of a band is named ``<field>_<band>`` (``uds_f770w``, ``a2744_f770w``);
+    a run with anything after the band (``uds_f770w_trial``) is not it.
+
+    Args:
+        names: Config file -> its run name (``RunConfig.name``).
+        bands: The bands wanted.
+
+    Returns:
+        Band -> config file, for the bands that have one.
+
+    Raises:
+        ValueError: Two configs are runs of one band.
+    """
+    out: dict[str, Path] = {}
+    for path, name in names.items():
+        band = name.rsplit("_", 1)[-1].lower()
+        if band not in bands:
+            continue
+        if band in out:
+            raise ValueError(f"{band}: two run configs, {out[band]} and {path}; give only one field's configs, "
+                             "e.g. a glob such as <dir>/uds_*.json")
+        out[band] = Path(path)
+    return out
+
+
 # --------------------------------------------------------------------------- EAZY fits
 
 
@@ -415,8 +475,9 @@ def load_run(h5: Path, workdir: Path) -> object:
     """
     import eazy.hdf5
 
+    h5 = Path(h5).resolve()  # before the chdir: a relative h5 is relative to the caller's directory
     with contextlib.chdir(workdir):
-        return eazy.hdf5.initialize_from_hdf5(str(Path(h5).resolve()), verbose=False)
+        return eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
 
 
 def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], workdir: Path) -> dict[int, dict]:
@@ -845,8 +906,12 @@ class PageSetup:
         miri: MIRI bands.
         fitted: Stamp kind of the image mophongo fitted (UNCOVER ``miri_bcgsub``).
         fitted_label: That image in words, for the residual panel.
-        release: Label of the release fit in the :func:`extract_fits` dict.
+        release: Label of the comparison fit (the release run, or a run without MIRI) in the
+            :func:`extract_fits` dict; also its name on the page.
         new: Label of the fit with MIRI.
+        catalog: Name of the catalog file, for the caption of the SEDs.
+        lines: (name, rest wavelength in micron) marked on the SEDs at z_spec,
+            else at the z_phot of the fit with MIRI; take them from dotfit.
     """
 
     survey: str
@@ -861,9 +926,11 @@ class PageSetup:
     fitted_label: str = "as observed"
     release: str = "release"
     new: str = "with MIRI"
+    catalog: str = ""
+    lines: tuple[tuple[str, float], ...] = ()
 
 
-def stamp(path: Path, center: SkyCoord, size: float = BOX) -> tuple[np.ndarray, WCS] | None:
+def stamp(path: Path, center: SkyCoord, size: float = BOX + MARGIN) -> tuple[np.ndarray, WCS] | None:
     """A ``size`` arcsec cutout of a stamp file about ``center``; None if missing, outside or empty."""
     path = Path(path)
     if not path.exists() or path.stat().st_size < 3000:
@@ -883,6 +950,26 @@ def stamp(path: Path, center: SkyCoord, size: float = BOX) -> tuple[np.ndarray, 
     return cut.data, cut.wcs
 
 
+def extent(item: tuple[np.ndarray, WCS], center: SkyCoord) -> tuple[float, float, float, float]:
+    """imshow extent in arcsec east and north of ``center``, so that the catalog position falls on (0, 0).
+
+    Cutout2D centers a cutout on the nearest whole pixel, so the array center
+    misses the position by up to half a pixel in each axis. The stamps are north
+    up, east left (no rotation).
+    """
+    data, wcs = item
+    xc, yc = (float(v) for v in wcs.world_to_pixel(center))
+    s = float(proj_plane_pixel_scales(wcs)[0]) * 3600
+    ny, nx = data.shape[:2]
+    return (xc + 0.5) * s, (xc - nx + 0.5) * s, (-0.5 - yc) * s, (ny - 0.5 - yc) * s
+
+
+def frame(ax: Axes, box: float = BOX) -> None:
+    """Axis limits of a stamp: ``box`` arcsec about the catalog position, east left."""
+    ax.set_xlim(box / 2, -box / 2)
+    ax.set_ylim(-box / 2, box / 2)
+
+
 def noise(data: np.ndarray) -> tuple[float, float]:
     """Median and robust scatter of the finite, nonzero pixels."""
     good = data[np.isfinite(data) & (data != 0)]
@@ -900,9 +987,9 @@ def stretch(data: np.ndarray) -> AsinhNorm:
     return AsinhNorm(linear_width=3 * sig, vmin=med - 2 * sig, vmax=max(top, med + 10 * sig))
 
 
-def show(ax: Axes, item: tuple[np.ndarray, WCS] | None, label: str, note: str = "", box: float = BOX,
-         aper: float = APER) -> None:
-    """One stamp panel with the catalog aperture (radius ``aper`` arcsec)."""
+def show(ax: Axes, item: tuple[np.ndarray, WCS] | None, center: SkyCoord, label: str, note: str = "",
+         box: float = BOX, aper: float = APER) -> None:
+    """One stamp panel, ``box`` arcsec about ``center``, with the catalog aperture (radius ``aper`` arcsec)."""
     ax.set_xticks([])
     ax.set_yticks([])
     for side in ax.spines.values():
@@ -913,9 +1000,9 @@ def show(ax: Axes, item: tuple[np.ndarray, WCS] | None, label: str, note: str = 
         ax.set_facecolor("#efeee9")
         ax.text(0.5, 0.5, "no data", ha="center", va="center", fontsize=7, color=MUTED, transform=ax.transAxes)
         return
-    half = box / 2
-    ax.imshow(item[0], origin="lower", cmap="gray_r", norm=stretch(item[0]), extent=(half, -half, -half, half),
+    ax.imshow(item[0], origin="lower", cmap="gray_r", norm=stretch(item[0]), extent=extent(item, center),
               interpolation="nearest")
+    frame(ax, box)
     ax.add_patch(Circle((0, 0), aper, fill=False, edgecolor=ORANGE, linewidth=0.8))
     if note:
         ax.text(0.03, 0.04, note, fontsize=6.5, color=INK, transform=ax.transAxes,
@@ -976,6 +1063,115 @@ def _snr_label(cat: Table, k: int, band: str) -> str:
     return f"S/N {f / e:.1f}" if np.isfinite(f) else ""
 
 
+def in_unit(wave: np.ndarray, fnu_ujy: np.ndarray, unit: str) -> np.ndarray:
+    """Flux density in ``unit`` from microjansky at ``wave`` micron.
+
+    ``"fnu"``: microjansky; ``"flam"``: 1e-20 erg s-1 cm-2 A-1.
+    """
+    fnu_ujy = np.asarray(fnu_ujy, float)
+    if unit == "fnu":
+        return fnu_ujy
+    if unit == "flam":
+        return fnu_ujy * FLAM_PER_UJY / np.asarray(wave, float) ** 2
+    raise ValueError(f"unit must be 'fnu' or 'flam', got {unit!r}")
+
+
+def smooth_sed(wave: np.ndarray, flux: np.ndarray, resolution: float = SED_RESOLUTION) -> tuple[np.ndarray, np.ndarray]:
+    """A template on a log-wavelength grid, convolved to ``resolution`` (Gaussian), for display only."""
+    wave, flux = np.asarray(wave, float), np.asarray(flux, float)
+    ok = np.isfinite(wave) & np.isfinite(flux) & (wave > 0)
+    if ok.sum() < 10:
+        return wave, flux
+    lw = np.log10(wave[ok])
+    step = 1.0 / (resolution * 8 * np.log(10))                  # 8 steps per resolution element
+    grid = np.arange(lw.min(), lw.max(), step)
+    f = np.interp(grid, lw, flux[ok])
+    sigma = 1.0 / (resolution * 2.3548 * np.log(10)) / step       # FWHM = lambda / R, in grid steps
+    x = np.arange(-int(4 * sigma) - 1, int(4 * sigma) + 2)
+    kern = np.exp(-0.5 * (x / sigma) ** 2)
+    return 10 ** grid, np.convolve(f, kern / kern.sum(), mode="same")
+
+
+def sed_panel(ax: Axes, fit: dict, cat: Table, k: int, z_spec: float, unit: str, setup: PageSetup) -> None:
+    """SED of catalog row ``k`` in ``unit`` (``"fnu"`` or ``"flam"``): photometry and both EAZY fits.
+
+    With a z_spec both fits are drawn there only (:func:`shown_fit`). The
+    templates are smoothed to SED_RESOLUTION so that lines do not dominate; open
+    squares are the model band fluxes. The f_nu panel carries the AB magnitude
+    axis and the legend.
+    """
+    from matplotlib.ticker import FormatStrFormatter, MultipleLocator, NullLocator
+
+    ax.set_facecolor(SURFACE)
+    ax.axvspan(5.0, 30, color="#f3efe6", zorder=0, linewidth=0)
+    ax.text(5.3, 0.985, "MIRI", transform=ax.get_xaxis_transform(), fontsize=8, color=MUTED, va="top")
+    names = {setup.release: f"EAZY {setup.release}", setup.new: f"EAZY {setup.eazy_run} {setup.new}"}
+    for label, color in ((setup.release, BLUE), (setup.new, ORANGE)):
+        f, where = shown_fit(fit[label])          # with a z_spec, the fit there only; p(z) keeps the photo-z
+        w, fl = smooth_sed(f["wave"], f["flux"])
+        ax.plot(w, in_unit(w, fl, unit), color=color, linewidth=1.6, alpha=0.9, zorder=2,
+                label=f"{names[label]} {where}, chi2 = {f['chi2']:.0f} ({f['nband']} bands)")
+        m = np.asarray(f["model"], float)
+        sel = np.isfinite(m) & (m > 0)
+        ax.scatter(f["pivot"][sel], in_unit(f["pivot"][sel], m[sel], unit), marker="s", s=34, facecolor="none",
+                   edgecolor=color, linewidth=1.0, alpha=0.9, zorder=3)
+    z_mark = z_spec if np.isfinite(z_spec) else fit[setup.new]["z"]
+    for name, rest in setup.lines if z_mark > 0 else ():
+        obs = rest * (1 + z_mark)
+        if 0.3 < obs < 28:
+            ax.axvline(obs, color=MUTED, linewidth=0.7, linestyle=(0, (1, 2)), zorder=1)
+            ax.text(obs * 1.02, 0.03, name, transform=ax.get_xaxis_transform(), fontsize=7.5, color=MUTED,
+                    rotation=90, va="bottom")
+    phot = fit[setup.new]
+    wave = phot["pivot"]
+    is_miri = np.array([b in MIRI_FILTERS for b in phot["band"]])
+    flux, err = in_unit(wave, phot["fnu"], unit), in_unit(wave, phot["efnu"], unit)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.where(phot["ok"], phot["fnu"] / phot["efnu"], np.nan)
+        for sel, color, name in ((~is_miri, INK, "HST, NIRCam"), (is_miri, RUST, "MIRI")):
+            det = sel & np.isfinite(snr) & (snr > 2)
+            ax.errorbar(wave[det], flux[det], err[det], fmt="o", color=color, markersize=6, markeredgecolor=SURFACE,
+                        markeredgewidth=0.8, linewidth=1.1, capsize=0, zorder=5, label=name)
+            lim = sel & np.isfinite(snr) & (snr <= 2)
+            ax.scatter(wave[lim], np.clip(flux[lim], 0, None) + 2 * err[lim], marker="v", s=20, color=color,
+                       alpha=0.55, zorder=4)
+            # strongly negative fluxes are a symptom worth seeing: mark them with a line
+            for w in wave[sel & np.isfinite(snr) & (snr < -3)]:
+                ax.axvline(w, color=PURPLE, linewidth=0.6, alpha=0.5, zorder=1)
+        # MIRI fluxes the run left out: the catalog's, open circles
+        cat_f, cat_e = (in_unit(wave, v, unit) for v in catalog_miri(cat, k, phot["band"]))
+        out = is_miri & ~phot["ok"] & np.isfinite(cat_f) & (cat_e > 0)
+        left_det = out & (cat_f / cat_e > 2)
+        if left_det.any():
+            ax.errorbar(wave[left_det], cat_f[left_det], cat_e[left_det], fmt="o", color=ORANGE, markersize=4.5,
+                        markerfacecolor=SURFACE, markeredgewidth=1.0, linewidth=0.9, zorder=4,
+                        label=f"MIRI, left out of EAZY {setup.eazy_run}")
+        lim = out & ~left_det
+        ax.scatter(wave[lim], np.clip(cat_f[lim], 0, None) + 2 * cat_e[lim], marker="v", s=20, facecolor=SURFACE,
+                   edgecolor=ORANGE, alpha=0.7, zorder=4)
+        good = np.concatenate([flux[np.isfinite(snr) & (snr > 2)], cat_f[left_det]])
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    if good.size:
+        ax.set_ylim(max(good.min() * 0.3, good.max() * 1e-3), good.max() * 4)
+    ax.set_xlim(0.3, 28)
+    ax.set_xticks([0.3, 0.5, 1, 2, 3, 5, 10, 20], ["0.3", "0.5", "1", "2", "3", "5", "10", "20"])
+    ax.set_xlabel("observed wavelength (micron)", color=INK_2)
+    ax.set_ylabel(SED_YLABEL[unit], color=INK_2)
+    ax.grid(color=GRID, linewidth=0.5)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    if unit != "fnu":
+        return
+    mag = ax.secondary_yaxis("right", functions=(lambda f: 23.9 - 2.5 * np.log10(np.clip(f, 1e-12, None)),
+                                                 lambda m: 10 ** (-0.4 * (m - 23.9))))
+    mag.yaxis.set_major_locator(MultipleLocator(1))
+    mag.yaxis.set_major_formatter(FormatStrFormatter("%d"))
+    mag.yaxis.set_minor_locator(NullLocator())
+    mag.tick_params(colors=MUTED, labelcolor=INK_2, labelsize=8.5)
+    ax.legend(frameon=False, fontsize=8.5, labelcolor=INK_2, loc="upper left")
+
+
 def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, zout_release: Table, zout: Table,
                  z_spec: float, setup: PageSetup, path: Path, z_origin: str = "") -> None:
     """The page of one source.
@@ -1007,67 +1203,29 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
         """Figure fraction of a height given in inches from the top of the page."""
         return 1 - inches / height
 
-    def get(kind: str, band: str, size: float = BOX) -> tuple[np.ndarray, WCS] | None:
-        return stamp(setup.stamps / f"{kind}_{sid}_{band}.fits", center, size)
+    def get(kind: str, band: str) -> tuple[np.ndarray, WCS] | None:
+        return stamp(setup.stamps / f"{kind}_{sid}_{band}.fits", center)
 
     left, right = 0.04, 0.985
-    gs = fig.add_gridspec(1, 8, wspace=0.4, left=left, right=right, top=y(1.75), bottom=y(5.4))
+    # wspace leaves room between the SEDs for the AB magnitudes of the f_nu panel and the f_lambda label
+    gs = fig.add_gridspec(1, 3, width_ratios=(2.5, 2.5, 1), wspace=0.3, left=left, right=right, top=y(1.75),
+                          bottom=y(5.4))
     images = fig.add_gridspec(1, 8, wspace=0.12, left=left, right=right, top=y(6.4), bottom=y(8.2))
     band_grid = fig.add_gridspec(max(len(groups), 1), 10, wspace=0.08, hspace=0.22, left=left, right=right,
                                  top=y(8.55), bottom=y(height - 0.2))
 
-    # SED
-    ax = fig.add_subplot(gs[0, :6])
-    ax.set_facecolor(SURFACE)
+    # SED in f_nu and in f_lambda, side by side
+    catalog = setup.catalog or "the catalog"
+    # two lines, so that a long catalog name stays clear of the p(z) title
+    fig.text(left, y(1.68), f"Photometry: {catalog} (MIRI {setup.miri_version})\nopen squares: model band fluxes; "
+             "triangles: 2 sigma limits; purple lines: bands below -3 sigma; right axis of f_nu: AB magnitude",
+             fontsize=9, color=INK, va="bottom", ha="left", linespacing=1.3)
+    for col, unit in enumerate(("fnu", "flam")):
+        sed_panel(fig.add_subplot(gs[0, col]), fit, cat, k, z_spec, unit, setup)
     names = {setup.release: f"EAZY {setup.release}", setup.new: f"EAZY {setup.eazy_run} {setup.new}"}
-    for label, color in ((setup.release, BLUE), (setup.new, ORANGE)):
-        f, where = shown_fit(fit[label])          # with a z_spec, the fit there only; p(z) keeps the photo-z
-        ax.plot(f["wave"], f["flux"], color=color, linewidth=1.0, alpha=0.85,
-                label=f"{names[label]} {where}, chi2 = {f['chi2']:.0f} ({f['nband']} bands)")
-    phot = fit[setup.new]
-    wave = phot["pivot"]
-    is_miri = np.array([b in MIRI_FILTERS for b in phot["band"]])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        snr = np.where(phot["ok"], phot["fnu"] / phot["efnu"], np.nan)
-        for sel, color, name in ((~is_miri, INK_2, "HST, NIRCam"), (is_miri, ORANGE, "MIRI")):
-            det = sel & np.isfinite(snr) & (snr > 2)
-            ax.errorbar(wave[det], phot["fnu"][det], phot["efnu"][det], fmt="o", color=color, markersize=4.5,
-                        markeredgecolor=SURFACE, markeredgewidth=0.5, linewidth=0.9, zorder=4, label=name)
-            lim = sel & np.isfinite(snr) & (snr <= 2)
-            ax.scatter(wave[lim], np.clip(phot["fnu"][lim], 0, None) + 2 * phot["efnu"][lim], marker="v", s=20,
-                       color=color, alpha=0.55, zorder=4)
-            # strongly negative fluxes are a symptom worth seeing: mark them with a line
-            for w in wave[sel & np.isfinite(snr) & (snr < -3)]:
-                ax.axvline(w, color=PURPLE, linewidth=0.6, alpha=0.5, zorder=1)
-        # MIRI fluxes the run left out: the catalog's, open circles
-        cat_f, cat_e = catalog_miri(cat, k, phot["band"])
-        out = is_miri & ~phot["ok"] & np.isfinite(cat_f) & (cat_e > 0)
-        left_det = out & (cat_f / cat_e > 2)
-        if left_det.any():
-            ax.errorbar(wave[left_det], cat_f[left_det], cat_e[left_det], fmt="o", color=ORANGE, markersize=4.5,
-                        markerfacecolor=SURFACE, markeredgewidth=1.0, linewidth=0.9, zorder=4,
-                        label=f"MIRI, left out of EAZY {setup.eazy_run}")
-        lim = out & ~left_det
-        ax.scatter(wave[lim], np.clip(cat_f[lim], 0, None) + 2 * cat_e[lim], marker="v", s=20, facecolor=SURFACE,
-                   edgecolor=ORANGE, alpha=0.7, zorder=4)
-        good = np.concatenate([phot["fnu"][np.isfinite(snr) & (snr > 2)], cat_f[left_det]])
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.set_xlim(0.2, 30)
-    if good.size:
-        ax.set_ylim(max(good.min() * 0.2, good.max() * 3e-4), good.max() * 5)
-    ax.set_xticks([0.3, 0.5, 1, 2, 3, 5, 10, 20], ["0.3", "0.5", "1", "2", "3", "5", "10", "20"])
-    ax.set_xlabel("observed wavelength (micron)", color=INK_2)
-    ax.set_ylabel("flux density (microjansky)", color=INK_2)
-    ax.legend(frameon=False, fontsize=8, labelcolor=INK_2, loc="upper left")
-    ax.set_title(f"Catalog photometry (MIRI {setup.miri_version}), 2 sigma limits as triangles; purple lines: "
-                 "bands below -3 sigma", fontsize=9, color=INK, loc="left")
-    ax.grid(color=GRID, linewidth=0.5)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
 
     # p(z)
-    ax = fig.add_subplot(gs[0, 6:])
+    ax = fig.add_subplot(gs[0, 2])
     for label, color in ((setup.release, BLUE), (setup.new, ORANGE)):
         f = fit[label]
         ax.plot(f["zgrid"], f["pz"], color=color, linewidth=1.2, label=names[label])
@@ -1081,9 +1239,9 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
 
     def zline(name: str, t: Table) -> str:
         z, lo, hi = (_value(t, c, k) for c in ("z_phot", "z160", "z840"))
-        return f"{name} z_phot {z:.2f} (16-84%: {lo:.2f}-{hi:.2f})"
+        return f"{name}: z_phot {z:.2f}\n    16-84%: {lo:.2f}-{hi:.2f}"  # two lines: long run labels fit
 
-    ax.set_title(zline("release", zout_release) + "\n" + zline(setup.eazy_run, zout)
+    ax.set_title(zline(setup.release, zout_release) + "\n" + zline(setup.eazy_run, zout)
                  + (f"\nz_spec{origin} {z_spec:.3f}, dotted" if np.isfinite(z_spec) else ""),
                  fontsize=8.5, color=INK, loc="left")
     for side in ("top", "right"):
@@ -1096,8 +1254,11 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
     miri_flags = {n[10:]: int(v) for n, v in flag_of.items() if n.startswith("miri_flag_") and np.isfinite(v) and v}
     ref = REF_BAND.upper()
     near = neighbors(cat, k)
+    msa = _value(cat, "id_msa", k) if "id_msa" in cat.colnames else np.nan      # UNCOVER: the NIRSpec MSA id
+    msa_text = f", MSA {msa:.0f}" if np.isfinite(msa) and msa > 0 else ""
     text = [f"id {sid}   RA {float(cat['ra'][k]):.6f}  Dec {float(cat['dec'][k]):.6f}   use_phot = "
-            f"{int(cat['use_phot'][k])}" + (f"   z_spec {z_spec:.3f}{origin}" if np.isfinite(z_spec) else ""),
+            f"{int(cat['use_phot'][k])}" + (f"   z_spec {z_spec:.3f}{origin}" if np.isfinite(z_spec) else "")
+            + (f"   id_msa {msa:.0f}" if msa_text else ""),
             f"flags: {flags or 'none'};  MIRI flags: {miri_flags or 'none'}",
             f"F444W {ZP - 2.5 * np.log10(f444):.2f} AB" if f444 > 0 else f"F444W {to_ujy(f444) * 1e3:.1f} nJy",
             f"{ref} {ZP - 2.5 * np.log10(f_ref):.2f} AB; F444W - {ref} = {2.5 * np.log10(f_ref / f444):.2f}"
@@ -1107,11 +1268,10 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
                                         if near else "none")]
     fig.text(0.04, y(0.44), "\n".join(text[:2]), fontsize=10, color=INK, va="top", ha="left", linespacing=1.5)
     fig.text(0.60, y(0.44), "\n".join(text[2:4]), fontsize=10, color=INK, va="top", ha="left", linespacing=1.5)
-    fig.text(0.04, y(1.02), text[4] + "\n" + text[5], fontsize=8.5, color=INK_2, va="top", ha="left",
+    fig.text(0.04, y(0.95), text[4] + "\n" + text[5], fontsize=8.5, color=INK_2, va="top", ha="left",
              linespacing=1.5)
 
     # color images and the segmentation map
-    half = BOX / 2
     nircam_rgb = None
     ref_444 = get("dja", "f444w")
     if ref_444 is not None:
@@ -1125,8 +1285,9 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
         miri_rgb = rgb([on_grid(get("miri_sci", b), ref_miri) for b in rgb_bands])
     miri_title = ("MIRI as observed:\n" + ", ".join(f"{c} {b.upper()}" for c, b in zip("RGB", rgb_bands))
                   if len(rgb_bands) == 3 else "MIRI: fewer than three bands")
-    for i, (title, image) in enumerate((("NIRCam, DJA: R F356W+F444W,\nG F200W+F277W, B F115W+F150W", nircam_rgb),
-                                        (miri_title, miri_rgb))):
+    for i, (title, image, grid) in enumerate((
+            ("NIRCam, DJA: R F356W+F444W,\nG F200W+F277W, B F115W+F150W", nircam_rgb, ref_444),
+            (miri_title, miri_rgb, ref_miri))):
         ax = fig.add_subplot(images[0, i])
         ax.set_xticks([])
         ax.set_yticks([])
@@ -1135,7 +1296,8 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
             ax.set_facecolor("#efeee9")
             ax.text(0.5, 0.5, "no data", ha="center", va="center", fontsize=7, color=MUTED, transform=ax.transAxes)
         else:
-            ax.imshow(image, origin="lower", extent=(half, -half, -half, half), interpolation="nearest")
+            ax.imshow(image, origin="lower", extent=extent((image, grid[1]), center), interpolation="nearest")
+            frame(ax)
             ax.add_patch(Circle((0, 0), aper, fill=False, edgecolor="white", linewidth=0.8))
     seg = get("seg", "lw")
     ax = fig.add_subplot(images[0, 2])
@@ -1149,41 +1311,25 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
         rng = np.random.default_rng(1)
         for i in ids:
             shown[s == i] = (1.0, 0.41, 0.2) if i == sid else rng.uniform(0.45, 0.85, 3)
-        ax.imshow(shown, origin="lower", extent=(half, -half, -half, half), interpolation="nearest")
+        e = extent(seg, center)
+        ax.imshow(shown, origin="lower", extent=e, interpolation="nearest")
+        frame(ax)
         for i in ids:
             yy, xx = np.nonzero(s == i)
-            px = half - (xx.mean() + 0.5) / s.shape[1] * BOX
-            py = -half + (yy.mean() + 0.5) / s.shape[0] * BOX
-            ax.text(px, py, str(int(i)), fontsize=6, color=INK, ha="center", va="center")
+            px = e[0] - (xx.mean() + 0.5) / s.shape[1] * (e[0] - e[1])
+            py = e[2] + (yy.mean() + 0.5) / s.shape[0] * (e[3] - e[2])
+            ax.text(px, py, str(int(i)), fontsize=6, color=INK, ha="center", va="center", clip_on=True)
 
-    # wide view of the reference band: where light near the source comes from
-    wide = get("miri_sci", REF_BAND, size=WIDE)
-    ax = fig.add_subplot(images[0, 3])
-    ax.set_xticks([])
-    ax.set_yticks([])
-    ax.set_title(f"{ref} as observed, {WIDE:g}\" wide\n(box: stamps; ids: S/N > 10)", fontsize=7.5, color=INK,
-                 loc="left")
-    if wide is not None:
-        w = WIDE / 2
-        ax.imshow(wide[0], origin="lower", cmap="gray_r", norm=stretch(wide[0]), extent=(w, -w, -w, w),
-                  interpolation="nearest")
-        ax.add_patch(Rectangle((-BOX / 2, -BOX / 2), BOX, BOX, fill=False, edgecolor=ORANGE, linewidth=0.8))
-        rows, dx, dy = _nearby(cat, k, w)
-        for j, xj, yj in zip(rows, dx, dy):
-            f, e = flux_at(cat, REF_BAND, j)
-            if f / e > 10 and abs(xj) < w and abs(yj) < w:
-                ax.text(xj, yj, str(int(cat["id"][j])), fontsize=6, color=BLUE, ha="center", va="bottom")
-        ax.set_xlim(w, -w)
-        ax.set_ylim(-w, w)
-
-    # the mophongo fit of every catalog source in the reference band: model and residual, on the data's scale
+    # the mophongo fit of every catalog source in the reference band: the image it fitted, the model and the
+    # residual, all BOX wide on the scale of the data
     data, resid = get(setup.fitted, REF_BAND), get("miri_resid", REF_BAND)
     model = None if data is None or resid is None else (data[0] - on_grid(resid, data), data[1])
-    for i, (title, item) in enumerate(((f"{ref} mophongo {setup.mophongo_run} model\n(all catalog sources)", model),
+    for i, (title, item) in enumerate(((f"{ref} {setup.fitted_label}\n(as fitted)", data),
+                                       (f"{ref} mophongo {setup.mophongo_run} model\n(all catalog sources)", model),
                                        (f"{ref} mophongo {setup.mophongo_run} residual\n({setup.fitted_label} - "
                                         "model)", resid))):
-        ax = fig.add_subplot(images[0, 4 + i])
-        show(ax, item, title, aper=aper)
+        ax = fig.add_subplot(images[0, 3 + i])
+        show(ax, item, center, title, aper=aper)
         if item is not None and data is not None:
             ax.images[0].set_norm(stretch(data[0]))
     ax = fig.add_subplot(images[0, 6:])
@@ -1204,10 +1350,10 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
             if c >= len(bands):
                 ax.axis("off")
                 continue
-            show(ax, get(kind, bands[c]), bands[c].upper(), _snr_label(cat, k, bands[c]), aper=aper)
+            show(ax, get(kind, bands[c]), center, bands[c].upper(), _snr_label(cat, k, bands[c]), aper=aper)
             if c == 0:
                 ax.set_ylabel(title, fontsize=8.5, color=INK, labelpad=4)
-    fig.suptitle(f"{setup.survey} {sid} ({cls} panel {panel}): stamps {BOX:g}\" wide, north up, east left, asinh "
+    fig.suptitle(f"{setup.survey} {sid}{msa_text} ({cls} panel {panel}): stamps {BOX:g}\" wide, north up, east left, asinh "
                  f"per stamp, linear within 3 sigma; circle: catalog aperture {2 * aper:.2f}\"; S/N from the catalog "
                  f"(MIRI {setup.miri_version})", fontsize=11.5, color=INK, x=0.04, ha="left", y=y(0.06))
     Path(path).parent.mkdir(parents=True, exist_ok=True)

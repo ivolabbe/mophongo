@@ -1,24 +1,29 @@
 #!/usr/bin/env python
-"""SED overview pages and single-source pages of a MINERVA mMIRI catalog (``mophongo.sed_pages``).
+"""SED overview pages and single-source summary pages of a catalog with mophongo MIRI photometry.
 
-Ported from the UNCOVER MIRI diagnostics (``eazy/diagnostics.py``, ``objects/v2/``).
-Every subcommand reads and writes ``--out``:
+Works for any aperpy NIRCam catalog with the MIRI columns of ``mophongo.value_added``
+added (MINERVA UDS, COSMOS, EGS; UNCOVER), its EAZY run with MIRI and the release EAZY
+run (``mophongo.sed_pages``). Ported from the UNCOVER MIRI diagnostics
+(``eazy/diagnostics.py``, ``objects/v2/``). Every subcommand reads and writes ``--out``:
 
     select     targets.json: class -> catalog ids, the first --per-class (default 5) of each
     fits       eazy_fits.pkl: the release and the new EAZY fit of every target (needs eazy-py)
     residuals  miri_fit_residuals.png and .csv: observed over model flux per band (needs eazy-py)
-    stamps     cutouts/: MIRI as observed, the mophongo residual on the MIRI grid and the
-               segmentation map, from the mosaics of --site and the band directories of --run-dir
-    dja        cutouts/: HST and NIRCam cutouts from the DJA service (HTTP; on the laptop)
+    stamps     cutouts/: MIRI as fitted (and as observed, --observed), the mophongo residual on
+               the MIRI grid and the segmentation map, from the run configs of --configs
+    dja        cutouts/: HST and NIRCam cutouts from the DJA service (HTTP; laptop or login node)
     overview   sed_<class>.png, photoz_comparison.png, diagnostics.md
     pages      <class>/<NN>_<id>_summary.png, NN the panel of the source on sed_<class>.png
 
     python sed_pages.py select   --catalog <mMIRI> --zout <new zout> --release-zout <zout> --out <dir>
     python sed_pages.py fits     --catalog <mMIRI> --h5 <new h5> --release-h5 <h5> --out <dir>
-    python sed_pages.py stamps   --catalog <mMIRI> --run-dir <run>/uds --out <dir>
+    python sed_pages.py stamps   --catalog <mMIRI> --configs <run config dir or glob> --out <dir>
     python sed_pages.py dja      --catalog <mMIRI> --out <dir> [--ids ...] [--bands ...]
     python sed_pages.py overview --catalog <mMIRI> --zout ... --release-zout ... --out <dir>
     python sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zout ... --out <dir> [--ids ...]
+
+One source by id, no ``select`` needed: give ``--ids`` to fits, stamps, dja and pages.
+Ids that no class holds join the class ``requested`` in ``targets.json``.
 
 The new run is ``run_eazy.py`` on the mMIRI catalog (its ``.eazypy.zout.fits`` and
 ``.eazypy.h5``); the release run is the zout and h5 of the NIRCam catalog the mMIRI
@@ -28,21 +33,23 @@ Spectroscopic redshifts are the catalog's ``z_spec`` where positive.
 
 ``fits`` and ``residuals`` load a full EAZY run each (the chi2 grid of a 350k-object
 field is over 1 GB): run them where eazy-py and the h5 files are, with a few GB of
-memory. ``--run-dir`` is the run's field directory holding ``<field>_<band>/``
-(OzStar ``$OZSTAR_BASE/<run>/<field>``); ``stamps`` reads each band's residual
-``<field>_<band>/<field>_<band>_residual.fits`` there, and the MIRI mosaics and the
-segmap named by the band configs of ``--site`` (``sites.py``). Labels in the page
-titles come from the catalog header (``MIRIVER``, ``MIRIRUN``) and the directory
-of ``--zout``, unless given.
+memory. ``--configs`` names the mophongo run configs (files, a directory of them, or
+a glob, e.g. ``run1/config/uds_*_ozstar.json``); the run named ``<field>_<band>``
+is that band's. ``stamps`` cuts its ``sci_lo`` (the image fitted) and ``segmap``, and
+its residual ``<out_dir>/<name>_residual.fits`` (``--run-dir <dir>`` reads
+``<dir>/<name>/`` instead, for a run that moved). Where the fitted image is not the
+image as observed (UNCOVER fits bCG-subtracted mosaics), give the observed mosaics
+with ``--observed <band>=<path> ...`` and the fitted one a name with ``--fitted-label``.
+Labels in the page titles come from the catalog header (``MIRIVER``, ``MIRIRUN``),
+the catalog file name (``--survey``) and the directory of ``--zout``, unless given.
 """
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import logging
 import pickle
-import re
-import sys
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -56,17 +63,14 @@ from astropy.wcs import WCS
 
 from mophongo import sed_pages as sp
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import sites  # noqa: E402
-
 log = logging.getLogger("sed_pages")
 
 COMMANDS = ("select", "fits", "residuals", "stamps", "dja", "overview", "pages")
 RELEASE, NEW = "release", "with MIRI"
 #: Half-width of the DJA cutouts (arcsec): 8 arcsec boxes for the 4 arcsec stamps.
 DJA_HALF = 4.0
-NAME = re.compile(r"MINERVA-(?P<field>[A-Z]+)_")
+#: Stamp kind of the image mophongo fitted, where it is not the image as observed (``miri_sci``).
+FITTED = "miri_fit"
 
 
 def need(args: argparse.Namespace, *names: str) -> None:
@@ -81,23 +85,62 @@ def read_table(path: Path) -> Table:
     return Table.read(path, memmap=True)
 
 
-def field_of(args: argparse.Namespace) -> str:
-    """The field: ``--field``, else from the catalog name (``MINERVA-UDS_...`` -> ``uds``)."""
-    if args.field:
-        return args.field
-    hit = NAME.search(args.catalog.name)
-    if hit is None:
-        raise SystemExit(f"no field in {args.catalog.name}: give --field")
-    return hit["field"].lower()
+def survey_of(args: argparse.Namespace) -> str:
+    """Survey and field of the page titles: ``--survey``, else from the catalog file name."""
+    return args.survey or sp.survey_name(args.catalog)
 
 
 def targets(out: Path, ids: list[int] | None = None) -> dict[str, list[int]]:
-    """``targets.json`` of ``out``; only ``ids`` where given."""
+    """``targets.json`` of ``out``; only ``ids`` where given.
+
+    Ids that no class holds are added to the class ``requested`` and written to
+    ``targets.json`` (created if need be), so that every later step and the panel
+    numbers see them.
+    """
     path = out / "targets.json"
-    if not path.is_file():
-        raise SystemExit(f"no {path}: run select first")
-    chosen = {cls: list(v) for cls, v in json.loads(path.read_text()).items()}
+    if not path.is_file() and not ids:
+        raise SystemExit(f"no {path}: run select first, or give --ids")
+    chosen = {cls: list(v) for cls, v in json.loads(path.read_text()).items()} if path.is_file() else {}
+    if ids:
+        grown = sp.add_requested(chosen, ids)
+        if grown != chosen:
+            path.write_text(json.dumps(grown, indent=1) + "\n")
+            log.info("%s: class %s is now %s", path, sp.REQUESTED, grown[sp.REQUESTED])
+        chosen = grown
     return {cls: [i for i in v if not ids or i in ids] for cls, v in chosen.items()}
+
+
+def read_configs(patterns: list[str]) -> dict[Path, object]:
+    """The mophongo run configs among ``patterns``: files, globs, or directories (their ``*.json``).
+
+    JSON files that are not run configs (a directory may hold others) are left out.
+    """
+    from mophongo.pipeline import RunConfig
+
+    paths: list[Path] = []
+    for pattern in patterns:
+        p = Path(pattern)
+        paths += sorted(p.glob("*.json")) if p.is_dir() else sorted(Path(s) for s in glob.glob(pattern))
+    configs = {}
+    for path in paths:
+        try:
+            configs[path] = RunConfig.from_json(path)
+        except Exception as exc:  # noqa: BLE001 - not a run config; the band check below reports a missing band
+            log.debug("%s: not a run config (%s)", path, exc)
+    if not configs:
+        raise SystemExit(f"no mophongo run configs in {' '.join(patterns)}")
+    return configs
+
+
+def observed_mosaics(pairs: list[str] | None) -> dict[str, Path]:
+    """``--observed <band>=<path> ...`` as band -> path."""
+    out = {}
+    for pair in pairs or []:
+        band, sep, path = pair.partition("=")
+        if not sep:
+            raise SystemExit(f"--observed takes <band>=<path>, not {pair}")
+        out[band.lower()] = Path(path)
+    return out
 
 
 def all_ids(chosen: dict[str, list[int]]) -> list[int]:
@@ -132,7 +175,10 @@ def cmd_select(args: argparse.Namespace, cat: Table) -> None:
     lrds = Table.read(args.lrds) if args.lrds else None
     chosen = sp.select_classes(cat, read_table(args.zout), read_table(args.release_zout), n=args.per_class,
                                lrds=lrds)
-    (args.out / "targets.json").write_text(json.dumps(chosen, indent=1) + "\n")
+    path = args.out / "targets.json"
+    if path.is_file():                                      # sources requested by id stay requested
+        chosen = sp.add_requested(chosen, json.loads(path.read_text()).get(sp.REQUESTED, []))
+    path.write_text(json.dumps(chosen, indent=1) + "\n")
     log.info("wrote %s: %s", args.out / "targets.json", {c: len(v) for c, v in chosen.items()})
 
 
@@ -144,7 +190,7 @@ def cmd_fits(args: argparse.Namespace, cat: Table) -> None:
     z_spec = {i: float(z[row[i]]) for i in ids if np.isfinite(z[row[i]])}
     dest = args.out / "eazy_fits.pkl"
     kept = pickle.loads(dest.read_bytes()) if dest.exists() else {}
-    new = sp.extract_fits({RELEASE: args.release_h5, NEW: args.h5}, ids, z_spec, workdir=args.h5.parent)
+    new = sp.extract_fits({args.release_label: args.release_h5, NEW: args.h5}, ids, z_spec, workdir=args.h5.parent)
     dest.write_bytes(pickle.dumps(kept | new))
     log.info("wrote %s: %d sources (%d new or replaced)", dest, len(kept | new), len(new))
 
@@ -163,25 +209,30 @@ def cmd_residuals(args: argparse.Namespace, cat: Table) -> None:
 
 
 def cmd_stamps(args: argparse.Namespace, cat: Table) -> None:
+    need(args, "configs")
     pos = positions(cat, all_ids(targets(args.out, args.ids)))
     cut = args.out / "cutouts"
-    field = field_of(args)
-    from mophongo.pipeline import RunConfig
     from mophongo.utils import bin_factor_from_wcs
 
+    configs = read_configs(args.configs)
+    bands = sp.miri_bands(cat)
+    by_band = sp.band_configs({path: cfg.name for path, cfg in configs.items()}, bands)
+    observed = observed_mosaics(args.observed)
     segmap = None
-    for band in sp.miri_bands(cat):
-        path = sites.band_config(field, band, args.site)
-        if not path.is_file():
-            log.warning("%s: no band config %s, no stamps", band, path)
+    for band in bands:
+        if band not in by_band:
+            log.warning("%s: no run config of the band in --configs, no MIRI stamps", band)
             continue
-        cfg = RunConfig.from_json(path)
+        cfg = configs[by_band[band]]
+        log.info("%s: run %s (%s)", band, cfg.name, by_band[band])
         segmap = segmap or Path(cfg.segmap)
-        sp.cut_stamps(Path(cfg.sci_lo), "miri_sci", band, pos, cut)
-        if args.run_dir is None:
-            log.info("%s: no --run-dir, no residual stamps", band)
-            continue
-        resid = args.run_dir / cfg.name / f"{cfg.name}_residual.fits"
+        sp.cut_stamps(Path(cfg.sci_lo), FITTED if observed else "miri_sci", band, pos, cut)
+        if observed:
+            if band in observed:
+                sp.cut_stamps(observed[band], "miri_sci", band, pos, cut)
+            else:
+                log.warning("%s: not in --observed, no stamps as observed", band)
+        resid = (args.run_dir / cfg.name if args.run_dir else Path(cfg.out_dir)) / f"{cfg.name}_residual.fits"
         if not resid.is_file():
             log.warning("%s: no residual %s", band, resid)
             continue
@@ -226,14 +277,14 @@ def cmd_overview(args: argparse.Namespace, cat: Table) -> None:
     lrds = Table.read(args.lrds) if args.lrds else None
     every = sp.select_classes(cat, zout, rel, n=None, lrds=lrds)
     row = {int(i): k for k, i in enumerate(cat["id"])}
-    survey = f"MINERVA {field_of(args).upper()}"
+    survey = survey_of(args)
     for cls, ids in chosen.items():
         rows = [row[i] for i in ids]
         titles, notes = sp.panel_text(cls, cat, rows, q)
         left_out = {i: sp.catalog_miri(cat, row[i], eazy_fits[i][NEW]["band"]) for i in ids}
         sp.overview_page(eazy_fits, ids, titles, notes, args.out / f"sed_{cls}.png",
                          f"{survey}: {sp.class_title(cls)}. The first {len(ids)} of {len(every[cls])}.", left_out,
-                         label=NEW, draw_fit=cls != "stars", overlay=RELEASE if cls == "z9" else None)
+                         label=NEW, draw_fit=cls != "stars", overlay=args.release_label if cls == "z9" else None)
     use = np.asarray(cat["use_phot"]) == 1
     lines = [f"# {survey}: EAZY with MIRI, diagnostics", "",
              f"Catalog {args.catalog.name}; new run {args.zout.name}; release run {args.release_zout.name}. "
@@ -255,17 +306,18 @@ def cmd_overview(args: argparse.Namespace, cat: Table) -> None:
 def cmd_pages(args: argparse.Namespace, cat: Table) -> None:
     need(args, "zout", "release_zout")
     zout, rel = read_table(args.zout), read_table(args.release_zout)
-    full = targets(args.out)
     chosen = targets(args.out, args.ids)
+    full = targets(args.out)
     eazy_fits = read_fits(args.out, chosen)
     header = fits.getheader(args.catalog, 1)
     hst, nircam, miri = sp.band_groups(cat)
-    setup = sp.PageSetup(survey=f"MINERVA {field_of(args).upper()}",
+    fitted = {"fitted": FITTED, "fitted_label": args.fitted_label or "fitted image"} if args.observed else {}
+    setup = sp.PageSetup(survey=survey_of(args),
                          miri_version=args.miri_version or header.get("MIRIVER", "(no MIRIVER)"),
                          eazy_run=args.eazy_run or args.zout.parent.name,
                          mophongo_run=args.mophongo_run or header.get("MIRIRUN", "(no MIRIRUN)"),
                          stamps=args.out / "cutouts", hst=hst, nircam=nircam, miri=miri,
-                         release=RELEASE, new=NEW)
+                         release=args.release_label, new=NEW, catalog=args.catalog.stem, **fitted)
     row = {int(i): k for k, i in enumerate(cat["id"])}
     z_spec = sp.spec_redshifts(cat)
     for cls, ids in chosen.items():
@@ -288,10 +340,16 @@ def main() -> None:
     ap.add_argument("--release-zout", type=Path, help="zout of the release run")
     ap.add_argument("--h5", type=Path, help=".eazypy.h5 of the new run (its directory holds FILTER.RES.latest)")
     ap.add_argument("--release-h5", type=Path, help=".eazypy.h5 of the release run")
-    ap.add_argument("--run-dir", type=Path, help="the mophongo run's field directory, holding <field>_<band>/")
-    ap.add_argument("--field", help="uds, cosmos, egs (default: from the catalog name)")
-    ap.add_argument("--site", choices=sites.SITES, default=sites.detect(),
-                    help="where the mosaics and band configs are (default: ozstar on the cluster, else local)")
+    ap.add_argument("--release-label", default=RELEASE,
+                    help="name of the comparison run on the pages (default: release); give the same to fits and "
+                    "pages, e.g. 'v1 no MIRI' when --release-zout/--release-h5 are a run without MIRI")
+    ap.add_argument("--configs", nargs="+", help="mophongo run configs: files, globs or directories (stamps)")
+    ap.add_argument("--run-dir", type=Path,
+                    help="directory holding <run name>/ with the residuals, where not the configs' out_dir (stamps)")
+    ap.add_argument("--observed", nargs="+", metavar="BAND=PATH",
+                    help="MIRI mosaics as observed, where mophongo fitted another image (stamps, pages)")
+    ap.add_argument("--fitted-label", help="the fitted image in words, with --observed, e.g. 'bCG-subtracted'")
+    ap.add_argument("--survey", help="survey and field in the page titles (default: from the catalog file name)")
     ap.add_argument("--out", type=Path, required=True, help="output directory (a version)")
     ap.add_argument("--per-class", type=int, default=5, help="sources per class (select)")
     ap.add_argument("--lrds", type=Path, help="table of little red dots with ra, dec")
@@ -303,6 +361,9 @@ def main() -> None:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     cat = read_table(args.catalog)
+    unknown = sorted(set(args.ids or []) - set(np.asarray(cat["id"]).astype(int).tolist()))
+    if unknown:
+        raise SystemExit(f"ids not in {args.catalog.name}: {unknown}")
     {"select": cmd_select, "fits": cmd_fits, "residuals": cmd_residuals, "stamps": cmd_stamps, "dja": cmd_dja,
      "overview": cmd_overview, "pages": cmd_pages}[args.command](args, cat)
 

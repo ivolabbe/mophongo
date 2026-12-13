@@ -403,13 +403,17 @@ their defaults.
 
 - `dir` (*str*, default `"data/PSF"`): directory of STDPSF grid files;
   generated grids are cached here too.
-- `pattern_hi`, `pattern_lo` (*str*, defaults the MINERVA pair
-  `STDPSF_NRC.._F444W_MJD\d+_GRID25_OS4` and
-  `STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4`): STDPSF filename regex for each
-  band. Grid files are named
+- `pattern_hi` (*str*, default `"STDPSF_NRC.._F444W_MJD\d+_GRID25_OS4"`):
+  STDPSF filename regex of the high-resolution band. Grid files are named
   `{prefix}_{DET}_{FILT}[_MJD{int}][_FOV{int}]_GRID{N}_{OS4|DET}`; a pattern
-  without an `_FOV` token matches any field of view (see {doc}`psf`). A
-  JSON string writes the backslash twice, as in the example above.
+  without an `_FOV` token matches any field of view (see {doc}`psf`). A JSON
+  string writes the backslash twice, as in the example above.
+- `pattern_lo` (*str*, default `"STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4"`): the
+  same for the low-resolution band. The defaults are the MINERVA pair; change
+  the filter token for another band.
+- `file_hi`, `file_lo` (*str | None*, default `None`): one FITS PSF image per
+  band in place of the drizzled STDPSF grids; see "PSFs from image files"
+  below.
 - `size` (*float | None*, default `4.0`): PSF stamp size in arcsec; `None`
   keeps the full native ePSF stamp.
 - `autobuild` (*bool*, default `True`): generate missing PSF grids with
@@ -422,16 +426,11 @@ their defaults.
   `src/mophongo/data/ee_reference.ecsv`); a JWST band the reference lacks is
   an error, a band of another telescope is left alone with a warning.
   `"none"` keeps the grids' own scale. The factor is recorded in the fit
-  table header ({doc}`outputs`).
+  table header ({doc}`outputs`); see {doc}`psf`.
 - `provenance` (*str*, default `"warn"`): what to do when the exposure list
   implies epochs no grid provides and `autobuild` is off: `"warn"` names them
   and fits with the grids that exist, `"error"` refuses to run, `"off"` skips
   the check.
-- `ee_anchor` (*str*, default `"crds"`): absolute scale of the PSF stamps,
-  whose sums turn fitted amplitudes and aperture fluxes into totals. `"crds"`
-  ties each band's stamps, with one factor, to the encircled-energy curve of
-  the CRDS aperture-correction reference; `"none"` uses the stamp sums as the
-  grids give them (see {doc}`psf`).
 - `workers` (*int*, default `1`): processes used when building ePSF grids;
   it parallelises within one pattern only, since bands of a field share
   `pattern_hi` and would race on the same filenames.

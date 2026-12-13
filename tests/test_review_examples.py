@@ -191,8 +191,8 @@ def _image(path: Path, n: int, scale: float, value: float) -> Path:
 def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray) -> Path:
     """Run make_mmiri_catalog.main() for UDS F770W on synthetic inputs; return the output dir.
 
-    The base catalog is the one RELEASES names for UDS (n3.0_v1.2); the fit table
-    holds the same ids at the positions ``fit_x``.
+    The band config names the base catalog, which ``sites.find_input`` finds in
+    the local tree; the fit table holds the same ids at the positions ``fit_x``.
     """
     mmc = _import_from(EXAMPLES, "make_minerva_configs")
     mm = _import_from(EXAMPLES / "minerva", "make_mmiri_catalog")
@@ -210,15 +210,17 @@ def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray) -
     base.write(cat)
     cfgdir.mkdir()
     (cfgdir / "uds_f770w.json").write_text(json.dumps(
-        {"name": "uds_f770w", "sci_hi": str(sci_hi), "sci_lo": str(sci_lo), "wht_lo": str(wht_lo)}))
+        {"name": "uds_f770w", "sci_hi": str(sci_hi), "sci_lo": str(sci_lo), "wht_lo": str(wht_lo),
+         "catalog": str(cat)}))
     (tables / "uds_f770w").mkdir(parents=True)
     Table({"id": ids, "x": fit_x, "y": np.full(5, 200.0), "ap_flux_est3_1": 10.0 * ids,
            "ap_err_est3_1": np.ones(5), "flag_astrom_1": np.zeros(5, np.int16)}
           ).write(tables / "uds_f770w" / "uds_f770w_fit_table.fits")
     monkeypatch.setattr(mmc, "DATA", data)
-    monkeypatch.setattr(mm, "HERE", cfgdir)
+    monkeypatch.setattr(mm.sites, "HERE", cfgdir)
     monkeypatch.setattr(sys, "argv", ["make_mmiri_catalog.py", "uds", "--tables", str(tables),
-                                      "--version", "v0.1", "--run", "run4", "--out", str(out)])
+                                      "--version", "v0.1", "--run", "run4", "--out", str(out),
+                                      "--site", "local"])
     mm.main()
     return out
 

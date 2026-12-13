@@ -5,32 +5,32 @@ This file tracks future desired features, checks, and investigations.
 - [ ] Drizzle the lo-res ePSF onto the detection grid (0.04"), not the lo-res
   grid (0.08"). Found 2026-12-09 with `psf.file_lo`; checked 2026-12-13 with a
   2x mock (`scratch/double_pixel_2x/v1/` in the main checkout, `mock_2x.py`,
-  README there). The first guess, that the lo-res pixel enters twice, is wrong
-  for the default `multi_resolution_method = "upsample"`: that path upsamples
-  the lo-res image and does not block-sum the templates (only `downsample`
-  does). The bias comes from the lo-res PSF stamp at 0.08": the kernel step
-  resizes it 2x (`resize_flux_conserving_inter_cubic`), which puts the model
-  half a 0.04" pixel off (0.02" in x and y) and changes its shape slightly.
-  Mock: 36 point sources, Gaussian PSFs (F444W 0.16", MIRI JDox FWHMs),
-  exact pixel integration, `flux_1_total` / truth (median; scatter < 0.0002):
+  README there). Fixed on branch `fix/lo-psf-detection-grid` (local, not yet
+  merged). The first guess, that the lo-res pixel enters twice, is wrong for
+  the default `multi_resolution_method = "upsample"`: that path upsamples the
+  lo-res image and does not block-sum the templates (only `downsample` does).
+  The bias comes from the k-fold resize of a 0.08" stamp in the kernel step
+  (`resize_flux_conserving_inter_cubic`). For an odd-sized stamp (centered on
+  a pixel, as image files often are) the resize puts the model half a 0.04"
+  pixel off and changes its shape; for the even-sized stamps DrizzlePSF writes
+  (`parity="even"`, centered on a pixel corner) it changes the shape only.
+  Mock: 36 point sources, Gaussian PSFs (F444W 0.16", MIRI JDox FWHMs), exact
+  pixel integration, `flux_1_total` / truth (median; scatter < 0.0002):
 
-  | band   | PSF at 0.08", no astrometry | PSF at 0.08", astrometry (default) | PSF at 0.04" |
-  |--------|--------|--------|--------|
-  | F560W  | 0.9889 | 1.0058 | 1.0000 |
-  | F770W  | 0.9901 | 1.0024 | 1.0000 |
-  | F1000W | 0.9918 | 1.0010 | 1.0000 |
-  | F1800W | 0.9968 | 1.0001 | 1.0000 |
+  | band   | odd, 0.08", no astrometry | odd, 0.08", astrometry | even, 0.08" (DrizzlePSF) | 0.04" |
+  |--------|--------|--------|--------|--------|
+  | F560W  | 0.9889 | 1.0058 | 1.0127 | 1.0000 |
+  | F770W  | 0.9901 | 1.0024 | 1.0072 | 1.0000 |
+  | F1000W | 0.9918 | 1.0010 | 1.0018 | 1.0000 |
+  | F1800W | 0.9968 | 1.0001 | 0.9999 | 1.0000 |
 
-  The astrometry fit absorbs the shift (2-3 mas left); the shape error leaves
-  +0.6% in F560W and +0.2% in F770W. A PSF at 0.04" is exact with and without
-  astrometry. The 6x and 3x numbers of the image-PSF mock (+3.6%, +0.7%) have
-  the same cause, not a second pixel box. The `_image_psf_stamp` docstring and
-  the commit message of 9f1f375 give the double-count explanation; correct the
-  docstring with the fix. Released MIRI fluxes are est3 apertures on the image
-  minus neighbors, so isolated sources are mostly unaffected; fit amplitudes
-  and the neighbor models carry the bias. Not checked: real MIRI PSF shapes
-  (non-Gaussian), DrizzlePSF's own stamp centering, the est3 aperture
-  correction.
+  A PSF at 0.04" is exact with and without astrometry. The 6x and 3x numbers
+  of the image-PSF mock (+3.6%, +0.7%) come from the resize, not a second
+  pixel box. On real data (A2744 F560W trial) the change is +0.2% to +0.45%
+  in `flux_1_total`, because DrizzlePSF stamps also carry their region
+  centroid's sub-pixel phase, which the kernels turn into a shift (TODO on
+  the fix branch). Released MIRI fluxes are est3 apertures on the image minus
+  neighbors: est3 moved +0.2% in that trial.
 - [ ] `multi_resolution_method = "downsample"` loses flux when template
   origins are not aligned to the lo-res blocks: -14% at 6x and -1.5% at 3x on
   the image-PSF mock (the warning in `Template.downsample` fires, but the run

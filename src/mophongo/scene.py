@@ -1189,9 +1189,9 @@ def generate_scenes(
         fraction.
     minimum_bright : int, optional
         Minimum bright anchors per scene, forwarded to
-        :func:`merge_small_scenes`. Pass an integer (the pipeline passes
-        ``FitConfig.scene_minimum_anchors``): the ``None`` default is
-        forwarded unchanged and fails inside ``merge_small_scenes``.
+        :func:`merge_small_scenes`. The pipeline passes
+        ``FitConfig.scene_minimum_anchors``; the ``None`` default means 0,
+        which merges nothing.
     max_merge_radius : float
         The scene length scale in pixels (pipeline passes
         ``FitConfig.scene_max_merge_radius``, 1500 px). One limit, read three
@@ -1218,6 +1218,10 @@ def generate_scenes(
     import scipy.sparse as sp
     from .scene_fitter import build_normal as build_normal_tree
 
+    if len(templates) == 0:
+        return [], np.zeros(0, dtype=int)
+    if minimum_bright is None:
+        minimum_bright = 0
     if weight is None:
         weight = np.ones_like(image, dtype=np.float32)
 
@@ -1959,7 +1963,8 @@ class Scene:
         if self.shifts is None or self.shift_basis is None or self.tree is None:
             return np.zeros_like(x), np.zeros_like(y)
 
-        # Ensure x, y are arrays
+        # Ensure x, y are arrays, remembering whether they were scalars
+        scalar = np.ndim(x) == 0 and np.ndim(y) == 0
         x = np.atleast_1d(x)
         y = np.atleast_1d(y)
 
@@ -1981,7 +1986,7 @@ class Scene:
                 shifts[i] = [0.0, 0.0]
 
         # If input was scalar, return scalars
-        if np.isscalar(x) and np.isscalar(y):
+        if scalar:
             return float(shifts[0, 0]), float(shifts[0, 1])
         return shifts[:, 0], shifts[:, 1]
 
@@ -2323,7 +2328,11 @@ class Scene:
             h, w = model_cut.shape
             step = max(h // 7, w // 7, 10)  # ~15 arrows per dimension, minimum 10 pixels
 
-            y_grid, x_grid = np.mgrid[step // 2 : h : step, step // 2 : w : step]
+            # start inside the box: on a scene thinner than step // 2 the grid
+            # would otherwise be empty and the max() below would raise
+            gy0 = step // 2 if h > step // 2 else h // 2
+            gx0 = step // 2 if w > step // 2 else w // 2
+            y_grid, x_grid = np.mgrid[gy0 : h : step, gx0 : w : step]
             dx_grid = np.zeros_like(x_grid, dtype=float)
             dy_grid = np.zeros_like(y_grid, dtype=float)
 

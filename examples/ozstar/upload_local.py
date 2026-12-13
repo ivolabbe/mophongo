@@ -30,6 +30,7 @@ under a name a fit would read.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -91,6 +92,30 @@ def remote_sizes() -> dict[str, int]:
     return sizes
 
 
+def remote_md5(bases: list[str]) -> dict[str, str]:
+    """``basename -> md5`` of the named files in the shared data directory."""
+    if not bases:
+        return {}
+    out = submit.ssh(
+        f"cd {shlex.quote(ozroot.data_dir())} && md5sum -- "
+        + " ".join(shlex.quote(b) for b in bases), check=False)
+    digests: dict[str, str] = {}
+    for line in out.splitlines():
+        digest, _, base = line.partition("  ")
+        if base:
+            digests[base] = digest
+    return digests
+
+
+def local_md5(path: Path) -> str:
+    """MD5 of a local file, read in chunks so a mosaic is never held whole."""
+    digest = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 24), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def upload_one(path: Path, base: str) -> None:
     """Stream one file to the data directory, compressed in transit."""
     data = ozroot.data_dir()
@@ -116,7 +141,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=HERE,
                     help="where the manifests go; ozify.py reads them from here")
     ap.add_argument("--replace", action="store_true",
-                    help="overwrite an input already on /fred whose size "
+                    help="overwrite an input already on /fred whose content "
                          "differs from the local file")
     ap.add_argument("--dry-run", action="store_true",
                     help="write the manifests and list what would be sent, "
@@ -137,9 +162,13 @@ def main() -> None:
     log.info("%d distinct input(s), %.1f GB, for %s", len(wanted), total / 1e9,
              ozroot.data_dir())
     have = {} if args.dry_run else remote_sizes()
+    # An equal size is not equal content: a FITS file remade on the same grid
+    # keeps its byte count. Hash those, and only those, on both ends.
+    same_size = [b for b, p in wanted.items() if have.get(b) == p.stat().st_size]
+    have_md5 = remote_md5(same_size)
     for base, path in sorted(wanted.items()):
         size = path.stat().st_size
-        if have.get(base) == size:
+        if base in have_md5 and have_md5[base] == local_md5(path):
             log.info("  have   %s", base)
             continue
         if base in have and not args.replace:
@@ -147,7 +176,8 @@ def main() -> None:
             # under every run that has read it. That is a decision, not a retry.
             raise SystemExit(
                 f"{base} is on /fred with {have[base]} bytes and local has "
-                f"{size}. Pass --replace to overwrite it, or give the new "
+                f"{size}{' with a different MD5' if have[base] == size else ''}. "
+                "Pass --replace to overwrite it, or give the new "
                 "file a name that carries its version.")
         log.info("  %-7s %s  (%.2f GB)", "replace" if base in have else "send",
                  base, size / 1e9)

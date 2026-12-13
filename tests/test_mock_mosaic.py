@@ -23,6 +23,10 @@ def _build(tmp_path):
             ]
         },
         miri_frames={"f770w": [Pointing(ra=34.5, dec=-5.2, pa=0.0)]},
+        # a 256-pixel reference grid instead of the auto-sized 7678 (235 MB
+        # per F444W file): these tests read the CSV rows, the CRPIX nesting
+        # and the footprints, none of which depends on the mosaic size
+        mosaic_npix=(256, 256),
     )
     return mock.write()
 
@@ -62,6 +66,9 @@ def test_inject_noise_roundtrip(tmp_path):
         miri_frames={"f770w": [Pointing(ra=34.5, dec=-5.2, pa=0.0)]},
         noise_K={"f444w": 0.0768},
         noise_seed=0,
+        # 2048 pixels (82") reach past the gap between the NIRCam modules, so
+        # F444W has covered pixels with one and two overlapping frames
+        mosaic_npix=(2048, 2048),
     )
     paths = mock.write()
     for filt in ("f444w", "f770w"):

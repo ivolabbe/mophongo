@@ -213,7 +213,7 @@ in the run config:
 At load time the pipeline then repairs `sci_hi` / `wht_hi` (cores filled
 with the PSF model, weights restored), flags the catalog and
 segmentation map in memory, and proceeds — nothing on disk changes, and
-the repaired templates are what lands in the run's `*_stamps.fits`, so
+the repaired templates are what lands in the run's `*_stamps.h5`, so
 they can be inspected there as usual. Diagnostics (fit table, flag log,
 per-star PNGs) are written to `out_dir/repaired/`. The core fit reuses
 the pipeline's own `psf.pattern_hi` ePSFs and the same epoch policy, so no

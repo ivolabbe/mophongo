@@ -14,6 +14,37 @@
   MINERVA release on arc from the OzStar login node and stage it with datamover
   jobs; `make_minerva_configs.py --latest` builds configs from the scan.
 
+### Changes to the photometry since 0.1.0
+
+Defaults and columns that change the numbers a run writes, newest first.
+
+- `860fe2a` `fit_method = "floor"` (was NNLS): fluxes are bounded at
+  `-floor_sigma * err_pred`, `floor_sigma = 1.5`.
+- `533f659` `phot.aperture_ee` 0.70 -> 0.50.
+- `da47aee` Frame tables accept base-36 activity ids; such frames were dropped
+  and lost their SIP terms in the drizzled PSFs.
+- `efcdabc` New `value_added` module: the MIRI value-added catalog columns.
+- `dbc342d` MINERVA configs: staged SUPER catalogs and
+  `phot.totcor_col = "tot_cor_cen"`.
+- `2dfeb77` New `catalog_prep` module: Kron fill and centered `tot_cor` for
+  the SUPER catalogs.
+- `3eea537` `psf.ee_anchor = "crds"`: PSF stamps scaled to the CRDS
+  encircled-energy curves (the 4" MIRI stamps of the Abell 2744 run held 4-6%
+  less); header cards `EEANC<i>`, `EESCL<i>`, `EERAD<i>`, `EEVAL<i>`,
+  `EEREF<i>`.
+- `a759fe4` A low-resolution mosaic that is not the high-resolution grid
+  binned is refused (offsets under 0.75 high-resolution pixels are logged).
+- `f98ccb9` est3: `cor_<i>` is a ratio of absolute encircled energies, new
+  column `ee_psf_hi`; `phot.totcor_col` reads the catalog's total correction.
+- `31c8f47` est3: `cor_<i>` (joint in PSF and aperture) replaces
+  `psfcor_<i>`.
+- `7774760` Step `phot`: redo the aperture photometry of a finished run;
+  tables are versioned (`<name>_fit_table.v<N>.fits`).
+- `5935657` `phot.kron_k` 2.5 -> 1; MINERVA configs name the catalog aperture
+  and Kron columns.
+- `fdb14aa` New columns `ap_err_<i>`, `ap_err_corr_<i>`, `ap_err_cat_<i>`,
+  `ap_err_est3_<i>`.
+
 ## 0.1.0 (2026-08-20)
 
 183 commits since `v0.0.3` (2025-09-02); 225 files, +124k/-22k lines.

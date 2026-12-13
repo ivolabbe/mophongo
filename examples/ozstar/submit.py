@@ -31,6 +31,7 @@ depends on the laptop staying awake.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import shlex
 import subprocess
@@ -242,6 +243,13 @@ def push(names: list[str], psf_globs: list[str] | None = None) -> None:
             if not path.exists():
                 raise SystemExit(f"missing {path}; run ozify.py first")
             files.append(path)
+        # ozify.py froze the run into out_dir. A config written under another
+        # OZSTAR_RUN or OZSTAR_BASE would write over that run's products.
+        got = json.loads((HERE / f"{name}_ozstar.json").read_text()).get("out_dir")
+        if got != ozroot.out_dir(name):
+            raise SystemExit(f"{name}_ozstar.json writes to {got}, not "
+                             f"{ozroot.out_dir(name)}; re-run ozify.py under the "
+                             "current OZSTAR_RUN and OZSTAR_BASE")
     upload(files, ozroot.config_dir())
     log.info("pushed %d job script(s), %d config file(s)", len(scripts), len(files))
     if psf_globs:

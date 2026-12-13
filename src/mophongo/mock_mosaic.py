@@ -27,6 +27,8 @@ from __future__ import annotations
 import dataclasses as _dc
 import json
 import logging
+import re
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -409,10 +411,11 @@ def gaussian_blur_psf(
 
 # F0xx/F1xx ≤ 212 → SW, ≤ 480 → LW, else MIRI.
 def _family_of(filter_name: str) -> str:
-    """Map filter name (e.g. ``'f444w'``) to aperture-group key."""
+    """Map filter name (e.g. ``'f444w'``, ``'f410m'``, ``'f322w2'``) to aperture-group key."""
     name = filter_name.lower().strip()
-    if name.startswith("f") and name[1:].rstrip("w").isdigit():
-        num = int(name[1:].rstrip("w"))
+    m = re.match(r"f(\d{3,4})", name)
+    if m:
+        num = int(m.group(1))
         if num <= 212:
             return "nircam_sw"
         if num <= 480:
@@ -929,7 +932,11 @@ class MockMosaic:
             ).astype(np.float32)
         sigma_pix = (R * sigma_nom).astype(np.float32)
 
-        rng = np.random.default_rng(_seed)
+        # One stream per filter: with a shared seed, bands on the same grid
+        # would otherwise get the same standardized noise image.
+        rng = np.random.default_rng(
+            None if _seed is None else [int(_seed), zlib.crc32(filter_name.encode())]
+        )
         noise = rng.normal(
             scale=np.where(sigma_pix > 0, sigma_pix, 1.0),
             size=sigma_pix.shape,
@@ -991,8 +998,8 @@ class MockMosaic:
         fam = _family_of(filter_name)
         up = filter_name.upper()
         if fam == "miri":
-            return f"UDS_MIRI_{up}_OS4_GRID1"
-        return f"UDS_NRC.._{up}_OS4_GRID1"
+            return f"STDPSF_MIRI_{up}_FOV8_GRID1_OS4"
+        return f"STDPSF_NRC.._{up}_FOV4_GRID1_OS4"
 
     def load_drizzle_psfs(self, paths: dict[str, dict],
                           psf_dir: Path | str | None = None,
@@ -1009,6 +1016,11 @@ class MockMosaic:
             pat = override.get(filt) or self._stpsf_pattern_for(filt)
             dp.load_jwst_stdpsf(local_dir=str(d), filter_pattern=pat,
                                 verbose=False)
+            if not dp.epsf_obj.epsf:
+                raise FileNotFoundError(
+                    f"no ePSF grid matches {pat!r} for {filt} in {d}; "
+                    f"pass stpsf_patterns or MockMosaic.stpsf_patterns"
+                )
             dpsfs[filt] = dp
             patterns[filt] = pat
         self._dpsfs = dpsfs
@@ -1056,12 +1068,14 @@ class MockMosaic:
                              positions_radec: tuple[np.ndarray, np.ndarray] | None = None,
                              filter_position_offsets_pix: dict[str, tuple[float, float]] | None = None,
                              seed: int | None = None,
+                             flux_ratio: dict[str, float] | None = None,
                              ) -> "Table":
         """Inject ``n`` sources with log-uniform matched-filter SNR.
 
         Positions are sampled inside the ``ref_filter`` coverage; per-source flux
         is set from the matched filter on the ``ref_filter`` wht map, and the
-        same true flux is painted in every filter. When ``source_sigma_pix`` is
+        same true flux is painted in every filter (times ``flux_ratio`` where
+        given). When ``source_sigma_pix`` is
         non-zero, each point-source PSF is convolved with a circular Gaussian of
         that intrinsic size before SNR calibration and painting.
 
@@ -1077,6 +1091,10 @@ class MockMosaic:
             filter_position_offsets_pix: Per-filter ``(dx, dy)`` pixel offsets
                 applied when painting, for astrometric-recovery tests.
             seed: Random seed overriding ``noise_seed``.
+            flux_ratio: Per-filter flux as a fraction of the ``ref_filter``
+                flux, e.g. ``{"f444w": 0.05}`` for faint templates. Filters
+                not listed get the reference flux; the reference filter
+                itself cannot be listed.
 
         Returns:
             Truth table with ``id``/``ra``/``dec``, source-profile metadata,
@@ -1085,6 +1103,11 @@ class MockMosaic:
         """
         if ref_filter not in dpsfs:
             raise KeyError(f"ref_filter {ref_filter!r} not in dpsfs ({list(dpsfs)})")
+        ratio = dict(flux_ratio or {})
+        if ref_filter in ratio:
+            raise ValueError(
+                f"flux_ratio cannot scale the ref_filter {ref_filter!r}; its flux sets the SNR"
+            )
         _snr = snr_range if snr_range is not None else self.snr_range
         _apr = apertures_arcsec if apertures_arcsec is not None else self.apertures_arcsec
         rng = np.random.default_rng(seed if seed is not None else self.noise_seed)
@@ -1326,9 +1349,10 @@ class MockMosaic:
                 y0, y1 = yi0[i], yi0[i] + sz
                 x0, x1 = xi0[i], xi0[i] + sz
                 if y0 < 0 or x0 < 0 or y1 > ny_f or x1 > nx_f:
+                    valid[filt][i] = False  # not painted in this filter
                     continue
                 unit_model = psfs[filt][i]
-                source_img = fluxes[i] * unit_model
+                source_img = fluxes[i] * ratio.get(filt, 1.0) * unit_model
                 sci[y0:y1, x0:x1] += source_img
                 truth_img[y0:y1, x0:x1] += source_img
                 model_records.append(
@@ -1365,11 +1389,15 @@ class MockMosaic:
             xi, yi = per_filter_xy[filt]
             truth[f"x_{filt}"] = xi.astype(np.float32)
             truth[f"y_{filt}"] = yi.astype(np.float32)
-            flux_filt = np.where(valid[filt], fluxes, np.nan).astype(np.float32)
+            flux_filt = np.where(valid[filt], fluxes * ratio.get(filt, 1.0), np.nan).astype(np.float32)
             truth[f"flux_{filt}"] = flux_filt
             truth[f"flux_{filt}"].unit = self.bunit
             pscale = paths[filt]["pscale"]
-            fracs = _aper_fractions(psfs[filt], pscale, _apr, valid[filt])
+            # the source sits at its own position inside the stamp, which is
+            # pasted at the Cutout2D origin, not at the stamp center
+            sz = psfs[filt].shape[1]
+            centers = np.column_stack([xi - _paste_origin(xi, sz), yi - _paste_origin(yi, sz)])
+            fracs = _aper_fractions(psfs[filt], pscale, _apr, valid[filt], centers)
             for k, D in enumerate(_apr):
                 col = f"flux_aper_D{int(D * 100):03d}_{filt}"
                 truth[col] = (flux_filt * fracs[k]).astype(np.float32)
@@ -1551,15 +1579,25 @@ class MockMosaic:
 
 
 def _aper_fractions(psf_cube: np.ndarray, pscale_arcsec: float,
-                    diameters_arcsec, valid: np.ndarray) -> np.ndarray:
-    """Fraction of each unit-sum PSF inside circular apertures."""
-    N, ny, nx = psf_cube.shape
-    yy, xx = np.mgrid[:ny, :nx]
-    cy, cx = (ny - 1) / 2.0, (nx - 1) / 2.0
-    r_pix = np.hypot(xx - cx, yy - cy)
-    out = np.zeros((len(diameters_arcsec), N), dtype=np.float32)
+                    diameters_arcsec, valid: np.ndarray,
+                    centers_xy: np.ndarray) -> np.ndarray:
+    """Fraction of each stamp inside circular apertures on its source.
+
+    Args:
+        psf_cube: Painted unit-flux stamps, shape ``(N, ny, nx)``.
+        pscale_arcsec: Stamp pixel scale.
+        diameters_arcsec: Aperture diameters.
+        valid: Sources to measure; the others get NaN.
+        centers_xy: Source ``(x, y)`` inside each stamp, shape ``(N, 2)``;
+            the apertures are centered there, with exact pixel overlap.
+    """
+    from photutils.aperture import CircularAperture
+
+    N = psf_cube.shape[0]
+    out = np.full((len(diameters_arcsec), N), np.nan, dtype=np.float32)
     for k, D in enumerate(diameters_arcsec):
-        mask = r_pix <= 0.5 * D / pscale_arcsec
-        frac = (psf_cube * mask).reshape(N, -1).sum(axis=1)
-        out[k] = np.where(valid, frac, np.nan)
+        r = 0.5 * D / pscale_arcsec
+        for i in np.flatnonzero(valid):
+            aper = CircularAperture(centers_xy[i], r=r)
+            out[k, i] = aper.do_photometry(psf_cube[i], method="exact")[0][0]
     return out

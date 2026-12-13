@@ -19,7 +19,6 @@ from photutils.segmentation import (
     detect_sources,
     SegmentationImage,
 )
-from photutils.segmentation.catalog import DEFAULT_COLUMNS
 from photutils.segmentation import deblend_sources
 from skimage.morphology import binary_dilation, dilation, disk  # , square
 from skimage.measure import label
@@ -526,7 +525,6 @@ def calibrate_ivar_with_bg_median(
 
     # Median filter detrending on DET
     k_med = max(5, N)
-    bg_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=float(bg_smooth_sigma_bin), truncate=3.0)
 
     det_trend = median_filter(det_bin, size=k_med, mode="nearest")
     det0 = det_bin - det_trend
@@ -688,13 +686,16 @@ def fit_psf_stamp(
 
     y, x = np.indices(data.shape)
     flat = np.ones_like(psf_model)
+    # fit only pixels with finite data and a finite, positive sigma
+    sigma = np.broadcast_to(sigma, data.shape)
+    ok = np.isfinite(data) & np.isfinite(sigma) & (sigma > 0)
 
-    A = np.vstack([(psf_model / sigma), (flat / sigma)]).reshape(2, -1).T
-    b = (data / sigma).ravel()
+    A = np.vstack([(psf_model[ok] / sigma[ok]), (flat[ok] / sigma[ok])]).T
+    b = data[ok] / sigma[ok]
     coeff, *_ = np.linalg.lstsq(A, b, rcond=None)
     model = coeff[0] * psf_model + coeff[1]
-    chi2 = np.sum(((data - model) ** 2) / sigma**2)
-    dof = data.size - 2
+    chi2 = np.sum(((data[ok] - model[ok]) ** 2) / sigma[ok] ** 2)
+    dof = int(ok.sum()) - 2
     return coeff[0], chi2 / dof
 
 
@@ -710,7 +711,7 @@ def _expand_remap(pos_xy, k):
     # center-of-pixel convention (pixel centers at integers)
     shift = (k - 1) / 2.0
     x, y = pos_xy
-    return (x + shift) * k, (y + shift) * k
+    return x * k + shift, y * k + shift
 
 
 def find_saturated_stars(
@@ -763,8 +764,8 @@ def find_saturated_stars(
 
     # catalog on the binned grid
     cat = SourceCatalog(sci_b, seg)
-    xb = np.asarray(cat.xcentroid.value, dtype=np.float32)
-    yb = np.asarray(cat.ycentroid.value, dtype=np.float32)
+    xb = np.atleast_1d(np.asarray(cat.xcentroid, dtype=np.float32))
+    yb = np.atleast_1d(np.asarray(cat.ycentroid, dtype=np.float32))
 
     # min over ncen×ncen around each centroid (on binned weight map)
     if ncen is None or ncen < 1:
@@ -836,15 +837,20 @@ def _deblend_label_info(
         return {int(label): (int(label), 1, False) for label in labels}
 
     parent_data = np.asarray(parent_segmap.data if isinstance(parent_segmap, SegmentationImage) else parent_segmap)
-    parent_by_label: dict[int, int] = {}
-    for label in labels:
-        parents = parent_data[final_data == label]
-        parents = parents[parents > 0]
-        if parents.size == 0:
-            parent_by_label[int(label)] = int(label)
-            continue
-        vals, counts = np.unique(parents, return_counts=True)
-        parent_by_label[int(label)] = int(vals[np.argmax(counts)])
+    # A label without a positive parent is its own parent. The others take
+    # their most frequent positive parent, the lowest one on a count tie,
+    # from one pass over the (final, parent) pixel pairs: a full-image mask
+    # per label made the cost pixels x labels.
+    parent_by_label: dict[int, int] = {int(label): int(label) for label in labels}
+    both = (final_data > 0) & (parent_data > 0)
+    pairs, counts = np.unique(
+        np.stack([final_data[both], parent_data[both]]), axis=1, return_counts=True
+    )
+    pairs = pairs[:, np.lexsort((pairs[1], -counts, pairs[0]))]
+    first = np.ones(pairs.shape[1], dtype=bool)  # first pair of each final label
+    first[1:] = pairs[0, 1:] != pairs[0, :-1]
+    for label, parent in zip(pairs[0, first].tolist(), pairs[1, first].tolist()):
+        parent_by_label[int(label)] = int(parent)
 
     child_counts: dict[int, int] = {}
     for parent in parent_by_label.values():
@@ -957,7 +963,7 @@ class Catalog:
     params: dict[str, float | int] = field(default_factory=dict)
     header: fits.Header | None = None
     wcs: WCS | None = None
-    default_columns: list[str] = field(default_factory=lambda: DEFAULT_COLUMNS)
+    default_columns: list[str] = field(default_factory=lambda: list(DEFAULT_COLUMNS))
 
     def __post_init__(self) -> None:
         defaults = {
@@ -1011,8 +1017,10 @@ class Catalog:
         """
         # Load sci and wht if they are file paths, force float32
         if isinstance(sci, (str, Path)):
-            sci_data = fits.getdata(sci).astype(np.float32)
-            header = fits.getheader(sci)
+            # header from the HDU that holds the pixels (an i2d mosaic has an
+            # empty primary HDU and the image in an extension)
+            sci_data, header = fits.getdata(sci, header=True)
+            sci_data = sci_data.astype(np.float32)
         else:
             sci_data = np.asarray(sci).astype(np.float32)
 
@@ -1063,6 +1071,12 @@ class Catalog:
             threshold=float(self.params["detect_threshold"]),
             npixels=self.params["detect_npixels"],
         )
+        if segmap is None:  # photutils returns None when nothing is detected
+            raise ValueError(
+                "Catalog: no sources detected above detect_threshold="
+                f"{self.params['detect_threshold']} with detect_npixels="
+                f"{self.params['detect_npixels']}"
+            )
         # Dilate the segmentation map to include more pixels
         if self.params["dilate_segmap"] > 0:
             print(f"Dilating segmentation map with size {self.params['dilate_segmap']}")
@@ -1120,6 +1134,12 @@ class Catalog:
         else:  # assume wht is inverse variance
             self.ivar = self.wht
 
+        if self.ivar is None:
+            raise ValueError(
+                "Catalog: estimate_background=True leaves ivar unset; "
+                "set estimate_ivar=True as well, or pass ivar"
+            )
+
         if self.segmap is None:
             self._detect()
 
@@ -1170,7 +1190,7 @@ class Catalog:
         sharp_lohi: tuple[float, float] = (0.2, 1.2),
         chi2_max: float = 3.0,
         return_seg: bool = False,
-    ) -> Table | tuple[Table, SegmentationImage]:
+    ) -> tuple[Table, np.ndarray]:
         """Select point-like sources and optionally fit a PSF stamp to each.
 
         Candidates must pass ``r50 < r50_max``, ``eccentricity < eccen_max``,
@@ -1213,8 +1233,9 @@ class Catalog:
             for row in table:
                 y0 = int(row["y"])
                 x0 = int(row["x"])
-                y_slice = slice(max(0, y0 - half), min(self.sci.shape[0], y0 + half + 1))
-                x_slice = slice(max(0, x0 - half), min(self.sci.shape[1], x0 + half + 1))
+                # cut the stamp to the PSF's own size, even or odd
+                y_slice = slice(max(0, y0 - half), min(self.sci.shape[0], y0 - half + psf.shape[0]))
+                x_slice = slice(max(0, x0 - half), min(self.sci.shape[1], x0 - half + psf.shape[1]))
                 stamp = self.sci[y_slice, x_slice]
                 sigma_im = np.sqrt(1.0 / self.ivar[y_slice, x_slice])
                 if stamp.shape != psf.shape:
@@ -1287,41 +1308,41 @@ class Catalog:
             fig, ax = plt.subplots()
         else:
             fig = ax.figure  # <-- add this line
-            titles = ["data", "psf", "data - psf", "data - psf x kernel", "kernel"]
-            kws = dict(
-                vmin=-5.3, vmax=-1.5, cmap="bone_r", origin="lower", interpolation="nearest"
+        titles = ["data", "psf", "data - psf", "data - psf x kernel", "kernel"]
+        kws = dict(
+            vmin=-5.3, vmax=-1.5, cmap="bone_r", origin="lower", interpolation="nearest"
+        )
+
+        from matplotlib.colors import ListedColormap
+
+        # Create a new colormap with the first color transparent
+        cmap = segm.cmap
+        cmap_mod = ListedColormap(np.vstack(([0, 0, 0, 0], cmap(np.arange(1, cmap.N)))))
+        ax.imshow(np.log10(stamp / scl + offset), **kws)
+        ax.imshow(segmask, origin="lower", cmap=cmap_mod, alpha=alpha)
+        ax.axis("off")
+        ax.set_title(f"ID {idnum}")
+        text_lines = []
+        if keys:
+            for col in keys:
+                val = row[col]
+                try:
+                    sval = f"{val:.2f}"
+                except Exception:
+                    sval = str(val)
+                text_lines.append(f"{col}: {sval}")
+        if text_lines:
+            ax.text(
+                0.02,
+                0.98,
+                "\n".join(text_lines),
+                color="w",
+                fontsize=10,
+                ha="left",
+                va="top",
+                transform=ax.transAxes,
+                bbox=dict(facecolor="black", alpha=0.4, lw=0),
             )
-
-            from matplotlib.colors import ListedColormap
-
-            # Create a new colormap with the first color transparent
-            cmap = segm.cmap
-            cmap_mod = ListedColormap(np.vstack(([0, 0, 0, 0], cmap(np.arange(1, cmap.N)))))
-            ax.imshow(np.log10(stamp / scl + offset), **kws)
-            ax.imshow(segmask, origin="lower", cmap=cmap_mod, alpha=alpha)
-            ax.axis("off")
-            ax.set_title(f"ID {idnum}")
-            text_lines = []
-            if keys:
-                for col in keys:
-                    val = row[col]
-                    try:
-                        sval = f"{val:.2f}"
-                    except Exception:
-                        sval = str(val)
-                    text_lines.append(f"{col}: {sval}")
-            if text_lines:
-                ax.text(
-                    0.02,
-                    0.98,
-                    "\n".join(text_lines),
-                    color="w",
-                    fontsize=10,
-                    ha="left",
-                    va="top",
-                    transform=ax.transAxes,
-                    bbox=dict(facecolor="black", alpha=0.4, lw=0),
-                )
 
         return fig, ax
 
@@ -1380,7 +1401,7 @@ class Catalog:
             seg_overlay = _mean_downsample(seg, nb) > 0.0
 
         # plot
-        v = float(np.std(s_bin)) * fac / nbin
+        v = float(np.std(s_bin)) * fac / nb
         fig, ax = plt.subplots(2, 2, figsize=figsize)
         ax = ax.flatten()
 
@@ -1839,7 +1860,8 @@ def flag_saturated_segments(
         returned.
     fit_table
         Table from :func:`mophongo.saturate.repair_saturated_holes`.
-        Required columns: ``xc, yc, amplitude``; optional ``ok``
+        Required columns: ``xc, yc, amplitude``; optional ``id`` (unique
+        per star; the 1-based row number when absent), ``ok``
         (only ``ok=True`` rows are used), ``shift_x, shift_y``
         (added to ``xc, yc`` for the model centre), and ``r_in, r_out``
         (repair geometry, used to bound the core fill).
@@ -1927,13 +1949,19 @@ def flag_saturated_segments(
 
     has_shift = ("shift_x" in fit_table.colnames
                  and "shift_y" in fit_table.colnames)
+    # one key per star: its id, or its row number when the table has no ids
+    fit_ids = (np.asarray(fit_table["id"], dtype=int)
+               if "id" in fit_table.colnames
+               else np.arange(1, len(fit_table) + 1))[ok_mask]
+    if len(np.unique(fit_ids)) != len(fit_ids):
+        raise ValueError("fit_table ids must be unique (one row per star)")
 
     # label -> (model_flux, fit_id) of the star claiming it most strongly
     claims: dict[int, tuple[float, int]] = {}
     star_windows: dict[int, tuple[int, int, int, int]] = {}
     star_centres: dict[int, tuple[float, float]] = {}
     log_rows: list[tuple] = []
-    for row in fit_table[ok_mask]:
+    for fit_id, row in zip(fit_ids.tolist(), fit_table[ok_mask]):
         amp = float(row[amplitude_col])
         if not np.isfinite(amp) or amp <= 0:
             continue
@@ -1942,7 +1970,6 @@ def flag_saturated_segments(
         if has_shift:
             xc += float(row["shift_x"])
             yc += float(row["shift_y"])
-        fit_id = int(row["id"]) if "id" in fit_table.colnames else -1
 
         # Stamp window on the image grid, clipped to the bounds.
         y0 = int(round(yc)) - sh // 2
@@ -2049,8 +2076,7 @@ def flag_saturated_segments(
         #     that belonged to (now zeroed) flagged wing segments.
         star_geom: dict[int, tuple[float, float, float, float]] = {}
         if all(c in fit_table.colnames for c in ("r_in", "r_out")):
-            for row in fit_table[ok_mask]:
-                fid = int(row["id"]) if "id" in fit_table.colnames else -1
+            for fid, row in zip(fit_ids.tolist(), fit_table[ok_mask]):
                 xg = float(row["xc"]) + (float(row["shift_x"]) if has_shift else 0.0)
                 yg = float(row["yc"]) + (float(row["shift_y"]) if has_shift else 0.0)
                 star_geom[fid] = (yg, xg, float(row["r_in"]), float(row["r_out"]))

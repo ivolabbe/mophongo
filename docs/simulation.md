@@ -151,7 +151,9 @@ mosaic FITS stubs), {meth}`~mophongo.mock_mosaic.MockMosaic.inject_noise_all`
 sources and returns the truth table. Per-source flux is set from a
 log-uniform target SNR via the matched filter on the reference-filter
 weight map, and the same true flux is painted in every filter through
-{meth}`~mophongo.mock_mosaic.MockMosaic.get_filter_psf_radec`. Positions are
+{meth}`~mophongo.mock_mosaic.MockMosaic.get_filter_psf_radec`, unless
+`flux_ratio` gives a filter a fraction of it (e.g. `{"f444w": 0.05}` for
+templates fainter than the fitted band). Positions are
 rejection-sampled inside the valid drizzled-PSF coverage
 ({meth}`~mophongo.mock_mosaic.MockMosaic.sample_positions`); keyword options
 select the sampling footprint, explicit positions, per-filter position
@@ -256,7 +258,9 @@ All four are frozen dataclasses; follow the links for field-level detail.
   recovery statistics downstream scripts consume: `med_hi`/`med_lo` and
   `p16_lo`/`p84_lo` (recovered/true flux medians and quantiles),
   `pull_lo_median`/`pull_lo_std` (error-normalized pulls),
-  `resid_std_over_noise`, plus run bookkeeping (`template_extension`,
+  `resid_std_over_noise` (standard deviation of the low-resolution
+  residual in units of each pixel's sigma, over pixels with weight; 1 for a
+  noise-limited fit), plus run bookkeeping (`template_extension`,
   `n_fit`, `n_position_mismatched`, `wiener_lambda`,
   `n_source_diagnostics`).
 
@@ -391,16 +395,16 @@ shift fields.
 result = ver.run_pipeline_extension_scenario(
     "psf_convolution", out_dir="verify_out", paths=paths, noise_info=noise_info,
     truth=truth, psf_maps=psf_maps,
-    fit_overrides={"aperture_diam": 0.7},  # extra FitConfig keywords
+    fit_overrides={"phot": {"aperture_diam": 0.7}},  # extra FitConfig keywords
 )
 ```
 
 Keyword options (see the API reference for the full list) control the
 segmentation dilation, astrometric iterations, background fitting, the
 diagnostic figure counts and crop sizes, the truth-matching offset cut, and
-`fit_overrides` — extra {class}`~mophongo.fit.FitConfig` keywords merged
-over the scenario defaults, e.g. a per-band `aperture_diam` matching a
-production run.
+`fit_overrides`: extra {class}`~mophongo.fit.FitConfig` keywords merged
+over the scenario defaults, e.g. a per-band `phot.aperture_diam` matching a
+production run. A `phot` override replaces the scenario's whole `phot` block.
 
 ### Diagnostic figure helpers
 

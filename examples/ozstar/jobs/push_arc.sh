@@ -78,10 +78,21 @@ while read -r d; do
             >> "$TMP/remote.txt"
     fi
 done < "$TMP/dirs.txt"
+# With COMPRESS a file is stored as <name>.gz. List it under the local name as
+# well, or a resubmitted job finds none of them and starts over.
+if [[ $COMPRESS == 1 ]]; then
+    sed -n 's|\.gz$||p' "$TMP/remote.txt" > "$TMP/remote_gz.txt"
+    cat "$TMP/remote_gz.txt" >> "$TMP/remote.txt"
+fi
 sort -u -o "$TMP/remote.txt" "$TMP/remote.txt"
 echo "    $(wc -l < "$TMP/remote.txt") entries already on arc"
 
-comm -23 "$TMP/local.txt" "$TMP/remote.txt" > "$TMP/missing.txt"
+# A name already on arc does not mean the same bytes: a photometry pass
+# rewrites the fit table, the log, the PSF maps and the JSON and README files
+# in place (MANUAL.md 3.6). They are small, so send them again every time.
+{ comm -23 "$TMP/local.txt" "$TMP/remote.txt"
+  grep -E '_fit_table\.fits$|\.log$|\.json$|_psf_(hi|lo)\.(fits|geojson)$|README\.md$' "$TMP/local.txt"
+} | sort -u > "$TMP/missing.txt"
 n=$(wc -l < "$TMP/missing.txt")
 bytes=$(while read -r f; do stat -c %s "$f"; done < "$TMP/missing.txt" | awk '{t+=$1} END {print t+0}')
 printf "=== to send: %d file(s), %.1f GB\n" "$n" "$(echo "$bytes" | awk '{print $1/1073741824}')"
@@ -127,6 +138,7 @@ export SRCDIR DEST TMP COMPRESS
 start=$SECONDS
 xargs -d '\n' -a "$TMP/missing.txt" -P "$JOBS" -I {} bash -c 'send_one "$@"' _ {} \
     | awk -v n="$n" '{c++; if (c % 25 == 0) printf "  %d/%d\n", c, n} END {printf "  %d/%d\n", c, n}'
+rc=${PIPESTATUS[0]}   # xargs: non-zero when any send_one gave up
 elapsed=$((SECONDS - start))
 printf "=== %d file(s), %.1f GB in %d min (%.1f MB/s)\n" \
     "$n" "$(echo "$bytes" | awk '{print $1/1073741824}')" "$((elapsed / 60))" \
@@ -136,4 +148,10 @@ printf "=== %d file(s), %.1f GB in %d min (%.1f MB/s)\n" \
 # read is no use there. vcp leaves 0600, so open group/other read afterwards.
 echo "=== opening read permission"
 vchmod o+r "$DEST" > /dev/null 2>&1 || true
+# A failed file must fail the job: sacct should not show COMPLETED over a
+# partial copy. Resubmitting sends only what is still missing.
+if [[ $rc -ne 0 ]]; then
+    echo "PUSH_INCOMPLETE: some files failed (FAILED lines above); resubmit to resume" >&2
+    exit 1
+fi
 echo PUSH_DONE

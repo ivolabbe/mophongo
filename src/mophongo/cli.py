@@ -181,8 +181,9 @@ def psf_to_fits(
     """Write the PSF or matching kernel at a sky position to a FITS file.
 
     Reads a cached :class:`~mophongo.psf_map.PSFRegionMap`, looks up the region
-    containing ``(ra, dec)``, and writes that region's stamp with a WCS
-    centered on the requested position. The stamp's encircled energy and the
+    containing ``(ra, dec)`` (for a position outside the map, the nearest
+    region, with a warning and a ``PSFNEAR`` header card), and writes that
+    region's stamp with a WCS centered on the requested position. The stamp's encircled energy and the
     provenance of the map (PSF pattern, stamp size, broadening, kernel method
     and regularization) go into the header.
 
@@ -213,7 +214,15 @@ def psf_to_fits(
             f"{geojson.with_suffix('.fits').name}"
         )
 
-    key = prm.lookup_key(float(ra), float(dec))
+    key = prm.lookup_key(float(ra), float(dec), nearest=False)
+    outside = key is None
+    if outside:
+        key = prm.lookup_key(float(ra), float(dec))
+        if key is not None:
+            logger.warning(
+                "(%.6f, %.6f) is outside every region of %s; using the nearest "
+                "region, key %d", ra, dec, geojson.name, int(key),
+            )
     if key is None:
         logger.warning("no region at (%.6f, %.6f); using key 0", ra, dec)
         key = 0
@@ -232,6 +241,8 @@ def psf_to_fits(
     _card(header, "PSFKEY", int(key), "region index in the map")
     _card(header, "RA_PSF", float(ra), "requested position [deg]")
     _card(header, "DEC_PSF", float(dec), "requested position [deg]")
+    if outside:
+        _card(header, "PSFNEAR", True, "position outside the map; nearest region")
     _card(header, "STAMPSUM", float(np.nansum(stamp)), "sum of the stamp")
     _card(header, "EE_BOX", float(prm.ee_box[int(key)]), "encircled energy in the stamp")
     _card(header, "EE_RLIM", float(prm.ee_rlim[int(key)]), "encircled energy within R_LIM")
@@ -489,7 +500,8 @@ def write_default_config(path: str | Path, *, force: bool = False) -> Path:
         "# is listed at its default value.\n"
         "#\n"
         "# The <angle bracket> entries have no default and must be filled in\n"
-        "# before this will run. Paths are resolved relative to the config.\n"
+        "# before this will run. Relative paths resolve against the directory\n"
+        "# the command is run from, not the config's; absolute paths are safest.\n"
         "#\n"
         "# Lines starting with '#' are comments and are stripped on load.\n"
     )

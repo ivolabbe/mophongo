@@ -64,6 +64,7 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import ozroot
@@ -77,6 +78,10 @@ REPO = HERE.parent.parent
 PSF_DIR = REPO / "data" / "PSF"
 PYTHON = sys.executable
 STEPS = ["ozify", "push", "setup", "seed", "psf", "stage", "repair", "run"]
+#: When this invocation started. It heads this launch's section of the run
+#: README, so the second write (after ``sync_src``) replaces the first one
+#: and earlier launches into the same run stay.
+LAUNCH = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
 
 #: Step names the other platform uses for the same work, so that a command
 #: written for one runs on the other. ``arcify`` is CANFAR's name for the
@@ -280,6 +285,10 @@ def write_run_readme(names: list[str], cfgs: list[Path], note: str,
     so the commit it names is the one that ran. The copy under
     ``scratch/ozstar`` is kept as well as uploaded, since reading it back needs
     an ssh.
+
+    A run is often launched in parts (a field at a time, a failed band again),
+    so each launch appends its own ``## Launch <time>`` section and the
+    sections of earlier launches are kept.
     """
     from arcify import config_versions
 
@@ -294,7 +303,7 @@ def write_run_readme(names: list[str], cfgs: list[Path], note: str,
 
     commit = readme_commit(ref, probe=not dry)
 
-    lines = [f"# {run}", ""]
+    lines = [f"## Launch {LAUNCH}", ""]
     if note:
         lines += [note, ""]
     lines += [f"- mophongo: `{commit}`",
@@ -322,6 +331,9 @@ def write_run_readme(names: list[str], cfgs: list[Path], note: str,
     if dry:
         log.info("%s README (dry run):\n%s", run, text)
         return
+    old = submit.ssh(f"cat {ozroot.run_root()}/README.md 2>/dev/null", check=False)
+    head = old.split(f"## Launch {LAUNCH}\n")[0].rstrip("\n") if old else f"# {run}"
+    text = f"{head}\n\n{text}"
     submit.WORK.mkdir(parents=True, exist_ok=True)
     local = submit.WORK / "README.md"
     local.write_text(text)

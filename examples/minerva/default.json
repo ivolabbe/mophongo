@@ -1,4 +1,4 @@
-# mophongo default run config, written 2026-08-17 by
+# mophongo default run config, written 2026-12-06 by
 # `mophongo config`. Every RunConfig, PsfConfig and FitConfig setting
 # is listed at its default value.
 #
@@ -13,10 +13,11 @@
   "segmap": "<segmentation map .fits>",
   "catalog": "<detection catalog .fits>",
   "sci_lo": "<low-resolution science mosaic to fit .fits>",
-  "wht_lo": "<low-resolution weight (inverse variance) map .fits>",
+  "wht_lo": "<low-resolution noise map .fits: inverse variance, or rms with wht_lo_kind=\"rms\">",
   "csv_hi": "<high-resolution exposure wcs .csv>",
   "csv_lo": "<low-resolution exposure wcs .csv>",
   "wht_hi": null,
+  "wht_lo_kind": "ivar",
   "filter_lo": "",
   "psf": {
     "dir": "data/PSF",
@@ -25,6 +26,7 @@
     "size": 4.0,
     "autobuild": true,
     "provenance": "warn",
+    "ee_anchor": "crds",
     "workers": 1,
     "fov_arcsec": null,
     "date_mode": "all",
@@ -38,17 +40,12 @@
   "bg_filter_sigma": 64.0,
   "footprint_filter": true,
   "trial": null,
-  "minerva_viewer": null,
-  "minerva_release": "DR0",
+  "fitsmap_url": null,
   "fit": {
-    "positivity": true,
+    "fit_method": "floor",
+    "floor_sigma": 1.5,
     "reg_flux": null,
     "bad_value": NaN,
-    "cg_kwargs": {
-      "M": null,
-      "maxiter": 500,
-      "atol": 1e-06
-    },
     "fit_astrometry_niter": 5,
     "astrom_shift_tol": 0.1,
     "astrom_damping": 0.8,
@@ -74,9 +71,10 @@
     "scene_minimum_anchors": 10,
     "phot": {
       "aperture_diam": null,
-      "aperture_ee": 0.7,
+      "aperture_ee": 0.5,
       "aperture_catalog": null,
       "units": "arcsec",
+      "totcor_col": null,
       "kron_flux_col": null,
       "aper_flux_col": null,
       "kron_radius_col": null,
@@ -104,5 +102,6 @@
     "generate_scene_catalog": false
   },
   "scene_plots": true,
+  "scene_plots_max": 200,
   "save_stamps": true
 }

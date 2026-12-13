@@ -118,7 +118,7 @@ config = FitConfig(
     fit_astrometry_niter=2,
     fit_astrometry_joint=True,
     scene_minimum_anchors=10,
-    aperture_diam=0.5,
+    phot={"aperture_diam": 0.5},
     template_dilate_segmap=12,
 )
 

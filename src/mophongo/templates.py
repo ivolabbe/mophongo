@@ -187,15 +187,28 @@ def scale_wcs_pixel(
 
     if new_shape is not None:
         try:
-            w2.pixel_shape = (int(new_shape[0]), int(new_shape[1]))
+            # new_shape is a numpy (ny, nx); pixel_shape would be (nx, ny)
+            w2.array_shape = (int(new_shape[0]), int(new_shape[1]))
         except Exception:
             pass
 
     if getattr(wcs, "sip", None) is not None and Sip is not None:
         # SIP polynomials evaluated relative to their CRPIX (in pixel units):
-        # just shift SIP CRPIX the same way as WCS CRPIX
+        # shift SIP CRPIX the same way as WCS CRPIX, and rescale the
+        # coefficient of u**p v**q by f**(p + q - 1), since both the offsets
+        # it multiplies and the correction it returns are in pixels
         off = old_crpix - w2.wcs.crpix
-        w2.sip = Sip(wcs.sip.a, wcs.sip.b, wcs.sip.ap, wcs.sip.bp, wcs.sip.crpix - off)
+
+        def _scaled(c: np.ndarray | None) -> np.ndarray | None:
+            if c is None:
+                return None
+            p, q = np.indices(c.shape)
+            return c * f ** (p + q - 1.0)
+
+        w2.sip = Sip(
+            _scaled(wcs.sip.a), _scaled(wcs.sip.b), _scaled(wcs.sip.ap), _scaled(wcs.sip.bp),
+            wcs.sip.crpix - off,
+        )
 
     w2.wcs.set()
     return w2
@@ -313,7 +326,6 @@ class AlignedCutout:
                 w2.wcs.crpix -= off_xy
             try:
                 w2.array_shape = self.data.shape
-                w2.pixel_shape = self.data.shape
             except Exception:
                 pass
             if getattr(wcs, "sip", None) is not None and Sip is not None:
@@ -682,11 +694,14 @@ class Template(Cutout2D):
         # Now place the old data in our padded version
         new_template.data[...] = 0
         _copy_template_overlap(self, new_template)
+        # padding changes the geometry only; keep flux, EE, flags, groups
+        self.copy_meta_to(new_template)
 
         # if inplace is True, update the current instance
         if inplace:
             # overwrite the current attributes with the new one
             self.__dict__.update(new_template.__dict__)
+            return self
 
         return new_template
 
@@ -846,13 +861,24 @@ class Template(Cutout2D):
             # on it. block_reduce preserves float32, so this was the only
             # reason the downsample path produced float64 stamps.
             image = np.zeros(shape_input, dtype=self.data.dtype)
-        # Build the low-res Template at the correct fractional center
-        low = Template(image, (x_lo, y_lo), (hlo, wlo), wcs=wcs_lo, label=self.id)
-
+        # Build the low-res Template on the block that was summed: its origin
+        # is the low-res pixel of the first k-aligned hi-res pixel. Deriving
+        # the bounds from the remapped center put the stamp one low-res pixel
+        # low for odd hi-res origins.
         ly, lx = lo_block.shape
+        data_lo = np.zeros((hlo, wlo), dtype=self.data.dtype)
+        data_lo[:ly, :lx] = lo_block
+        low = Template.from_stamp(
+            data_lo,
+            ((x0_hi + dx) // k, (y0_hi + dy) // k),
+            (x_lo, y_lo),
+            tuple(shape_input),
+            wcs=wcs_lo,
+            label=self.id,
+            parent_image=image,
+        )
         # print(wlo, hlo, low.shape)
         # print(dx, dy, ly, lx)
-        low.data[:ly, :lx] = lo_block
 
         # all metadata (flags, EE corrections, fit state) must survive
         # resampling; see _META_ATTRS
@@ -1272,18 +1298,9 @@ class Templates:
         _copy_template_overlap(tmpl, out)
         out.input_position_original = tmpl.input_position_original
         out.position_original = tmpl.position_original
-        out.id_parent = tmpl.id_parent
-        out.id_scene = tmpl.id_scene
-        out.deblend_parent_label = tmpl.deblend_parent_label
-        out.deblend_nchildren = tmpl.deblend_nchildren
-        out.name = tmpl.name
-        out.flag = tmpl.flag
-        out.flux = tmpl.flux
-        out.err = tmpl.err
-        out.err_pred = tmpl.err_pred
-        out.wnorm = tmpl.wnorm
-        out.to_shift = tmpl.to_shift.copy()
-        out.shifted = tmpl.shifted.copy()
+        # all metadata (sat_group, is_star, EE, extension fields, fit state);
+        # see _META_ATTRS
+        tmpl.copy_meta_to(out)
         return out
 
     def extend_with_psf_model(
@@ -1997,6 +2014,12 @@ class Templates:
                     cut.flag |= Template.FLAG_SUM_ZERO
             else:
                 total = cut.data.sum()
+                if not np.isfinite(total):
+                    # a NaN/inf pixel would make the whole stamp non-finite
+                    # after the division: zero those pixels and say so
+                    cut.flag |= Template.FLAG_HAS_NAN
+                    cut.data[~np.isfinite(cut.data)] = 0.0
+                    total = cut.data.sum()
                 cut.template_norm = float(total)
                 if total != 0:
                     cut.data /= total
@@ -2048,7 +2071,13 @@ class Templates:
         """
 
         if not self._templates:
-            raise ValueError("No templates to convolve. Run extract_templates first.")
+            raise ValueError(
+                "No templates to convolve: the template list is empty. Either "
+                "extract_templates was not run, or no source got a template: an "
+                "empty catalog (or none inside the footprint or trial box), every "
+                "position on segmentation background, or no positive weight under "
+                "any source in this band."
+            )
 
         tmpls = self._templates
 

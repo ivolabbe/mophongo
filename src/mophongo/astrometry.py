@@ -184,6 +184,12 @@ def fit_polynomial_field(
             for x, y in pos
         ]
     )
+    nt = n_terms(order)
+    if len(pos) < nt or np.linalg.matrix_rank(phi * np.sqrt(w)[:, None]) < nt:
+        raise ValueError(
+            f"{len(pos)} shift measurement(s) cannot constrain an order-{order} "
+            f"Chebyshev field ({nt} terms); lower the order or add sources"
+        )
     W = np.diag(w)
     coeff_x = np.linalg.solve(phi.T @ W @ phi, phi.T @ (w * dx))
     coeff_y = np.linalg.solve(phi.T @ W @ phi, phi.T @ (w * dy))
@@ -430,10 +436,15 @@ class AstroMap:
         return dx.reshape(shape), dy.reshape(shape)
 
     def fit(self, img1: np.ndarray, img2: np.ndarray, catalog: Table, **kwargs) -> None:
+        kwargs.setdefault("snr_threshold", self.snr_threshold)
         pos, dx, dy, wt = self._measure(img1, img2, catalog, **kwargs)
         self.pos = pos
         self.dxy = np.column_stack((dx, dy))
         if pos.size == 0:
+            logger.warning(
+                "AstroMap: no source passed the SNR cut (> %g); the shift field is zero",
+                kwargs["snr_threshold"],
+            )
             self._predict = lambda p: (np.zeros(len(p)), np.zeros(len(p)))
             return
         self._predict = fit_polynomial_field(pos, dx, dy, wt, order=self.order, shape=img1.shape)
@@ -455,10 +466,17 @@ class AstroMap:
         logger.info(
             f"Measuring shifts between images with {len(catalog)} sources and SNR > {snr_threshold}"
         )
-        if snr_key not in catalog.colnames:
-            catalog[snr_key] = snr_threshold
+        # without an SNR column every source passes, with unit weight; the
+        # caller's table is not modified
+        if snr_key in catalog.colnames:
+            snr = np.asarray(catalog[snr_key], dtype=float)
+            wt_all = snr**2
+        else:
+            snr = np.full(len(catalog), np.inf)
+            wt_all = np.ones(len(catalog))
+        sel = snr > snr_threshold
         positions, dx, dy, w = [], [], [], []
-        for row in catalog[catalog[snr_key] > snr_threshold]:
+        for row, w_row in zip(catalog[sel], wt_all[sel]):
             if wcs1 is not None and wcs2 is not None:
                 ra, dec = row["ra"], row["dec"]
                 # Convert pixel to sky in img1, then to pixel in img2
@@ -501,7 +519,7 @@ class AstroMap:
             positions.append((x_c, y_c))
             dx.append(float(shift[0]))
             dy.append(float(shift[1]))
-            w.append(row[snr_key] ** 2)
+            w.append(w_row)
         return (
             np.asarray(positions),
             np.asarray(dx),

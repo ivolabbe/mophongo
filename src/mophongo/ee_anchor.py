@@ -117,9 +117,10 @@ def reference_curve(instrument: str, band: str) -> tuple[np.ndarray, np.ndarray,
 def band_from_pattern(pattern: str) -> tuple[str, str] | None:
     """Instrument and band named by a STDPSF grid pattern, or None if it is not a JWST grid.
 
-    ``STDPSF_NRC.._F444W_MJD\\d+_GRID25_OS4`` gives ``("NIRCAM", "F444W")``.
+    ``STDPSF_NRC.._F444W_MJD\\d+_GRID25_OS4`` gives ``("NIRCAM", "F444W")``; the
+    ``STDPSF`` prefix is not required, as PSFFactory's prefix is configurable.
     """
-    match = re.search(r"STDPSF_(NRC|MIRI)[^_]*_(F\d{3,4}[A-Z]\d?)", pattern, flags=re.IGNORECASE)
+    match = re.search(r"(?:^|_)(NRC|MIRI)[^_]*_(F\d{3,4}[A-Z]\d?)", pattern, flags=re.IGNORECASE)
     if match is None:
         return None
     return ("NIRCAM" if match.group(1).upper() == "NRC" else "MIRI"), match.group(2).upper()

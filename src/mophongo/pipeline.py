@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 import logging
 import numpy as np
 from collections import defaultdict
@@ -367,6 +367,9 @@ class RunConfig:
             if unknown:
                 raise ValueError(f"unknown psf config keys: {sorted(unknown)}")
             self.psf = PsfConfig(**self.psf)
+        # Check the fit block now: it is first used at the end of load_data,
+        # after the PSF maps, the kernels and the mosaic reads of a run.
+        _FitConfig(**self.fit)
 
     @classmethod
     def from_json(cls, path: str | Path) -> "RunConfig":
@@ -433,6 +436,9 @@ class RunConfig:
         """
         if not self.trial:
             return None
+        unknown = set(self.trial) - {"center", "radius", "margin"}
+        if unknown:
+            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         center = self.trial.get("center")
         radius = float(self.trial.get("radius") or 0.0)
         margin = float(self.trial.get("margin", 60.0))
@@ -443,9 +449,6 @@ class RunConfig:
                 'trial needs {"center": [ra, dec], "radius": <arcmin>}; '
                 f"got center={center!r}"
             )
-        unknown = set(self.trial) - {"center", "radius", "margin"}
-        if unknown:
-            raise ValueError(f"unknown trial keys: {sorted(unknown)}")
         return (float(center[0]), float(center[1])), radius, margin
 
 
@@ -468,9 +471,9 @@ def _check_nested_grids(
     and accepted.
 
     Raises:
-        ValueError: the lo-res origin is ``_NEST_TOL`` hi-res pixels or more
-            from the hi-res origin, or the shapes are not in the ratio of the
-            pixel scales.
+        ValueError: the lo-res origin or far corner is ``_NEST_TOL`` hi-res
+            pixels or more from the hi-res one, or the shapes are not in the
+            ratio of the pixel scales.
     """
     k = bin_factor_from_wcs(wcs_hi, wcs_lo)
     # lower-left corner of lo-res pixel (0, 0), as a hi-res pixel-edge offset
@@ -478,12 +481,21 @@ def _check_nested_grids(
     x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
     off = (float(x) + 0.5, float(y) + 0.5)
     worst = max(abs(off[0]), abs(off[1]))
+    # upper-right corner of the last lo-res pixel: a rotation, a scale that
+    # differs on the second axis or another projection keeps the first corner
+    # and the shape, and shows only here
+    ra, dec = wcs_lo.all_pix2world([[shape_lo[1] - 0.5, shape_lo[0] - 0.5]], 0)[0]
+    x, y = wcs_hi.all_world2pix([[ra, dec]], 0)[0]
+    far = (float(x) - (shape_hi[1] - 0.5), float(y) - (shape_hi[0] - 0.5))
     want = (shape_lo[0] * k, shape_lo[1] * k)
-    if worst >= _NEST_TOL or tuple(shape_hi) != want:
+    if (worst >= _NEST_TOL or max(abs(far[0]), abs(far[1])) >= _NEST_TOL
+            or tuple(shape_hi) != want):
         raise ValueError(
             f"sci_lo is not sci_hi binned by {k} from a common origin: its "
             f"first pixel starts {off[0]:+.2f}, {off[1]:+.2f} hi-res pixels "
-            f"(x, y) from the first hi-res pixel, and its shape {shape_lo} "
+            f"(x, y) from the first hi-res pixel, its last pixel ends "
+            f"{far[0]:+.2f}, {far[1]:+.2f} from the last hi-res pixel, "
+            f"and its shape {shape_lo} "
             f"times {k} is {want} against {tuple(shape_hi)}. The fit reads no "
             "offset between the two mosaics, so put them on one nested pair "
             "of grids first (crop or pad, without resampling)."
@@ -948,6 +960,11 @@ def source_version() -> str:
     clone's HEAD. Falls back to the package version alone where the source is
     not a git checkout (a wheel, a tarball), rather than failing a run over
     provenance.
+
+    In a checkout the release is its last ``v<N>`` tag: an editable install
+    keeps the version it was installed at in its metadata, which then names
+    older code. ``+dirty`` means a modified file in the package itself, not
+    anywhere in the repository.
     """
     import subprocess
     from importlib.metadata import PackageNotFoundError, version as pkg_version
@@ -964,6 +981,15 @@ def source_version() -> str:
             capture_output=True, text=True, timeout=5,
         )
         sha = proc.stdout.strip() if proc.returncode == 0 else ""
+        # git searches parent directories: a wheel in a virtualenv inside
+        # someone else's repository would report that repository's commit
+        tracked = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent),
+             "ls-files", "--error-unmatch", Path(__file__).name],
+            capture_output=True, text=True, timeout=5,
+        )
+        if tracked.returncode != 0:
+            sha = ""
     except Exception:  # noqa: BLE001 - provenance is not worth failing a run
         sha = ""
     dirty = ""
@@ -971,7 +997,17 @@ def source_version() -> str:
         try:
             proc = subprocess.run(
                 ["git", "-C", str(Path(__file__).resolve().parent),
-                 "status", "--porcelain", "-uno"],
+                 "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                release = proc.stdout.strip().removeprefix("v")
+        except Exception:  # noqa: BLE001 - a tagless clone keeps the metadata
+            pass
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(Path(__file__).resolve().parent),
+                 "status", "--porcelain", "-uno", "--", "."],
                 capture_output=True, text=True, timeout=5,
             )
             dirty = "+dirty" if proc.stdout.strip() else ""
@@ -1406,7 +1442,7 @@ class SceneRefit:
 
         outside = [t for t in (getattr(self.pipeline, "templates", None) or [])
                    if int(t.id) not in set(int(i) for i in self.ids)
-                   and _bbox_overlaps(getattr(t, "bbox_original", None), self.variant.bbox)]
+                   and _bbox_overlaps(getattr(t, "bbox", None), self.variant.bbox)]
         if not outside:
             return float("nan")
         members = list(self.variant.templates)
@@ -1563,14 +1599,17 @@ class Pipeline:
         if config is None:
             config = _FitConfig()
 
-        self.images = images
+        # Own lists, not the caller's: the multi-resolution path assigns the
+        # upsampled band and the reference WCS into them, which fails on a tuple
+        # and would rewrite the caller's list.
+        self.images = list(images)
         self.segmap = segmap
         self.catalog = catalog
         self.psfs = psfs
-        self.weights = weights
-        self.kernels = kernels
+        self.weights = None if weights is None else list(weights)
+        self.kernels = None if kernels is None else list(kernels)
         self.psf_throughputs = psf_throughputs
-        self.wcs = wcs
+        self.wcs = None if wcs is None else list(wcs)
         self.window = window
         # Constructor override; None -> FitConfig.extend_mode decides (see
         # _resolve_extend_mode). The resolved scheme lives in self.extend_mode.
@@ -1920,6 +1959,10 @@ class Pipeline:
             "templates_extracted": getattr(self, "templates_extracted", None),
             "templates_extended": getattr(self, "templates_extended", None),
             "extend_mode": getattr(self, "extend_mode", None),
+            # _convolved_templates also rebinds these: the fit's lo-band
+            # templates, and the native scale read off the rebound WCS
+            "templates": getattr(self, "templates", None),
+            "native_pscales": dict(getattr(self, "native_pscales", {})),
         }
         try:
             cat_ids = np.asarray(self.catalog["id"], int)
@@ -1975,8 +2018,9 @@ class Pipeline:
             if snapshot["weights"] is not None:
                 self.weights = snapshot["weights"]
             self.fit_bin_factors = snapshot["fit_bin_factors"]
+            self.native_pscales = snapshot["native_pscales"]
             for key in ("tmpls", "templates_extracted", "templates_extended",
-                        "extend_mode"):
+                        "extend_mode", "templates"):
                 if snapshot[key] is not None:
                     setattr(self, key, snapshot[key])
 
@@ -1992,6 +2036,8 @@ class Pipeline:
         pixels, and caching would make a config edited between calls -- which
         is what the tests and any interactive session do -- silently inert.
         """
+        from astropy.io import fits
+
         filt = ""
         sci_lo = getattr(self.run_config, "sci_lo", None)
         if sci_lo and Path(sci_lo).exists():
@@ -2017,7 +2063,8 @@ class Pipeline:
 
     def _size_kw(self) -> dict:
         if self.run_config.psf.size is not None:
-            return dict(size=self.run_config.psf.size)
+            # arcsec; get_psf_radec reads an int as drizzle pixels
+            return dict(size=float(self.run_config.psf.size))
         return dict(size=None, ee_fraction=None)
 
     def _ensure_dpsfs(self, load_epsf: bool = False) -> None:
@@ -2120,7 +2167,14 @@ class Pipeline:
         it is one epoch present and the rest missing.
         """
         cfg = self.run_config
-        kw = _psf_factory_kwargs(pattern)
+        try:
+            kw = _psf_factory_kwargs(pattern)
+        except ValueError:
+            # the parse only serves building missing grids; a grid on disk
+            # under another name (a library STDPSF) loads without it
+            if cfg.psf.autobuild:
+                raise
+            kw = {}
         fov = kw.get("fov_arcsec", cfg.psf.fov_arcsec)
         if fov is None:
             fov = self._existing_grid_fov(pattern)
@@ -2598,8 +2652,11 @@ class Pipeline:
         xs: list[np.ndarray] = []
         for y0 in range(0, ny, band):
             y1 = min(y0 + band, ny)
-            changed = sci_new[y0:y1] != sci0[y0:y1]
-            changed |= wht_new[y0:y1] != wht0[y0:y1]
+            # NaN != NaN: a pixel NaN before and after the repair is no change
+            a, b = sci_new[y0:y1], sci0[y0:y1]
+            changed = (a != b) & ~(np.isnan(a) & np.isnan(b))
+            a, b = wht_new[y0:y1], wht0[y0:y1]
+            changed |= (a != b) & ~(np.isnan(a) & np.isnan(b))
             changed |= seg_new[y0:y1] != seg0[y0:y1]
             by, bx = np.nonzero(changed)
             if by.size:
@@ -2671,8 +2728,9 @@ class Pipeline:
                         return None
                 patches = Table(hdul["PATCHES"].data)
                 flags = Table(hdul["FLAGS"].data)
-        except (OSError, KeyError, ValueError) as exc:
+        except (OSError, KeyError, ValueError, TypeError) as exc:
             # truncated or half-written file, or one missing its tables
+            # (astropy raises TypeError on table data cut short)
             logger.warning(
                 "repair cache %s is unreadable (%s: %s); re-running repair",
                 path.name, type(exc).__name__, exc,
@@ -2784,10 +2842,19 @@ class Pipeline:
         cfg = self.run_config
         wcs_hi = WCS(fits.getheader(cfg.sci_hi))
         wcs_lo = WCS(fits.getheader(cfg.sci_lo))
+        # The WCS comes from the primary header (here, in DrizzlePSF and for
+        # the residual) while _read_image takes the first 2-D HDU, so a
+        # multi-extension mosaic would get a blank WCS and a bin factor of 1.
+        for key, w in (("sci_hi", wcs_hi), ("sci_lo", wcs_lo)):
+            if w.array_shape is None:
+                raise ValueError(
+                    f"{key}: {getattr(cfg, key)} has no 2-D image in its primary "
+                    "HDU. Write the image plane of a multi-extension mosaic as a "
+                    "single-HDU file first."
+                )
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
-        if wcs_hi.array_shape and wcs_lo.array_shape:
-            _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the
@@ -3039,7 +3106,7 @@ class Pipeline:
             fit = asdict(_FitConfig(**self.run_config.fit))
         # drop settings of template build schemes this run did not use
         mode = fit.get("extend_mode", "default")
-        for prefix in {"wren": "classic_", "classic": "wren_"}.get(
+        for prefix in {"wren": ("classic_",), "classic": ("wren_",)}.get(
             mode, ("wren_", "classic_")
         ):
             fit = {k: v for k, v in fit.items() if not k.startswith(prefix)}
@@ -3828,6 +3895,14 @@ class Pipeline:
 
         if self.table is None:
             raise RuntimeError("run() first")
+        if self.scenes is None:
+            # load_fit restores no scene objects: going on would rewrite the
+            # fit table without SCENES and the templates table with id_scene
+            # 0, then fail in the scene loop below
+            raise RuntimeError(
+                "write_outputs needs the scenes of run(); a fit restored with "
+                "load_fit has none, and its tables would be rewritten without them"
+            )
         cfg = self.run_config
         stem = self.out_dir / cfg.name
         # residual is on the hi-res reference grid (upsample path)
@@ -4007,36 +4082,38 @@ class Pipeline:
         *,
         ifilt: int = 1,
     ) -> Path:
-        """Write the per-source template stamps to one FITS file.
+        """Write the per-source template stamps to one HDF5 file.
 
-        Stamps keep their native, per-source sizes: the ``SOURCES`` binary
-        table stores each template flattened in a variable-length array column
-        (``tmpl_hi``, ``tmpl_lo``) next to its shape, grid origin, and source
-        position, so nothing is padded to a common size.  Data that already
+        Stamps keep their native, per-source sizes: each band's templates are
+        stored flattened and concatenated in the ``pixels`` dataset of the
+        ``tmpl_hi``/``tmpl_lo`` group, template ``j`` at
+        ``pixels[offset[j]:offset[j + 1]]``, and the ``sources`` group holds
+        its shape, grid origin, and source position, so nothing is padded to
+        a common size.  Data that already
         have their own save files are not duplicated here: PSFs stay in the
         cached ``<name>_psf_*.geojson`` region maps and each source only
         carries its region key (``key_psf_hi``/``key_psf_lo``; 0 for a static
         PSF, -1 when the band has none), the run/fit configuration stays in
-        the run's JSON, and the primary header holds just the pointers and
+        the run's JSON, and the file attributes hold just the pointers and
         grid shapes (:meth:`_stamps_header`).  Together with the fit table
         and residual this file restores the post-run state via
         :meth:`load_fit`; :meth:`read_stamps` gets the stamps back as 2D
         arrays.
 
-        ``SOURCES`` columns:
+        ``sources`` columns:
 
         - ``id, x, y``: source id and reference-grid position
         - ``flux, err``: fitted amplitude and uncertainty
-        - ``tmpl_hi, ny_hi, nx_hi, x0_hi, y0_hi, xs_hi, ys_hi``: hi-res
-          template pixels (flattened, reshape to ``(ny, nx)``), the
-          original-grid pixel of ``data[0, 0]`` (``x0, y0``), and the source
-          position on that grid (``xs, ys``)
-        - ``tmpl_lo, ny_lo, nx_lo, x0_lo, y0_lo, xs_lo, ys_lo``: same for the
+        - ``ny_hi, nx_hi, x0_hi, y0_hi, xs_hi, ys_hi``: shape of the hi-res
+          template (reshape its pixels to ``(ny, nx)``), the original-grid
+          pixel of ``data[0, 0]`` (``x0, y0``), and the source position on
+          that grid (``xs, ys``)
+        - ``ny_lo, nx_lo, x0_lo, y0_lo, xs_lo, ys_lo``: same for the
           convolved template on the fitting grid
         - ``key_psf_hi, key_psf_lo``: psf_key into the band's PSF region map
         - ``flag_hi, flag, id_parent, id_scene, ee_psf_lo, ee_tmpl,
-          err_pred, shift_x, shift_y``: per-template fit metadata, restored
-          by :meth:`load_fit`
+          err_pred, astrom_weight, shift_x, shift_y``: per-template fit
+          metadata, restored by :meth:`load_fit`
 
         Args:
             path: Output file.  Defaults to ``<out_dir>/<name>_stamps.h5``
@@ -4309,6 +4386,25 @@ class Pipeline:
                 raise ValueError(
                     f"stamps file {path.name} grids do not match the loaded "
                     "images; stale file? Delete it to regenerate."
+                )
+            # The stamps are written last, and only with save_stamps, so a
+            # later fit in this out_dir that stopped in the figure loop or ran
+            # without stamps leaves an earlier fit's file beside its own
+            # tables. The template table is written early, from the same
+            # templates in the same order.
+            ttab = getattr(self, "template_table", None)
+            if ttab is not None and not (
+                len(ttab) == len(src)
+                and np.array_equal([int(r["id"]) for r in src],
+                                   np.asarray(ttab["id"], int))
+                and np.allclose([float(r["flux"]) for r in src],
+                                np.asarray(ttab["flux"], float),
+                                rtol=1e-5, atol=0, equal_nan=True)
+            ):
+                raise ValueError(
+                    f"stamps file {path.name} does not match "
+                    f"{self.f_templates.name}; written by an earlier fit? "
+                    "Delete it to regenerate."
                 )
             buf_hi = np.zeros(shape_hi, dtype=np.float32)
             buf_lo = np.zeros(shape_lo, dtype=np.float32)
@@ -4672,10 +4768,11 @@ class Pipeline:
         or higher), ``warnings.warn`` messages (via
         ``logging.captureWarnings``, reset first so an earlier hook does not
         shadow it), and teed stdout/stderr.  Each entry starts with a header
-        recording the run name, timestamp, Python version, platform, and
-        output directory, and ends with the elapsed time; if the block
-        raises, a ``FAILED after <t>s`` line is written and the exception
-        propagates.  All logging state is restored on exit.
+        recording the run name, timestamp, Python version, platform, the
+        versions of the main dependencies (numpy, scipy, astropy, photutils,
+        drizzlepac, stpsf) and output directory, and ends with the elapsed
+        time; if the block raises, a ``FAILED after <t>s`` line is written and
+        the exception propagates.  All logging state is restored on exit.
 
         Args:
             path: Log file; parent directories are created. Defaults to
@@ -4688,6 +4785,7 @@ class Pipeline:
         import sys
         import time
         import warnings
+        from importlib import metadata
 
         path = Path(path) if path is not None else self.out_dir / f"{self.run_config.name}.log"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -4706,6 +4804,14 @@ class Pipeline:
         handle.write(f"\n{'=' * 78}\nmophongo run {self.run_config.name}  {stamp}\n")
         handle.write(f"mophongo {source_version()}\n")
         handle.write(f"python {platform.python_version()} on {platform.platform()}\n")
+        # the dependencies that set the numbers, so a run says which it used
+        versions = []
+        for pkg in ("numpy", "scipy", "astropy", "photutils", "drizzlepac", "stpsf"):
+            try:
+                versions.append(f"{pkg} {metadata.version(pkg)}")
+            except metadata.PackageNotFoundError:
+                versions.append(f"{pkg} not installed")
+        handle.write(f"packages {', '.join(versions)}\n")
         handle.write(f"out_dir {self.out_dir}\n{'=' * 78}\n")
 
         old_out, old_err = sys.stdout, sys.stderr
@@ -5292,11 +5398,11 @@ class Pipeline:
         always in arcsec, since that is what the PSF stamp measures.
         """
         diam = None
-        if isinstance(cfg.phot.aperture_diam, (int, float)):
+        if isinstance(cfg.phot.aperture_diam, (int, float, np.integer, np.floating)):
             diam = float(cfg.phot.aperture_diam)
-        elif isinstance(cfg.phot.aperture_diam, np.ndarray):
-            # array corresponds to images[1:], so use [idx-1]
-            if cfg.phot.aperture_diam.size != (len(self.images) - 1):
+        elif isinstance(cfg.phot.aperture_diam, (np.ndarray, list, tuple)):
+            # array (or the list a JSON config gives) corresponds to images[1:], so use [idx-1]
+            if np.size(cfg.phot.aperture_diam) != (len(self.images) - 1):
                 raise ValueError("aperture_diam array must have len(images)-1 elements")
             diam = float(cfg.phot.aperture_diam[idx - 1])  # idx>=1 by construction here
 
@@ -5908,7 +6014,8 @@ class Pipeline:
         sat_cols = [c for c in catalog.colnames if c.startswith("FLAG_SATURATED_")]
         keep_cols.extend(sat_cols)
         cat = cat[keep_cols]
-        if config.phot.aperture_catalog is not None:
+        # a number is a fixed diameter (_resolve_catalog_ap_radius_pix); only a name is a column
+        if isinstance(config.phot.aperture_catalog, str):
             cat[config.phot.aperture_catalog] = catalog[config.phot.aperture_catalog]
         return cat
 
@@ -6107,6 +6214,8 @@ class Pipeline:
                     ]
 
                     if isinstance(kernel, PSFRegionMap):
+                        # a copy: the map is the caller's, and is read again by later calls
+                        kernel = copy(kernel)
                         kernel.psfs = np.array([downsample_psf(psf, k) for psf in kernel.psfs])
                     else:
                         kernel = downsample_psf(kernel, k)
@@ -6240,7 +6349,7 @@ class Pipeline:
                 "released the detection-band weight map; memory: %.1f GB", memory()
             )
 
-        residuals: list[np.ndarray] = []
+        self.residuals: list[np.ndarray] = []
         self.all_templates: list[Template] = []
         self.all_scenes: list[Scene] = []
         self.fit_bin_factors: list[int] = []
@@ -6275,7 +6384,7 @@ class Pipeline:
                 ras, decs = [], []
                 for s in scenes:
                     xy_mean = np.mean([t.position_original for t in s.templates], axis=0)
-                    if wcs[0] is not None:
+                    if wcs is not None and wcs[0] is not None:
                         ra, dec = wcs[0].wcs_pix2world([xy_mean], 0)[0]
                     else:
                         ra, dec = np.nan, np.nan
@@ -6391,7 +6500,13 @@ class Pipeline:
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]
             with self._phase("catalog update"):
-                err_pred = Templates.predicted_errors(templates, weights_i)
+                err_pred = Templates.predicted_errors(
+                    templates,
+                    # no weight map for this band: unit weights, as Scene.set_band
+                    # assumed for the solve
+                    weights_i if weights_i is not None
+                    else np.ones(images[ifilt].shape, dtype=np.float32),
+                )
 
             throughput = _filter_psf_throughput(
                 psfs[ifilt] if psfs is not None else None,
@@ -6453,16 +6568,11 @@ class Pipeline:
                 weights=weights_i,
             )
 
-            # Last read of the band's inverse variance: the aperture errors
-            # above. Nothing after this point -- write_outputs -- touches it
-            # except the scene figures, so a run that draws none can drop it
-            # here already; write_outputs releases it for the rest, after the
-            # figures and before the stamps. Holding it through the aperture
-            # pass does not raise the peak: it was already alive next to the
-            # residual when the predicted errors were computed.
-            if not self._scene_pixels_needed():
-                weights_i = None
-                self._release_scene_weights(scenes)
+            # Last read of the band's inverse variance in run(): the aperture
+            # errors above. The scenes keep it for write_outputs, whose scene
+            # tables need it for chi2_dof (NaN without it) with or without
+            # scene figures; write_outputs releases it after the figures and
+            # before the stamps.
 
             self.residuals.append(res)
             #            self.fit.append(fitter)
@@ -6782,9 +6892,12 @@ class Pipeline:
         for row, source_id in enumerate(source_ids):
             try:
                 before, after, final = self._rebuild_source_stage_templates(source_id, ifilt=ifilt)
-            except Exception:
-                if self.input_templates is None:
+            except Exception as exc:
+                # a config-driven run released the detection weight the build
+                # schemes need, so show the templates the run kept instead
+                if self.input_templates is None and not getattr(self, "_det_weight_released", False):
                     raise
+                logger.info("source %d: showing the run's stored templates (%s)", source_id, exc)
                 before = self._snapshot_template(
                     self._template_for_source(self.templates_extracted.templates, source_id)
                 )
@@ -6882,7 +6995,10 @@ class Pipeline:
             flux_column = f"flux_{ifilt}"
         if flux_column not in self.table.colnames:
             raise KeyError(f"{flux_column!r} not found in fitted catalog")
-        order = np.argsort(np.asarray(self.table[flux_column], dtype=float))[::-1]
+        flux = np.asarray(self.table[flux_column], dtype=float)
+        # unfitted rows hold NaN, which argsort puts last and the reversal first
+        good = np.flatnonzero(np.isfinite(flux))
+        order = good[np.argsort(flux[good])[::-1]]
         source_ids = [int(self.table["id"][idx]) for idx in order[: int(n)]]
         return self.diagnose_sources(source_ids, ifilt=ifilt, half_size=half_size, save=save)
 

@@ -48,7 +48,7 @@ for band in "${bands[@]}"; do
     echo "=== $band: weight map of the bCG fit, configs"
     "$PY" "$STAGE" bcgs --bands "$band"
     # shellcheck disable=SC2086
-    (cd .. && "$PY" make_uncover_configs.py --center $CENTER)
+    (cd .. && "$PY" make_uncover_configs.py --data "$DATA" --center $CENTER)
 
     # The F444W PSF map is the same for every band and for both runs of a band.
     mkdir -p "$name"
@@ -68,7 +68,11 @@ for band in "${bands[@]}"; do
     }
     grep -h "Scenes\] [0-9]* of" "run_$name.log" | cut -c1-120 || true
     echo "=== $band: subtract"
-    "$PY" "$STAGE" bcgsub --config "$name.json" 2>&1 | grep -E "wrote|pieces fitted"
+    "$PY" "$STAGE" bcgsub --config "$name.json" > "bcgsub_$name.log" 2>&1 || {
+        echo "$band: bCG subtraction failed, see bcgsub_$name.log" >&2
+        exit 1
+    }
+    grep -E "wrote|pieces fitted" "bcgsub_$name.log" || true
 
     # the band's standard run can reuse this run's PSF and kernel maps
     std=a2744_$band

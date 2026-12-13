@@ -302,7 +302,8 @@ Required fields:
 - `csv_hi`, `csv_lo` (*str*): per-frame WCS csv of the hi-res and lo-res
   mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and
-  how to generate them.
+  how to generate them. Not needed when `psf.file_hi` and `psf.file_lo` give
+  the PSFs as image files ("PSFs from image files" below).
 
 Optional fields:
 
@@ -443,6 +444,48 @@ their defaults.
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
   per-filter value keyed by `filter_lo`; a number applies that value; `None`
   applies no broadening.
+
+### PSFs from image files (any facility)
+
+`psf.file_hi` and `psf.file_lo` (*str | None*, default `None`) name one FITS
+PSF stamp per band. Set both, or neither; with both set, `csv_hi`/`csv_lo`,
+the STDPSF grids, `pattern_*`, `autobuild` and `ee_anchor` are not used. This
+is the path for mosaics without JWST exposure tables (Roman, Euclid, HST,
+Spitzer, WISE, ground-based): one PSF per band for the whole mosaic, written
+as a single-region PSF map, so templates, kernels and totals work as with the
+drizzled ePSFs.
+
+```json
+"psf": {"file_hi": "psf_det.fits", "file_lo": "IRAC1_psf.fits",
+        "size": 24.0, "blur_fwhm": null, "ee_anchor": "none"}
+```
+
+- The stamp's scale comes from its `PIXSCALE` card (arcsec), else its
+  celestial WCS, else it is taken to be the mosaic's. A stamp on another
+  scale is resampled (cubic, about its center) and keeps its sum, which is
+  the throughput; `psf.size` crops it.
+- The hi-res PSF goes onto the hi-res grid. The lo-res PSF goes onto the
+  lo-res grid, unless its file is sampled finer than the lo-res pixel: then
+  it goes onto the hi-res grid. Give the lo-res PSF that way, integrated over
+  hi-res pixels (or sampled finer), not over the lo-res pixel. A stamp on the
+  lo-res grid is resized onto the hi-res grid by the kernel step, which
+  shifts the model by half a hi-res pixel at k = 2 and changes its shape:
+  +3.6% in flux at a 6x nesting, +0.7% at 3x, for a PSF stacked on the
+  lo-res pixels of the mock in `tests/test_image_psf.py`; at 2x (MIRI on
+  F444W) -1.1% to -0.3% without the astrometry fit and +0.6% to 0.0% with it
+  (`TODO.md`). Before this rule a finer file was resampled onto the lo-res
+  grid (point-sampled), which gave -1.1% and -0.6%; now +0.1% at both. A
+  file coarser than the hi-res pixel logs a warning.
+- A PSF measured on the lo-res image itself (star stacks) includes the
+  lo-res pixel. One way to remove it: odyssey's
+  `odyssey.roman.lowres.fit_block_psf` solves for the PSF on a finer grid
+  whose k x k block sums match the stars, which is the PSF integrated over
+  the finer pixels.
+- Saturation repair (`repair_saturated`) needs the STDPSF halo grids and is
+  refused in this mode.
+- Use `fit.multi_resolution_method = "upsample"` (the default). With
+  `"downsample"` the template blocks are not aligned to the lo-res pixels and
+  flux is lost (-14% at 6x and -1.5% at 3x on the same mock).
 
 ### Per-frame WCS CSVs
 

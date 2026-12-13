@@ -62,6 +62,21 @@ This file records completed implementations, validation runs, and the current wo
     pixel-for-pixel IDL render. Test `test_diagnose_subphot_annotations`;
     docs figure replaced (UNCOVER F770W id 29023; the first choice, 26709,
     sat next to a bcgsub artifact). Full suite 613 passed.
+- [x] PSFs from image files, `psf.file_hi` / `psf.file_lo` (branch
+  `feat/image-psf`, 2026-12-09): config runs for facilities without JWST
+  exposure tables (first use: Spitzer IRAC and unWISE on Roman WFI templates
+  for Abell 3128). One PSF per band as a single-region PSF map; `csv_hi` and
+  `csv_lo` optional in that mode. A lo-res file sampled finer than the lo-res
+  pixel stays on the hi-res grid, so the kernel step needs no resize
+  (2026-12-13: the resize, not a second pixel box, causes the bias of a
+  lo-res-grid PSF; `TODO.md`). Validation (`tests/test_image_psf.py`): 12 point
+  sources, 0.1" grid nested 6x in a 0.6" grid, pixel-integrated lo-res image,
+  both PSFs given at 0.05": `flux_1_total` / truth median 1.000-1.001, all
+  within 0.3%. Same mock, lo-res PSF stacked on the 0.6" pixels: 1.036 (3x:
+  1.007); before this change a 0.05" file was point-sampled onto the 0.6"
+  grid: 0.989 (3x: 0.994); `downsample`: 0.856 (3x: 0.985). Full suite 613
+  passed, 1 skipped. OzStar venv (/fred/oz030/ilabbe/mophongo/bin/venv) with
+  this src: median 1.001.
 - [ ] Photo-z with the mophongo MIRI bands, MINERVA (2026-12-07, in progress).
   * `src/mophongo/photoz.py`: `EazySetup` reads a release EAzY run's own
     `.param`/`.translate`/`.zeropoint`, `with_bands` adds the MIRI totals at

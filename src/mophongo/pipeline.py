@@ -229,6 +229,18 @@ class PsfConfig:
     # "default" = mock_mosaic.DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC[filter_lo],
     # a number = that value, None = no broadening
     blur_fwhm: float | str | None = "default"
+    # Spatially constant PSFs read from image files, for facilities without
+    # STDPSF grids or grizli per-frame WCS tables (Roman, Euclid, HST, Spitzer,
+    # WISE, ground-based imaging). Each file is a centered stamp in the primary
+    # HDU; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
+    # WCS, and is otherwise taken to be the band's mosaic scale. Stamps on
+    # another scale are resampled onto the mosaic grid. The stamp sum is the PSF
+    # throughput (encircled energy inside the stamp), so normalize the file to
+    # the total flux of a point source. Set both or neither; with both set,
+    # csv_hi / csv_lo are not needed and ee_anchor does not apply (it is a JWST
+    # CRDS convention).
+    file_hi: str | None = None
+    file_lo: str | None = None
 
 
 @dataclass
@@ -250,8 +262,10 @@ class RunConfig:
     catalog: str  # source catalog with id, x, y (hi-res pixels), ra, dec
     sci_lo: str  # low-resolution science mosaic to fit
     wht_lo: str  # low-resolution noise map: inverse variance or rms, see wht_lo_kind
-    csv_hi: str  # per-frame WCS csv of the hi-res mosaic
-    csv_lo: str  # per-frame WCS csv of the lo-res mosaic
+    # per-frame WCS csv of the hi-res / lo-res mosaic (grizli _wcs.csv), which
+    # drives the drizzled JWST PSFs; not needed with psf.file_hi / psf.file_lo
+    csv_hi: str | None = None
+    csv_lo: str | None = None
     # High-resolution weight map: the detection-band counterpart of wht_lo, and
     # what turns the detection image into a calibrated inverse variance. Every
     # run must have one, so the path is resolved (and its absence raised) on
@@ -370,6 +384,19 @@ class RunConfig:
         # Check the fit block now: it is first used at the end of load_data,
         # after the PSF maps, the kernels and the mosaic reads of a run.
         _FitConfig(**self.fit)
+        files = (self.psf.file_hi, self.psf.file_lo)
+        if any(files) and not all(files):
+            raise ValueError("psf.file_hi and psf.file_lo go together: set both or neither")
+        if not all(files) and (not self.csv_hi or not self.csv_lo):
+            raise ValueError(
+                "csv_hi and csv_lo (per-frame WCS tables for the drizzled JWST PSFs) are "
+                "required unless psf.file_hi and psf.file_lo give the PSFs as image files"
+            )
+
+    @property
+    def image_psfs(self) -> bool:
+        """True when the PSFs come from ``psf.file_hi`` / ``psf.file_lo`` image files."""
+        return bool(self.psf.file_hi and self.psf.file_lo)
 
     @classmethod
     def from_json(cls, path: str | Path) -> "RunConfig":
@@ -2330,9 +2357,106 @@ class Pipeline:
                 logger.info("%s-res band: PSF map rewritten on the new scale, %s", band, path.name)
         return prm
 
+    def _image_psf_stamp(self, path: str, mosaic: str,
+                         finer: str | None = None) -> tuple[np.ndarray, float, WCS]:
+        """A PSF image file on a pixel grid: (stamp, the grid's scale in arcsec, ``mosaic``'s WCS).
+
+        The file's scale comes from PIXSCALE (arcsec) or its celestial WCS, else it is
+        taken to be the mosaic's. The target grid is ``mosaic``'s; with ``finer`` (the
+        detection mosaic) and a file sampled finer than ``mosaic``, the target is
+        ``finer``'s grid instead, so the matching kernel needs no resize. A stamp on the
+        lo-res grid is resized to the detection grid by the kernel step, which shifts
+        the model by half a detection pixel (k = 2) and changes its shape: +3.6% flux at
+        a 6x nesting, +0.7% at 3x (tests/test_image_psf.py mock); at 2x, -1.1% to -0.3%
+        without the astrometry fit and +0.6% to 0.0% with it (TODO.md).
+        Resampling is cubic about the center and keeps the sum, which is the
+        throughput. ``psf.size`` crops the stamp.
+        """
+        from astropy.io import fits
+        from astropy.wcs.utils import proj_plane_pixel_scales
+        from scipy.ndimage import map_coordinates
+
+        hdr_m = fits.getheader(mosaic)
+        wcs_m = WCS(hdr_m).celestial
+        scale_m = float(np.mean(proj_plane_pixel_scales(wcs_m)) * 3600.0)
+        wcs_out = wcs_m
+        data, hdr = fits.getdata(path, header=True)
+        stamp = np.asarray(data, float)
+        if "PIXSCALE" in hdr:
+            scale_p = float(hdr["PIXSCALE"])
+        else:
+            w = WCS(hdr).celestial
+            scale_p = (float(np.mean(proj_plane_pixel_scales(w)) * 3600.0)
+                       if w.has_celestial else scale_m)
+        total = float(stamp.sum())
+        if finer is not None and scale_p < scale_m * (1 - 1e-3):
+            scale_m = float(np.mean(proj_plane_pixel_scales(WCS(fits.getheader(finer)).celestial)) * 3600.0)
+        if abs(scale_p / scale_m - 1.0) > 1e-3:
+            half_arcsec = (min(stamp.shape) - 1) / 2 * scale_p
+            n = 2 * int(np.floor(half_arcsec / scale_m)) + 1
+            c_in = (np.array(stamp.shape) - 1) / 2.0
+            g = (np.arange(n) - (n - 1) / 2.0) * scale_m / scale_p
+            yy, xx = np.meshgrid(g + c_in[0], g + c_in[1], indexing="ij")
+            out = map_coordinates(stamp, [yy, xx], order=3, mode="constant", cval=0.0)
+            stamp = out * (total / out.sum()) if out.sum() != 0 else out
+            logger.info("%s: resampled PSF from %.4f to %.4f arcsec/pix (%dx%d)",
+                        Path(path).name, scale_p, scale_m, n, n)
+        size = self.run_config.psf.size
+        if size:
+            half = int(round(size / 2.0 / scale_m))
+            cy, cx = (np.array(stamp.shape) - 1) // 2
+            if half < cy:
+                stamp = stamp[cy - half:cy + half + 1, cx - half:cx + half + 1]
+        return stamp.astype(np.float64), scale_m, wcs_out
+
+    def _build_image_psf_maps(self) -> "Pipeline":
+        """PSF maps with one region (the mosaic footprint) per band, from ``psf.file_*``."""
+        from shapely.geometry import Polygon
+
+        cfg = self.run_config
+        with self._phase("psf maps"):
+            maps = {}
+            for band, path, mosaic in (("hi", cfg.psf.file_hi, cfg.sci_hi),
+                                       ("lo", cfg.psf.file_lo, cfg.sci_lo)):
+                stamp, scale, wcs_m = self._image_psf_stamp(
+                    path, mosaic, finer=cfg.sci_hi if band == "lo" else None)
+                if band == "lo" and scale / maps["hi"].pscale > 1.001:
+                    logger.warning(
+                        "lo-res PSF %s is sampled at %.3f\" (%.1fx the detection pixel): the kernel "
+                        "step resizes it onto the detection grid, which shifts and reshapes the "
+                        "model (fluxes off by up to 1%% at 2x, +3.6%% at 6x). Give the PSF at the "
+                        "detection scale or finer.", Path(path).name, scale,
+                        scale / maps["hi"].pscale)
+                if band == "lo":
+                    blur = self._blur_fwhm()
+                    if blur:
+                        from .mock_mosaic import gaussian_blur_psf
+
+                        stamp = gaussian_blur_psf(stamp[None], blur, scale)[0]
+                        logger.info('applied %.3f" FWHM Gaussian broadening to the lo-res PSF', blur)
+                foot = Polygon(wcs_m.calc_footprint())
+                prm = PSFRegionMap.from_footprints({"mosaic": foot}, name=band)
+                prm.psfs = stamp[None, :, :]
+                prm.pscale = scale
+                _stamp_provenance(prm, pattern=f"file:{Path(path).name}",
+                                  psf_size=float(cfg.psf.size or 0.0),
+                                  blur_fwhm=float(self._blur_fwhm() or 0.0) if band == "lo" else 0.0)
+                prm.to_file(self.f_psf_hi if band == "hi" else self.f_psf_lo)
+                maps[band] = prm
+            self.prm_hi, self.prm_lo = maps["hi"], maps["lo"]
+        if cfg.psf.ee_anchor != "none":
+            logger.info("psf.ee_anchor=%r does not apply to PSF image files; stamps used as given",
+                        cfg.psf.ee_anchor)
+        logger.info("PSF image files: hi %s (%.4f\"/px), lo %s (%.4f\"/px)",
+                    Path(cfg.psf.file_hi).name, self.prm_hi.pscale, Path(cfg.psf.file_lo).name,
+                    self.prm_lo.pscale)
+        return self
+
     # -- step 1: per-band PSF region maps ---------------------------------
     def build_psfs(self, overwrite: bool = False) -> "Pipeline":
         """Build (or reload) per-band PSF maps with PSFs at their own centroids."""
+        if self.run_config.image_psfs:
+            return self._build_image_psf_maps()
         with self._phase("epsf grids"):
             self._ensure_dpsfs()
         cfg = self.run_config
@@ -2437,8 +2561,9 @@ class Pipeline:
                 cached_source or "unrecorded", method, _KERNEL_PSF_SOURCE,
             )
 
-        with self._phase("epsf grids"):
-            self._ensure_dpsfs()
+        if not self.run_config.image_psfs:
+            with self._phase("epsf grids"):
+                self._ensure_dpsfs()
         # outside the phase below: build_psfs times itself, and phases must not
         # nest or the two would both charge for the same seconds
         if self.prm_hi is None or self.prm_lo is None:
@@ -2465,7 +2590,10 @@ class Pipeline:
                 prm_kern.regions["psf_key_2"].to_numpy(dtype=int)
             ]
 
-            pixel_ratio = round(self.dpsf_lo.driz_pscale / self.dpsf_hi.driz_pscale)
+            if self.run_config.image_psfs:
+                pixel_ratio = round(prm_lo.pscale / prm_hi.pscale)
+            else:
+                pixel_ratio = round(self.dpsf_lo.driz_pscale / self.dpsf_hi.driz_pscale)
             # Kernels are matched between unit-sum PSF *shapes*
             # (docs/PSF_SHAPE_THROUGHPUT_CONVENTION.md).  Feeding native-sum stamps
             # would make sum(kernel) carry sum(psf_lo)/sum(psf_hi), which then hides
@@ -2905,6 +3033,11 @@ class Pipeline:
             cat = Table.read(cfg.catalog)
 
         wht_hi_repaired: np.ndarray | None = None
+        if cfg.repair_saturated and cfg.image_psfs:
+            raise ValueError(
+                "repair_saturated needs the STDPSF halo grids of the drizzled-PSF path; "
+                "it is not available with psf.file_hi / psf.file_lo"
+            )
         if cfg.repair_saturated:
             with self._phase("saturation repair") as phase:
                 from .repair import repair_in_memory
@@ -3583,6 +3716,9 @@ class Pipeline:
                         lines.append(f"  {key:8s} MISSING  (unset, no '_wht' sibling of sci_hi)")
                         continue
                 else:
+                    if getattr(cfg, key) is None:
+                        lines.append(f"  {key:8s} unset    (PSFs from psf.file_hi / psf.file_lo)")
+                        continue
                     path = Path(getattr(cfg, key))
                 if not path.exists():
                     lines.append(f"  {key:8s} MISSING  {path}")

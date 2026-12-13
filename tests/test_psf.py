@@ -329,6 +329,40 @@ def test_drizzlepsf_partial_stamp_matches_full_stamp_crop(tmp_path):
     )
 
 
+def test_drizzlepsf_grid_image_drizzles_onto_the_nesting_grid(tmp_path):
+    """With ``grid_image`` the stamps go onto the detection grid that the mosaic nests in.
+
+    The mosaic still gives the drizzle parameters and the footprint. Drizzling onto the
+    finer grid loses nothing: the 2x2 block sums of the 0.04" stamp are the 0.08" stamp.
+    """
+    import pytest
+
+    lo_wcs, hi_wcs = _make_test_wcs(size=64, pscale=0.08), _make_test_wcs(size=128, pscale=0.04)
+    lo_hdr = lo_wcs.to_header()
+    lo_hdr["KERNEL"], lo_hdr["PIXFRAC"] = "square", 1.0
+    fits.writeto(tmp_path / "lo.fits", np.zeros((64, 64), np.float32), lo_hdr)
+    fits.writeto(tmp_path / "hi.fits", np.zeros((128, 128), np.float32), hi_wcs.to_header())
+    flt_wcs = _make_test_wcs(size=48, pscale=0.11)
+    flt_wcs.expweight = 1.0
+    key = ("synthetic_flt.fits", 1)
+
+    def make(**kw):
+        info = ([key], {key: flt_wcs}, {key: Polygon(flt_wcs.calc_footprint())}, {key: fits.Header()})
+        return DrizzlePSF(driz_image=str(tmp_path / "lo.fits"), info=info,
+                          epsf_obj=_FakeEffectivePSF(), **kw)
+
+    on_lo, on_hi = make(), make(grid_image=str(tmp_path / "hi.fits"))
+    assert on_lo.driz_pscale == pytest.approx(0.08)
+    assert on_hi.driz_pscale == pytest.approx(0.04)
+    assert on_hi.driz_footprint.equals(on_lo.driz_footprint)
+
+    ra, dec = (float(v) for v in lo_wcs.pixel_to_world_values(31.3, 31.3))
+    stamp_lo = on_lo.get_psf_radec([(ra, dec)], filter="TEST", size=16)[0]
+    stamp_hi = on_hi.get_psf_radec([(ra, dec)], filter="TEST", size=32)[0]
+    np.testing.assert_allclose(stamp_hi.reshape(16, 2, 16, 2).sum(axis=(1, 3)), stamp_lo,
+                               rtol=0, atol=1e-6 * stamp_lo.max())
+
+
 def test_basis_kernel_fit_preserves_native_flux_ratio_without_normalizing():
     source = np.zeros((9, 9), dtype=float)
     source[4, 4] = 2.0

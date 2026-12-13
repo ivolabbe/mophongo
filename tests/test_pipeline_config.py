@@ -822,3 +822,41 @@ def test_read_weight_rms_matches_ivar_file(tmp_path):
     assert _read_weight(tmp_path / "rms.fits", (8, 30, 12, 44), "rms")[0, 0] == 0.0
     with pytest.raises(ValueError, match="weight kind"):
         _read_weight(tmp_path / "rms.fits", None, "wht")
+
+
+def test_lo_res_psfs_are_drizzled_onto_the_detection_grid(tmp_path, monkeypatch):
+    """The lo-res DrizzlePSF puts its stamps on sci_hi's grid and keeps sci_lo's footprint.
+
+    On sci_lo's own grid the kernel step resized the stamps k-fold, which changed their
+    shape: fluxes 1.013 of the truth in F560W on a MIRI-on-F444W mock with centered even
+    stamps; 1.000 with the stamps on sci_hi's grid.
+    """
+    import numpy as np
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from shapely.geometry import Polygon
+
+    from mophongo.psf import DrizzlePSF
+
+    def wcs(n: int, pscale: float) -> WCS:
+        w = WCS(naxis=2)
+        w.wcs.crpix = [n / 2 + 0.5, n / 2 + 0.5]
+        w.wcs.crval = [34.5, -5.2]
+        w.wcs.cdelt = [-pscale / 3600, pscale / 3600]
+        w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        w.pixel_shape = (n, n)
+        return w
+
+    w_hi, w_lo = wcs(128, 0.04), wcs(64, 0.08)
+    fits.writeto(tmp_path / "hi.fits", np.zeros((128, 128), np.float32), w_hi.to_header())
+    fits.writeto(tmp_path / "lo.fits", np.zeros((64, 64), np.float32), w_lo.to_header())
+    key = ("frame.fits", 1)
+    info = ([key], {key: w_lo}, {key: Polygon(w_lo.calc_footprint())}, {key: fits.Header()})
+    monkeypatch.setattr(DrizzlePSF, "read_wcs_csv", staticmethod(lambda *a, **k: info))
+
+    pipe = Pipeline.from_config(_write_config(
+        tmp_path, {"sci_hi": str(tmp_path / "hi.fits"), "sci_lo": str(tmp_path / "lo.fits")}))
+    pipe._ensure_dpsfs()
+    assert pipe.dpsf_hi.driz_pscale == pytest.approx(0.04)
+    assert pipe.dpsf_lo.driz_pscale == pytest.approx(0.04)
+    assert pipe.dpsf_lo.driz_footprint.equals(Polygon(w_lo.calc_footprint()))

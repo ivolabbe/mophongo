@@ -116,6 +116,15 @@ public MAST headers are in {doc}`pipeline` ("Per-frame WCS CSVs"). When
 missing table is reconstructed from MAST; the parser is the static method
 {meth}`~mophongo.psf.DrizzlePSF.read_wcs_csv`.
 
+`grid_image` (optional) puts the stamps on another mosaic's grid: the
+pipeline drizzles the lo-res PSFs onto the detection grid that the lo-res
+mosaic nests in, so the matching kernel needs no resize. `driz_image` still
+gives the drizzle parameters and `driz_footprint`; the 2x2 block sums of a
+stamp on the 0.04" grid are the stamp on the 0.08" grid. On the lo-res grid
+the kernel step resized the stamps, which changed their shape and biased
+MIRI fluxes on F444W high: +1.3% F560W, +0.7% F770W, +0.2% F1000W, 0.0%
+F1800W on a mock with centered stamps.
+
 Two attributes expose the exposure geometry: `footprint`, a dict mapping each
 exposure key to its sky-footprint `shapely` Polygon, and `driz_footprint`,
 the mosaic outline. The region maps of {doc}`psf_maps` are built from them.

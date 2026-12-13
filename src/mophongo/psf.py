@@ -2319,6 +2319,12 @@ class DrizzlePSF:
     epsf_obj : EffectivePSF, optional
         ePSF container; a fresh empty :class:`EffectivePSF` is created when
         ``None``.
+    grid_image : str, optional
+        Mosaic whose pixel grid the stamps are drizzled onto, when it is not
+        ``driz_image``'s: the detection mosaic that ``driz_image`` nests in.
+        ``driz_wcs`` and ``driz_pscale`` then describe that grid, while
+        ``driz_image`` still gives the drizzle ``KERNEL``/``PIXFRAC`` and
+        ``driz_footprint``.
     flt_files, full_flt_weight
         Accepted for backward compatibility; currently unused (exposure
         files come from the CSV, and per-frame weights come from the
@@ -2342,6 +2348,7 @@ class DrizzlePSF:
         full_flt_weight=True,
         csv_file=None,
         epsf_obj=None,
+        grid_image=None,
     ):
 
         import warnings
@@ -2371,6 +2378,11 @@ class DrizzlePSF:
         self.driz_pscale = get_wcs_pscale(self.driz_wcs)
         self.driz_wcs.pscale = self.driz_pscale
         self.driz_footprint = Polygon(self.driz_wcs.calc_footprint())
+        self.grid_image = grid_image
+        if grid_image is not None:
+            self.driz_wcs = WCS(fits.getheader(grid_image))
+            self.driz_pscale = get_wcs_pscale(self.driz_wcs)
+            self.driz_wcs.pscale = self.driz_pscale
 
         # Realized PSF-stamp metadata, filled by ``get_psf_radec`` from the
         # cube it actually produced (see that method's Attributes section).
@@ -2609,7 +2621,7 @@ class DrizzlePSF:
         xc, yc = self.driz_wcs.world_to_pixel_values(ra, dec)
 
         if cutout_data is None:
-            data = fits.getdata(self.driz_image)
+            data = fits.getdata(self.grid_image or self.driz_image)
         else:
             data = cutout_data
 

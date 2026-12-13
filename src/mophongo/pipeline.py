@@ -796,8 +796,9 @@ def _psf_factory_kwargs(pattern: str) -> dict[str, Any]:
 # Where build_kernels got the PSF pair it matched.  Stamped on the kernel map
 # and required of a cached one, so a map built by the older path -- which
 # re-drizzled both bands at the overlay centroids -- is rebuilt rather than
-# silently reused.
-_KERNEL_PSF_SOURCE = "region-map-index"
+# silently reused. "lo-on-detection-grid": the lo-res stamps are drizzled onto
+# the detection grid, so a kernel matched to lo-res-grid stamps is rebuilt too.
+_KERNEL_PSF_SOURCE = "region-map-index, lo-on-detection-grid"
 
 
 def _stamp_provenance(prm: PSFRegionMap, **fields: Any) -> None:
@@ -2076,8 +2077,14 @@ class Pipeline:
             self.dpsf_hi = DrizzlePSF(
                 driz_image=str(cfg.sci_hi), csv_file=str(cfg.csv_hi)
             )
+            # Lo-res stamps go onto the detection grid that sci_lo nests in. On
+            # sci_lo's own grid the kernel step resized them k-fold, which changed
+            # their shape: fluxes +1.3% F560W, +0.7% F770W, +0.2% F1000W, 0.0%
+            # F1800W (MIRI on F444W mock, centered even stamps); exact on the
+            # detection grid.
             self.dpsf_lo = DrizzlePSF(
-                driz_image=str(cfg.sci_lo), csv_file=str(cfg.csv_lo)
+                driz_image=str(cfg.sci_lo), csv_file=str(cfg.csv_lo),
+                grid_image=str(cfg.sci_hi),
             )
             logger.info(
                 "exposures behind the mosaics: hi %d, lo %d",
@@ -2264,8 +2271,9 @@ class Pipeline:
         prm_lo = PSFRegionMap.from_footprints(
             self.dpsf_lo.footprint, name="lo"
         ).overlay_with(self.dpsf_lo.driz_footprint)
-        # The stamps are drizzled onto each band's own mosaic grid, so that is
-        # the scale of every radius later measured off them. Without it the map
+        # The stamps of both bands are drizzled onto the detection grid (the
+        # lo-res DrizzlePSF has grid_image=sci_hi), so that is the scale of
+        # every radius later measured off them. Without it the map
         # keeps the 1.0 "radii in pixels" default and callers reading a radius
         # as arcsec are wrong by 1/driz_pscale.
         prm_hi.pscale = float(self.dpsf_hi.driz_pscale)
@@ -2331,7 +2339,9 @@ class Pipeline:
         want_hi = {"pattern": cfg.psf.pattern_hi, "psf_size": float(cfg.psf.size or 0.0),
                    "blur_fwhm": 0.0}
         want_lo = {"pattern": cfg.psf.pattern_lo, "psf_size": float(cfg.psf.size or 0.0),
-                   "blur_fwhm": float(self._blur_fwhm() or 0.0)}
+                   "blur_fwhm": float(self._blur_fwhm() or 0.0),
+                   # maps without it hold stamps on the lo-res grid: rebuild them
+                   "grid": "detection"}
         if self.f_psf_hi.exists() and self.f_psf_lo.exists() and not overwrite:
             with self._phase("psf maps") as phase:
                 cached_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))

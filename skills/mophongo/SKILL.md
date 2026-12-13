@@ -49,7 +49,9 @@ mophongo run f770w.json phot              # redo the aperture photometry, no ref
 ```
 
 Iterate on `"trial": {"center": [ra, dec], "radius": <arcmin>}`, then `"trial": null` for
-the full field (PSF and kernel caches in `out_dir` are reused). Relative paths resolve
+the full field (PSF and kernel caches in `out_dir` are reused). Since 2026-12 the lo-res
+PSFs are drizzled onto the detection grid: in a run directory from older code, `psfs` and
+`kernels` rebuild once (log: "cached PSF maps ... disagree on 'grid'"). Relative paths resolve
 against the working directory. MINERVA and UNCOVER configs come from
 `examples/make_minerva_configs.py` (`examples/minerva/<field>_<band>.json`) and
 `examples/make_uncover_configs.py` (`examples/uncovered/a2744_<band>.json`).

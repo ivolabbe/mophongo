@@ -3,6 +3,32 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] Lo-res PSFs drizzled onto the detection grid (branch
+  `fix/lo-psf-detection-grid`, 2026-12-13). `DrizzlePSF(grid_image=...)` puts
+  stamps on another mosaic's grid; the pipeline passes `sci_hi` for the lo-res
+  band, so the matching kernel needs no k-fold resize. `driz_image` still gives
+  KERNEL/PIXFRAC and the footprint. A new provenance field (`grid`) and kernel
+  source tag rebuild the lo-res PSF map and kernels of older run directories
+  once. The 2x2 block sums of a 0.04" stamp equal the 0.08" stamp (1e-7).
+  * Tests: `test_drizzlepsf_grid_image_drizzles_onto_the_nesting_grid`,
+    `test_lo_res_psfs_are_drizzled_onto_the_detection_grid`; both fail on
+    2ddb07b (TypeError; lo pscale 0.08). Suite 615 -> 617 passed, 1 skipped.
+  * Mock (main checkout `scratch/double_pixel_2x/v1/`, 2x nesting, Gaussian
+    PSFs, exact pixel integration, centered even stamps as DrizzlePSF writes
+    them): `flux_1_total` / truth with the 0.08" stamp 1.0127 F560W, 1.0072
+    F770W, 1.0018 F1000W, 0.9999 F1800W; with the 0.04" stamp 1.0000 in all.
+  * Real data (`scratch/lo_psf_grid/v1/`, A2744 F560W trial, 30" radius, MIRI
+    v0.2): fix / base median `flux_1_total` 1.0037 (S/N > 20, n = 43), 1.0045
+    (S/N > 50, n = 17); est3 1.0018 for both; residual chi^2 -0.13%; lo-res
+    stamp sums -0.07%. The sign is opposite to the centered-Gaussian mock
+    (0.988). Part of it: the stamps are drizzled at their region centroids and
+    sit off their centers by the sub-pixel phase (F444W 16 mas median, MIRI
+    31 mas on 0.08", 16 mas on 0.04"), and the kernels carry the difference as
+    a shift (34 mas median, max 80 mas before; 22 mas, max 52 mas after; kernel
+    center at n//2); removing it adds +0.4% at S/N > 50 (TODO). The rest is not
+    decomposed: the real stamps carry the default blur and the non-Gaussian
+    MIRI PSF. The shift is pre-existing and not fixed here.
+  * Not validated: other bands on real data, a full field, OzStar.
 - [x] PSF docs rewritten around `DrizzlePSF`; subphot diagnostic overlays
   (2026-12-10).
   * `docs/psf.md` now leads with `DrizzlePSF`: the six steps of one drizzled

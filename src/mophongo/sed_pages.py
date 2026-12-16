@@ -108,6 +108,17 @@ NIRCAM_FILTERS = frozenset({
     "f444w", "f460m", "f466n", "f470n", "f480m"})
 #: A filter name (``f444w``, ``f850lp``, ``f150w2``), as against ``aper_f770w`` of a renamed column.
 FILTER_NAME = re.compile(r"f\d+(w|m|n|lp|w2)")
+#: NIRCam bands below this wavelength (micron) are short-wavelength (SW), the others long-wavelength (LW).
+NIRCAM_SW_MAX = 2.4
+#: HST bands with a stamp on the summary page: ACS only; WFC3 is not shown (Ivo, 2026-12-14).
+ACS_FILTERS = frozenset({"f435w", "f475w", "f555w", "f606w", "f625w", "f775w", "f814w", "f850lp"})
+#: Bands without a stamp on the summary page: F470N, the narrow band behind F444W (Ivo, 2026-12-14).
+STAMP_SKIP = frozenset({"f470n"})
+#: Inverse-variance stacks of the first stamp row: (name, stamp kind, bands). The LW stack is the band set of
+#: :func:`coadd_snr` in the EGS selections (Ivo, 2026-12-14).
+STACKS = (("SW", "dja", ("f070w", "f090w", "f115w", "f150w", "f200w")),
+          ("LW", "dja", ("f277w", "f356w", "f444w")),
+          ("MIRI", "miri_sci", ("f560w", "f770w", "f1000w")))
 
 # chart colors (validated pair), inks and surface
 SURFACE, INK, INK_2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9"
@@ -149,6 +160,33 @@ def flux_at(cat: Table, band: str, k: int) -> tuple[float, float]:
     if not (np.isfinite(f) and f > NOT_OBSERVED and e > 0):
         return np.nan, np.nan
     return f, e
+
+
+def coadd_snr(cat: Table, bands: tuple[str, ...]) -> np.ndarray:
+    """S/N of the inverse-variance weighted mean flux of ``bands``, per row.
+
+    sum(f / e^2) / sqrt(sum(1 / e^2)) over the bands where the row has a flux (the rules of :func:`fluxes`);
+    NaN where it has none. A band without columns is left out.
+    """
+    num, den = np.zeros(len(cat)), np.zeros(len(cat))
+    for band in bands:
+        if f"f_{band}" not in cat.colnames:
+            continue
+        f, e = fluxes(cat, band)
+        ok = np.isfinite(f) & np.isfinite(e)
+        num += np.where(ok, f / np.where(ok, e, 1) ** 2, 0)
+        den += np.where(ok, 1 / np.where(ok, e, 1) ** 2, 0)
+    return np.where(den > 0, num / np.sqrt(np.where(den > 0, den, 1)), np.nan)
+
+
+def _short(band: str) -> str:
+    """The number of a filter name, for stack labels (``f070w`` 70, ``f1000w`` 1000)."""
+    return re.match(r"f0*(\d+)", band).group(1)
+
+
+def micron(band: str) -> float:
+    """Pivot wavelength of a filter from its name, roughly (``f444w`` 4.44, ``f1000w`` 10.0, ``f070w`` 0.70)."""
+    return int(re.match(r"f(\d+)", band).group(1)) / 100
 
 
 def miri_bands(cat: Table) -> tuple[str, ...]:
@@ -901,7 +939,7 @@ class PageSetup:
         eazy_run: Label of the EAZY run with MIRI, e.g. ``"v1"``.
         mophongo_run: Label of the mophongo run of the model and residual.
         stamps: Directory of the stamp files.
-        hst: HST bands of the stamp rows, in wavelength order.
+        hst: HST bands, in wavelength order; the stamp rows show the ACS ones (``ACS_FILTERS``).
         nircam: NIRCam bands.
         miri: MIRI bands.
         fitted: Stamp kind of the image mophongo fitted (UNCOVER ``miri_bcgsub``).
@@ -1009,16 +1047,45 @@ def show(ax: Axes, item: tuple[np.ndarray, WCS] | None, center: SkyCoord, label:
                 bbox={"facecolor": SURFACE, "edgecolor": "none", "alpha": 0.8, "pad": 1.0})
 
 
-def rgb(channels: list[np.ndarray | None]) -> np.ndarray | None:
-    """Color image from three noise-normalized channels (R, G, B), asinh stretch."""
+def rgb(channels: list[np.ndarray | None], soft: float = 2.0, top: float = 20.0) -> np.ndarray | None:
+    """Color image from three noise-normalized channels (R, G, B), asinh stretch.
+
+    Black at the background, linear within ``soft`` sigma, white at ``top`` sigma or at the 99.5th percentile
+    of the central sixth of the image (the source; a bright one keeps its structure), whichever is higher. The
+    first pages used soft 3, top 40 and the black point at -1 sigma; Ivo asked for more contrast (2026-12-14).
+    """
     if any(c is None for c in channels):
         return None
     planes = []
     for c in channels:
         med, sig = noise(c)
         planes.append(np.nan_to_num((c - med) / sig))
-    stretched = np.arcsinh(np.clip(np.stack(planes, axis=-1), -1, None) / 3.0) / np.arcsinh(40 / 3.0)
-    return np.clip(stretched, 0, 1)
+    x = np.clip(np.stack(planes, axis=-1), 0, None)
+    ny, nx = x.shape[:2]
+    core = x[ny // 2 - ny // 12:ny // 2 + ny // 12 + 1, nx // 2 - nx // 12:nx // 2 + nx // 12 + 1].max(axis=-1)
+    white = max(top, float(np.percentile(core, 99.5)))
+    return np.clip(np.arcsinh(x / soft) / np.arcsinh(white / soft), 0, 1)
+
+
+def stack(items: list[tuple[np.ndarray, WCS] | None]) -> tuple[np.ndarray, WCS] | None:
+    """Inverse-variance weighted mean of stamps, on the grid of the first one present.
+
+    Each stamp is resampled onto that grid (flux per pixel kept), its background median subtracted, and weighted
+    by 1 / sigma^2 of its background (:func:`noise`), one weight per stamp. Pixels without data in a stamp do
+    not count for it. None when no stamp is present.
+    """
+    present = [it for it in items if it is not None]
+    if not present:
+        return None
+    ref = present[0]
+    num, den = np.zeros(ref[0].shape), np.zeros(ref[0].shape)
+    for item in present:
+        data = item[0] if item is ref else on_grid(item, ref)
+        good = np.isfinite(data) & (data != 0)
+        med, sig = noise(data)
+        num += np.where(good, data - med, 0) / sig ** 2
+        den += good / sig ** 2
+    return np.where(den > 0, num / np.where(den > 0, den, 1), np.nan), ref[1]
 
 
 def on_grid(item: tuple[np.ndarray, WCS] | None, ref: tuple[np.ndarray, WCS]) -> np.ndarray | None:
@@ -1193,10 +1260,15 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
     center = SkyCoord(float(cat["ra"][k]) * u.deg, float(cat["dec"][k]) * u.deg)
     aper = _value(cat, "use_aper", k) / 2 if "use_aper" in cat.colnames else np.nan
     aper = aper if np.isfinite(aper) and aper > 0 else APER
-    groups = ([("HST, DJA", "dja", setup.hst[i:i + 10]) for i in range(0, len(setup.hst), 10)]
-              + [("NIRCam, DJA", "dja", setup.nircam[i:i + 10]) for i in range(0, len(setup.nircam), 10)]
-              + [("MIRI as observed", "miri_sci", setup.miri[i:i + 10]) for i in range(0, len(setup.miri), 10)])
-    height = 8.55 + 1.81 * len(groups) + 0.2                # inches; blocks are placed in inches from the top
+    # stamp rows (Ivo, 2026-12-14): the stacks and MIRI, NIRCam LW, NIRCam SW, ACS; WFC3 and F470N left out
+    nircam = [b for b in setup.nircam if b not in STAMP_SKIP]
+    groups = [("stacks; MIRI", None, ()),
+              ("NIRCam LW, DJA", "dja", tuple(b for b in nircam if micron(b) >= NIRCAM_SW_MAX)),
+              ("NIRCam SW, DJA", "dja", tuple(b for b in nircam if micron(b) < NIRCAM_SW_MAX)),
+              ("ACS, DJA", "dja", tuple(b for b in setup.hst if b in ACS_FILTERS and b not in STAMP_SKIP))]
+    groups = [g for g in groups if g[1] is None or g[2]]
+    ncol = max(10, len(STACKS) + len(setup.miri), *(len(g[2]) for g in groups))
+    height = 8.55 + 1.81 * len(groups) + 0.45               # inches; blocks are placed in inches from the top
     fig = Figure(figsize=(17, height), facecolor=SURFACE)
 
     def y(inches: float) -> float:
@@ -1208,11 +1280,11 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
 
     left, right = 0.04, 0.985
     # wspace leaves room between the SEDs for the AB magnitudes of the f_nu panel and the f_lambda label
-    gs = fig.add_gridspec(1, 3, width_ratios=(2.5, 2.5, 1), wspace=0.3, left=left, right=right, top=y(1.75),
+    gs = fig.add_gridspec(1, 3, width_ratios=(2.5, 2.5, 1.35), wspace=0.3, left=left, right=right, top=y(1.75),
                           bottom=y(5.4))
     images = fig.add_gridspec(1, 8, wspace=0.12, left=left, right=right, top=y(6.4), bottom=y(8.2))
-    band_grid = fig.add_gridspec(max(len(groups), 1), 10, wspace=0.08, hspace=0.22, left=left, right=right,
-                                 top=y(8.55), bottom=y(height - 0.2))
+    band_grid = fig.add_gridspec(max(len(groups), 1), ncol, wspace=0.08, hspace=0.22, left=left, right=right,
+                                 top=y(8.55), bottom=y(height - 0.45))
 
     # SED in f_nu and in f_lambda, side by side
     catalog = setup.catalog or "the catalog"
@@ -1264,8 +1336,8 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
             f"{ref} {ZP - 2.5 * np.log10(f_ref):.2f} AB; F444W - {ref} = {2.5 * np.log10(f_ref / f444):.2f}"
             if f_ref > 0 and f444 > 0 else f"{ref} {to_ujy(f_ref) * 1e3:.1f} nJy",
             f"flux_radius {_value(cat, 'flux_radius', k):.2f}\"; catalog aperture {2 * aper:.2f}\" diameter",
-            "neighbors within 2\": " + ("; ".join(near[:7]) + (f"; and {len(near) - 7} more" if len(near) > 7 else "")
-                                        if near else "none")]
+            "neighbors within 2\": " + ("; ".join(near[:5]) + (f"; and {len(near) - 5} more" if len(near) > 5 else "")
+                                        if near else "none")]   # 5: the line ends before the p(z) panel's title
     fig.text(0.04, y(0.44), "\n".join(text[:2]), fontsize=10, color=INK, va="top", ha="left", linespacing=1.5)
     fig.text(0.60, y(0.44), "\n".join(text[2:4]), fontsize=10, color=INK, va="top", ha="left", linespacing=1.5)
     fig.text(0.04, y(0.95), text[4] + "\n" + text[5], fontsize=8.5, color=INK_2, va="top", ha="left",
@@ -1340,19 +1412,38 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
             continue
         fl, er = (to_ujy(v) * 1e3 for v in flux_at(cat, b, k))
         rows_text.append(f"{b.upper():7s} {fl:9.1f} +- {er:7.1f} nJy  (S/N {fl / er:6.1f})")
-    ax.text(0.04, 0.95, "Catalog fluxes\n" + "\n".join(rows_text), fontsize=8.5, family="monospace", color=INK,
+    row = cat[k:k + 1]
+    for name, _, bands in STACKS:
+        have = tuple(b for b in bands if f"f_{b}" in cat.colnames)
+        if have:
+            rows_text.append(f"{name} stack ({'+'.join(map(_short, have))}) S/N {coadd_snr(row, have)[0]:.1f}")
+    ax.text(0.04, 0.97, "Catalog fluxes\n" + "\n".join(rows_text), fontsize=9.5, family="monospace", color=INK,
             va="top", transform=ax.transAxes)
 
-    # a stamp of every band
+    # a stamp of every band; the first row: the inverse-variance stacks, then MIRI as observed
+    row = cat[k:k + 1]
     for r, (title, kind, bands) in enumerate(groups):
-        for c in range(10):
+        if kind is None:
+            cells = []
+            for name, skind, sbands in STACKS:
+                have = [b for b in sbands if (skind != "miri_sci" or b in setup.miri) and f"f_{b}" in cat.colnames]
+                snr = coadd_snr(row, tuple(have))[0] if have else np.nan
+                cells.append((f"{name} stack",
+                              stack([get(skind, b) for b in have]), f"S/N {snr:.1f}" if np.isfinite(snr) else ""))
+            cells += [(b.upper(), get("miri_sci", b), _snr_label(cat, k, b)) for b in setup.miri]
+        else:
+            cells = [(b.upper(), get(kind, b), _snr_label(cat, k, b)) for b in bands]
+        for c in range(ncol):
             ax = fig.add_subplot(band_grid[r, c])
-            if c >= len(bands):
+            if c >= len(cells):
                 ax.axis("off")
                 continue
-            show(ax, get(kind, bands[c]), center, bands[c].upper(), _snr_label(cat, k, bands[c]), aper=aper)
+            show(ax, cells[c][1], center, cells[c][0], cells[c][2], aper=aper)
             if c == 0:
                 ax.set_ylabel(title, fontsize=8.5, color=INK, labelpad=4)
+    bands_of = "; ".join(f"{name} {'+'.join(b.upper() for b in bands)}" for name, _, bands in STACKS)
+    fig.text(left, y(height - 0.15), f"Stacks: {bands_of} (bands with data), weighted by 1/sigma^2 of the stamp "
+             "background; S/N of their inverse-variance mean catalog flux", fontsize=8.5, color=INK_2, va="center")
     fig.suptitle(f"{setup.survey} {sid}{msa_text} ({cls} panel {panel}): stamps {BOX:g}\" wide, north up, east left, asinh "
                  f"per stamp, linear within 3 sigma; circle: catalog aperture {2 * aper:.2f}\"; S/N from the catalog "
                  f"(MIRI {setup.miri_version})", fontsize=11.5, color=INK, x=0.04, ha="left", y=y(0.06))

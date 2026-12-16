@@ -49,7 +49,7 @@ def _gaussian_kernel(size: int, fwhm: float) -> np.ndarray:
     return g / g.sum()
 
 
-def _run_grid(pair_sep: int = 0, kron: bool = True, seed: int = 3) -> Table:
+def _run_grid(pair_sep: int = 0, kron: bool = True, seed: int = 3, keep: dict | None = None) -> Table:
     """Fit a grid of identical sources, each one an independent noise draw.
 
     Band 0 is sharp (FWHM 2 px) and noise-free; band 1 is band 0 convolved to
@@ -87,6 +87,8 @@ def _run_grid(pair_sep: int = 0, kron: bool = True, seed: int = 3) -> Table:
     kernel = _gaussian_kernel(31, np.sqrt(4.0**2 - 2.0**2))
     rng = np.random.default_rng(seed)
     lo = fftconvolve(hi, kernel, mode="same") + SIGMA * rng.standard_normal(shape)
+    if keep is not None:
+        keep["lo"] = lo
 
     ids = list(range(1, len(centers) + 1))
     columns = {
@@ -253,3 +255,29 @@ def test_catalog_tied_errors_need_the_catalog_tied_fluxes():
     assert np.all(np.isfinite(table["ap_err_corr_1"]))
     assert np.all(np.isnan(table["ap_err_cat_1"]))
     assert np.all(np.isnan(table["ap_err_est3_1"]))
+
+
+# --- the raw aperture flux ----------------------------------------------------
+
+
+def test_raw_flux_equals_the_model_subtracted_one_for_isolated_sources():
+    """No neighbour light in the aperture: nothing for the model to remove."""
+    table = _run_grid()
+
+    np.testing.assert_allclose(table["ap_flux_obs_1"], table["ap_flux_1"], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(table["ap_err_obs_1"], table["ap_err_1"], rtol=1e-6)
+
+
+def test_raw_flux_is_the_aperture_sum_on_the_image():
+    """In a pair, nothing is subtracted: the partner's light stays in."""
+    keep: dict = {}
+    table = _run_grid(pair_sep=6, keep=keep)
+
+    r_pix = float(table["aper_1"][0]) / 2.0 / PSCALE
+    direct = [
+        CircularAperture((float(x), float(y)), r=r_pix).do_photometry(keep["lo"], method="exact")[0][0]
+        for x, y in zip(table["x"], table["y"])
+    ]
+    np.testing.assert_allclose(table["ap_flux_obs_1"], direct, rtol=1e-6)
+    # the model-subtracted sum removed the partner's model light
+    assert np.all(table["ap_flux_obs_1"] > table["ap_flux_1"])

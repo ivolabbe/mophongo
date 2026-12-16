@@ -42,7 +42,9 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 
 `FitConfig` fields commonly set: `fit_method` (`"floor"`), `floor_sigma` (1.5),
 `fit_astrometry_joint` (true), `fit_astrometry_niter` (5; 0 disables shifts),
-`extend_mode` (`"psf_wings"`), `scene_max_size` (1000), `scene_max_merge_radius` (1500 px).
+`extend_mode` (`"psf_wings"`), `scene_max_size` (1000), `scene_max_merge_radius` (1500 px),
+`template_min_snr` (0, off; 5 for the MINERVA and UNCOVER runs from 2026-12-16: sources below
+that isophotal S/N on the template image get no template, see `snr_tmpl`).
 `PhotConfig` (`fit.phot`): `aperture_diam` (`null`: size by `aperture_ee` instead),
 `aperture_ee` (0.50; 0.70 until 2026-12-05), `aperture_catalog` (diameter or a catalog
 column, e.g. `"use_aper"`), `units` (`"arcsec"`), `totcor_col`, `kron_flux_col`,

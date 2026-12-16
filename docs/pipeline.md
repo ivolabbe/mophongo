@@ -827,6 +827,11 @@ Templates:
   this disk radius (pixels) before extraction. Off by default: dilation
   mostly adds a ring of sky noise, and wing recovery is the job of the
   build scheme.
+- `template_min_snr` (*float*, default `0`): sources whose isophotal S/N on
+  the template image (segment sum over `sqrt(sum 1/ivar)`, calibrated
+  detection inverse variance) is below this get no template and keep
+  `bad_value`; every row gets `snr_tmpl`. 0 fits every source; the MINERVA
+  and UNCOVER runs use 5 (2026-12-16).
 - `skip_template_extension_for_deblended` (*bool*, default `False`): leave
   catalog deblend children unextended. Applies to the post-extraction modes
   `"psf"` and `"psf_model"` only; the build-time schemes ignore it.

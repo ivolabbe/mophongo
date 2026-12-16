@@ -187,6 +187,12 @@ way the rule falls, so the choice is auditable per source.
 : `sum_Omega(res)`: the residual map summed over `disk(aper_<i>/2)` with other
   sources' segment pixels zeroed. The unscaled term of Estimator 3.
 
+`ap_flux_obs_<i>`
+: Raw aperture sum on the fitted image itself (background subtracted, no
+  model removed) in `disk(aper_<i>/2)` at the position of `ap_flux_<i>`. No
+  correction. `ap_flux_obs_<i> - ap_flux_<i>` is the light of the neighbors'
+  models inside the aperture, a measure of contamination.
+
 `ap_flux_est3_<i>`
 : Estimator 3, `ap_model_<i> * cor_<i> * totcor_cat + ap_res_<i>`. Written
   only where `totcor_cat` and `cor_<i>` are both finite, so it needs
@@ -375,6 +381,10 @@ Each aperture flux has a 1-sigma error column, named by replacing `flux` with
 
 `ap_err_est3_<i>`
 : Error on `ap_flux_est3_<i>`. Written where that flux is.
+
+`ap_err_obs_<i>`
+: Pixel-noise error on `ap_flux_obs_<i>`, `sqrt(V_disk)`: nothing was fitted,
+  so no amplitude term.
 
 `ap_flux_ee_<i>` and `ap_flux_catap_<i>` have no error column of their own.
 Whichever of the two the aperture rule selected is `ap_flux_<i>`, and

@@ -34,6 +34,7 @@ the detection image. Sources with no template carry NaN (`FitConfig.bad_value`).
 | `aper_<i>`, `aper_ee_<i>` | diameter used (larger of catalog and encircled-energy aperture), and the EE one |
 | `ap_flux_<i>`, `ap_err_<i>` | raw sum on model + residual in `aper_<i>` |
 | `ap_model_<i>`, `ap_res_<i>` | the source's own model, and the residual with other segments zeroed, in the same disk |
+| `ap_flux_obs_<i>`, `ap_err_obs_<i>` | raw sum on the fitted image itself (no model removed) in the same disk, and its pixel noise; `ap_flux_obs - ap_flux` is the neighbors' model light there |
 | `ap_flux_corr_<i>`, `ap_err_corr_<i>` | `ap_flux * totcor`: aperture flux to total, mophongo's own convention |
 | `ap_flux_cat_<i>`, `ap_err_cat_<i>` | `ap_flux * cor * totcor_cat`: on the catalog's Kron total convention |
 | `ap_flux_est3_<i>`, `ap_err_est3_<i>` | Estimator 3, `ap_model * cor * totcor_cat + ap_res` |
@@ -43,6 +44,7 @@ the detection image. Sources with no template carry NaN (`FitConfig.bad_value`).
 | `flag_astrom_<i>` | 0 converged, 1 still moving after `fit_astrometry_niter` passes, -1 no template |
 | `astrom_weight_<i>` | weight as an astrometric anchor (1.0 non-anchor, 0.0 rejected) |
 | `is_deblended`, `deblend_*`, `FLAG_SATURATED_*` | copied through from the input catalog when present |
+| `snr_tmpl` | isophotal S/N on the template image; written when `fit.template_min_snr > 0`, and sources below that cut have no template |
 
 The template flag bitmask (`FLAG_VALID`, `FLAG_SUM_ZERO`, `FLAG_PSF_EXTENDED`,
 `FLAG_NO_COVERAGE`, ...) lives in the stamps file as `flag` and `flag_hi`, not in the fit

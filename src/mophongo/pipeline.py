@@ -1177,6 +1177,7 @@ def _aperture_column_names(idx: int) -> tuple[str, ...]:
         f"ap_res_{idx}", f"ap_flux_est3_{idx}",
         f"ap_err_{idx}", f"ap_err_corr_{idx}",
         f"ap_err_cat_{idx}", f"ap_err_est3_{idx}",
+        f"ap_flux_obs_{idx}", f"ap_err_obs_{idx}",
     )
 
 
@@ -2928,7 +2929,8 @@ class Pipeline:
         The weight map is always resolved (:meth:`resolve_wht_hi`, which raises
         if there is none), but its pixels are read only by the build schemes
         that weight real data against a PSF model by SNR: ``'wren'`` for every
-        weight, ``'classic'`` for its low-SNR point-source branch.
+        weight, ``'classic'`` for its low-SNR point-source branch; and by
+        ``template_min_snr`` when it is positive (:meth:`_template_snr`).
         ``'default'`` and ``'psf_convolution'`` never touch ``weights[0]``, and a
         full-field hi-res weight map costs as much memory as the mosaic itself.
 
@@ -2944,7 +2946,8 @@ class Pipeline:
         path = self.resolve_wht_hi()
         mode = str(cfg.fit.get("extend_mode", _FitConfig.extend_mode) or "none").lower()
         mode = EXTEND_MODE_ALIASES.get(mode, mode)
-        if mode not in ("psf_wings", "wren", "classic"):
+        min_snr = float(cfg.fit.get("template_min_snr", _FitConfig.template_min_snr) or 0.0)
+        if mode not in ("psf_wings", "wren", "classic") and min_snr <= 0:
             logger.info("detection weight map %s (not read: extend_mode=%r)", path.name, mode)
             return None
 
@@ -4861,6 +4864,7 @@ class Pipeline:
                 ifilt,
                 throughput=throughput,
                 weights=self.weights[ifilt] if self.weights is not None else None,
+                image=self.images[ifilt],
             )
         # The config snapshot in out_dir still describes the fit, so the table
         # itself says which code and which settings its aperture columns are from.
@@ -5825,6 +5829,7 @@ class Pipeline:
         idx: int,  # current image index (>=1)
         throughput: float = np.nan,  # filter-mean EE fallback for ee_psf_lo
         weights: np.ndarray | None = None,  # inverse variance on the residual's grid
+        image: np.ndarray | None = None,  # the fitted image the residual was taken from
     ) -> None:
         """
         Aperture photometry on (model + residual), with the classic-mophongo
@@ -5905,6 +5910,13 @@ class Pipeline:
         ap_err_cat_{idx}     – ap_err * cor * totcor_cat: error on
                                ap_flux_cat_{idx}
         ap_err_est3_{idx}    – error on ap_flux_est3_{idx}
+        ap_flux_obs_{idx}    – raw sum on the fitted image itself (background
+                               subtracted, no model): same aperture and
+                               position as ap_flux_{idx}, nothing subtracted,
+                               no correction. ap_flux_obs - ap_flux is the
+                               light of the neighbours' models in the
+                               aperture. Written only when ``image`` is given
+        ap_err_obs_{idx}     – its pixel-noise error, sqrt(V_disk)
 
         **Errors.** Written only when ``weights`` (the band's inverse variance,
         on the residual's grid) is given. With ``m`` the fraction of a pixel
@@ -5950,6 +5962,8 @@ class Pipeline:
         from photutils.aperture import CircularAperture, aperture_photometry
 
         cfg = self.config
+        if image is not None and image.shape != residual.shape:
+            raise ValueError(f"image shape {image.shape} differs from the residual's {residual.shape}")
         id_to_row = {int(i): k for k, i in enumerate(cat["id"])}
         # pre-convolution composites for ap_hi, by id (reference grid, same
         # pixel scale as the fit grid on the upsample path)
@@ -6097,6 +6111,11 @@ class Pipeline:
             # estimators and not two spellings of one.
             ap_res = _sum_in(res_omega, r_img_pix)
             cat[f"ap_res_{idx}"][row] = ap_res
+            if image is not None:
+                # the raw aperture flux: the image as fitted, no model removed
+                cat[f"ap_flux_obs_{idx}"][row] = _sum_in(
+                    np.asarray(image[tmpl.slices_original], dtype=float), r_img_pix
+                )
             if np.isfinite(cor) and np.isfinite(tcc):
                 cat[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
 
@@ -6132,6 +6151,8 @@ class Pipeline:
                     v_disk, v_omega, t_disk, t_omega,
                     err_fit, float(getattr(tmpl, "err_pred", np.nan)),
                 )
+                if image is not None and np.isfinite(v_disk):
+                    cat[f"ap_err_obs_{idx}"][row] = float(np.sqrt(v_disk))
                 if np.isfinite(var_ap):
                     ap_err = float(np.sqrt(var_ap))
                     cat[f"ap_err_{idx}"][row] = ap_err
@@ -6165,6 +6186,44 @@ class Pipeline:
             cat[config.phot.aperture_catalog] = catalog[config.phot.aperture_catalog]
         return cat
 
+    def _template_snr(self, cat: Table, rows: int = 1024) -> np.ndarray:
+        """Isophotal S/N of each catalog source on the template image.
+
+        The template image summed over the source's segment, over
+        ``sqrt(sum(1 / ivar))`` with the detection inverse variance
+        (``weights[0]``). Pixels without weight add neither flux nor variance;
+        a source whose segment has no such pixel (or no segment) gets NaN.
+        Accumulated row block by row block, inside the trial box if there is
+        one, so no mosaic-sized temporary is made.
+
+        Raises:
+            ValueError: There is no detection inverse variance.
+        """
+        ivar = self.weights[0] if self.weights is not None and len(self.weights) else None
+        if ivar is None:
+            raise ValueError(
+                "template_min_snr needs the detection inverse variance (weights[0]): "
+                "set wht_hi in the run config, or pass weights to Pipeline"
+            )
+        image, seg = self.images[0], self.segmap
+        ids = np.asarray(cat["id"], dtype=np.int64)
+        box = getattr(self, "trial_box_hi", None)
+        y0, y1, x0, x1 = box if box is not None else (0, seg.shape[0], 0, seg.shape[1])
+        nlab = int(ids.max()) + 1 if ids.size else 1
+        flux = np.zeros(nlab)
+        var = np.zeros(nlab)
+        for r in range(y0, y1, rows):
+            sl = (slice(r, min(r + rows, y1)), slice(x0, x1))
+            s = np.asarray(seg[sl], dtype=np.int64).ravel()
+            w = np.asarray(ivar[sl], dtype=np.float64).ravel()
+            f = np.asarray(image[sl], dtype=np.float64).ravel()
+            ok = (s > 0) & (s < nlab) & (w > 0) & np.isfinite(w) & np.isfinite(f)
+            flux += np.bincount(s[ok], weights=f[ok], minlength=nlab)
+            var += np.bincount(s[ok], weights=1.0 / w[ok], minlength=nlab)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            snr = np.where(var[ids] > 0, flux[ids] / np.sqrt(var[ids]), np.nan)
+        return snr
+
     def _prepare_hi_templates(self, cat: Table, config: _FitConfig) -> list[Template]:
         """Build the hi-res templates: extract (or adopt prebuilt), flag, extend.
 
@@ -6192,10 +6251,21 @@ class Pipeline:
             # image actually covers (see extract_templates)
             if self.weights is not None and len(self.weights):
                 scheme_kw.setdefault("detection_weight", self.weights[0])
+            positions = list(zip(cat["x"], cat["y"]))
+            min_snr = float(config.template_min_snr)
+            if min_snr > 0:
+                snr = self._template_snr(cat)
+                cat["snr_tmpl"] = snr
+                keep = snr >= min_snr  # NaN (no segment pixel with weight) is dropped
+                logger.info(
+                    "template S/N >= %g: fitting %d of %d sources (%d below)",
+                    min_snr, int(keep.sum()), len(keep), int((~keep).sum()),
+                )
+                positions = [p for p, k in zip(positions, keep) if k]
             self.tmpls.extract_templates(
                 images[0],
                 segmap,
-                list(zip(cat["x"], cat["y"])),
+                positions,
                 wcs=wcs[0] if wcs is not None else None,
                 dilate_segmap=config.template_dilate_segmap,
                 **scheme_kw,
@@ -6712,6 +6782,7 @@ class Pipeline:
                 ifilt,
                 throughput=throughput,
                 weights=weights_i,
+                image=images[ifilt],
             )
 
             # Last read of the band's inverse variance in run(): the aperture

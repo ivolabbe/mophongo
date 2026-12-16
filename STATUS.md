@@ -3,6 +3,24 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [ ] Template S/N cut and raw aperture flux; LW template image from onecat (branch `feat/model-select`, worktree
+  `wt/feat-model-select`, 2026-12-16; Ivo: "let's just set a min SNR = 5 on the template image", "for now, and
+  simple, we can simply do a LW 277+356+444 stack (psf matched)", "use onecat to make the 277+356+444 ... template
+  map", "this is for UNCOVER", and a raw aperture flux in the standard output).
+  * `FitConfig.template_min_snr` (default 0, off): sources whose isophotal S/N on the template image
+    (`Pipeline._template_snr`, segment sum over `sqrt(sum 1/ivar)` with the calibrated detection ivar) is
+    below it get no template; their rows keep `bad_value`, and every row gets `snr_tmpl`. The detection ivar
+    is read whenever the cut is on. Tests: `test_template_min_snr.py` (4).
+  * `ap_flux_obs_<i>`, `ap_err_obs_<i>`: the raw sum on the fitted image (no model removed) in the aperture
+    and position of `ap_flux_<i>`, and its pixel-noise error. Tests: two in `test_aperture_errors.py`.
+  * Suite: 882 passed, 1 skipped, plus the docs check fixed after it (`docs/pipeline.md` FitConfig reference).
+  * The template image is made outside mophongo: onecat's photometry image (`onecat noise-maps`, new product
+    `phot`, onecat branch `feat/phot-image`): the inverse-variance flux stack of the PSF-matched bands with
+    onecat's per-exposure-region noise. A2744: OzStar `/fred/oz030/ilabbe/mophongo_uncover/templates/lw3_v1/`
+    (README there), job 23710167. A mophongo stack function written first was removed again (one
+    implementation); the EGS stack job for it was cancelled.
+  * Not yet: an A2744 trial comparing the F444W template against the LW3 image, no cut against S/N >= 5; the
+    config generators (`template_min_snr`, `sci_hi`/`wht_hi`); MINERVA after UNCOVER.
 - [x] Lo-res PSFs drizzled onto the detection grid (branch
   `fix/lo-psf-detection-grid`, 2026-12-13). `DrizzlePSF(grid_image=...)` puts
   stamps on another mosaic's grid; the pipeline passes `sci_hi` for the lo-res

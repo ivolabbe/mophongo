@@ -252,6 +252,17 @@ class FitConfig:
     # catalog-id ordered rather than geometric. Proper wing recovery is the
     # job of template extension, not dilation.
     template_dilate_segmap: int = 0
+    # Leave a source out of the fit when its S/N on the template image is
+    # below this: no template, no fitted flux (its row keeps bad_value). The
+    # S/N is isophotal: the template image summed over the source's segment,
+    # over sqrt(sum 1/ivar) of the calibrated detection inverse variance
+    # (get_bg_and_ivar, 8 x 8 block sums). Many of the faintest catalog
+    # sources are not real (EGS v1.3.1: the 140,053 flag_lowsnr sources have
+    # median F444W S/N 0.0), and each one fitted is a free amplitude that can
+    # take flux from its neighbours. 0 (default) fits every source; the
+    # MINERVA and UNCOVER runs use 5 (Ivo, 2026-12-16). With a positive value
+    # every row gets its S/N in ``snr_tmpl``.
+    template_min_snr: float = 0.0
     # By default template extension is applied to every source, including
     # catalog deblend children. Set True to preserve deblended child templates
     # without PSF-wing/model completion when that is desired for a validation run.

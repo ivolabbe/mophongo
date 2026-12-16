@@ -68,3 +68,16 @@ python make_miri_catalog.py {v0.1,v0.2} [--out <file>]
 - `w_` from the `_drz_wht` maps; v0.1 sets bit 4 also where F444W is unmeasured.
 - Results and the catalog's place in the release: `examples/uncovered/README.md`,
   "Photometry pass 2, catalog and EAZY".
+
+## Where the catalogs are (checked 2026-12-15)
+
+- UNCOVER + MIRI v0.3, v0.4 and v0.5: on OzStar, in the UNCOVER run tree under `sci_miri/catalogs/v0.<n>/`
+  (`UNCOVER_v5.5-setB_..._mMIRI_v0.3.fits`, `UNCOVER_v5.5-setC_..._mMIRI_v0.4.fits`, `..._v0.5.fits`).
+  v0.1 and v0.2 (on v5.4.1) were built locally and exist only under the UNCOVER project's
+  `sci/miri/catalogs/`.
+- MINERVA mMIRI v0.1 (ours): on OzStar, in the photo-z tree under `photoz/{uds,egs}/v0.1/*_wMIRI_mMIRI_v0.1.fits`.
+- Alma's MINERVA runs (fit tables, and EAZY v1 with and without MIRI) are on OzStar under Alma's own account.
+- UNCOVER v5.5 on the team Drive: `PhotCatalog_Releases/v5.5`, set C (= `latest`) with mMIRI v0.5 in its
+  `catalogs/`, and set B.
+- Laptop MINERVA catalogs (`~/Astro/PROJECTS/MINERVA/data/<FIELD>/<release>/`) are the team releases
+  (`_wMIRI` = release MIRI photometry), staged from CANFAR in 2026-08; no mMIRI catalog is on the laptop.

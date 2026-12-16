@@ -9,8 +9,9 @@ This file tracks future desired features, checks, and investigations.
     of sources dropped, the run time.
   - Saturation repair on a stack: cores count as empty only where all three bands are saturated; check the
     repaired stars in the trial.
-  - Config generators: `template_min_snr: 5` and the LW3 image as `sci_hi`/`wht_hi` (`make_uncover_configs.py`,
-    then `make_minerva_configs.py`; `ozify` stages inputs from arc by basename, and the image is not on arc).
+  - Config generators: `template_min_snr: 5` is in `make_uncover_configs.py` (2026-12-17; bCG fits 0,
+    `--template-min-snr 0` for a no-cut variant); still to do: the cut in `make_minerva_configs.py`, and the LW3
+    image as `sci_hi`/`wht_hi` in both (`ozify` stages inputs from arc by basename, and the image is not on arc).
   - MINERVA fields after UNCOVER (PSF-matched mosaics in `/fred/oz030/data/minerva/`).
   - Later (Ivo): a deeper PSF-matched NIRCam stack as the template image, beyond the LW bands.
   - `snr_tmpl` uses the undilated segment; with `template_dilate_segmap` the template is larger than the region

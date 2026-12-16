@@ -297,6 +297,44 @@ def test_run_bcgsub_reports_a_failed_subtraction(tmp_path: Path) -> None:
     assert "ValueError: no bCG pieces" in (here / "bcgsub_a2744_f770w_bcgfit.log").read_text()
 
 
+# ------------------------------------------------------- make_uncover_configs.py: template S/N cut
+
+
+def _stage_uncover(root: Path) -> None:
+    """Empty stand-ins for one staged UNCOVER F770W band with its bCG models (release 0.2 names)."""
+    nircam, cat, miri = root / "n7.2", root / "v5.4.1", root / "m0.2"
+    for d in (nircam, cat, miri):
+        d.mkdir(parents=True)
+    for name in ("a_f444w_bcgs_sci_matched_row1.fits", "a_f444w_bcgs_wht_matched_row1.fits",
+                 "a-f444w-clear_wcs.csv", "a_bcgs_models_row1.fits", "a_bcgs_models_cat_row1.fits"):
+        (nircam / name).write_text("")
+    hdr = fits.Header({"BCGRA": 3.58, "BCGDEC": -30.4, "BCGRAD": 0.5, "BCGMARG": 0.1})
+    fits.PrimaryHDU(header=hdr).writeto(nircam / "a_bcgs_models_seg_row1.fits")
+    for name in ("a_LW_SEGMAP_row1.fits", "a_LW_SUPER_CATALOG_row1.fits"):
+        (cat / name).write_text("")
+    stem = "a-uncovered-v0.2-80mas-f770w"
+    for suffix in ("_drz_sci.fits", "_err.fits", "_wcs.csv", "_bcgfit_err.fits"):
+        (miri / f"{stem}{suffix}").write_text("")
+
+
+def test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The standard configs get fit.template_min_snr = 5 (Ivo, 2026-12-16), the bCG fits 0."""
+    muc = _import_from(EXAMPLES, "make_uncover_configs")
+    _stage_uncover(tmp_path / "A2744")
+    monkeypatch.setattr(muc, "DATA", tmp_path)
+    rel = muc.RELEASES["0.2"]
+
+    configs = {c["name"]: c for c in muc.band_configs(rel, 0.5, (3.58, -30.4))}
+    assert set(configs) == {"a2744_f770w", "a2744_f770w_bcgfit"}
+    assert configs["a2744_f770w"]["fit"]["template_min_snr"] == 5.0
+    assert configs["a2744_f770w"]["wht_hi"]            # the cut needs the detection weight map
+    assert configs["a2744_f770w_bcgfit"]["fit"]["template_min_snr"] == 0.0
+
+    nocut = muc.band_configs(rel, 0.5, (3.58, -30.4), min_snr=0)
+    assert {c["fit"]["template_min_snr"] for c in nocut} == {0.0}
+
+
 # ------------------------------------------------------- example run scripts (F245)
 
 #: Script -> fixed aperture diameter it asks for, in arcsec.

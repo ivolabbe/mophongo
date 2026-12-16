@@ -58,7 +58,8 @@
       "aper_flux_col": null,
       "kron_radius_col": null
     },
-    "extend_mode": "none"
+    "extend_mode": "none",
+    "template_min_snr": 0.0
   },
   "scene_plots": true
 }

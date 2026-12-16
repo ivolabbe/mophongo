@@ -19,8 +19,12 @@ This file records completed implementations, validation runs, and the current wo
     onecat's per-exposure-region noise. A2744: OzStar `/fred/oz030/ilabbe/mophongo_uncover/templates/lw3_v1/`
     (README there), job 23710167. A mophongo stack function written first was removed again (one
     implementation); the EGS stack job for it was cancelled.
+  * 2026-12-17: `make_uncover_configs.py` writes `fit.template_min_snr = 5` into the standard configs and 0 into
+    the bCG fits (`TEMPLATE_MIN_SNR`, `--template-min-snr`); the tracked `examples/uncovered/a2744_*.json` carry
+    it. Test: `test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece` (fails before, passes after).
+    Suite 882 passed, 1 skipped.
   * Not yet: an A2744 trial comparing the F444W template against the LW3 image, no cut against S/N >= 5; the
-    config generators (`template_min_snr`, `sci_hi`/`wht_hi`); MINERVA after UNCOVER.
+    cut in `make_minerva_configs.py`, and the LW3 image as `sci_hi`/`wht_hi`; MINERVA after UNCOVER.
 - [x] Lo-res PSFs drizzled onto the detection grid (branch
   `fix/lo-psf-detection-grid`, 2026-12-13). `DrizzlePSF(grid_image=...)` puts
   stamps on another mosaic's grid; the pipeline passes `sci_hi` for the lo-res

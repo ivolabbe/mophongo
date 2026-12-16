@@ -218,6 +218,47 @@ def test_extent_puts_the_position_at_the_origin(tmp_path: Path) -> None:
     assert np.allclose((east, north), (-0.3 * scale, -0.4 * scale), atol=1e-6)
 
 
+def test_coadd_snr_is_the_snr_of_the_inverse_variance_mean() -> None:
+    # (10 +- 1) and (20 +- 2): sum f/e^2 = 15, sum 1/e^2 = 1.25, S/N = 15 / sqrt(1.25); masked fluxes left out
+    cat = Table({"f_a": [10.0, -99.0, np.nan], "e_a": [1.0, 1.0, 1.0],
+                 "f_b": [20.0, 30.0, np.nan], "e_b": [2.0, 3.0, 1.0]})
+    snr = sp.coadd_snr(cat, ("a", "b", "missing"))
+    assert snr[0] == pytest.approx(15 / np.sqrt(1.25))
+    assert snr[1] == pytest.approx(10.0)
+    assert np.isnan(snr[2])
+
+
+def test_stack_has_the_noise_of_an_inverse_variance_mean() -> None:
+    # sigma 1 and 2 on the same grid: weights 1 and 1/4, noise of the mean 1 / sqrt(1.25) = 0.894
+    rng = np.random.default_rng(3)
+    wcs = _wcs(0.05, (100.5, 100.5))
+    a = (rng.normal(scale=1.0, size=(200, 200)) + 5.0, wcs)
+    b = (rng.normal(scale=2.0, size=(200, 200)) - 3.0, wcs)
+    data, grid = sp.stack([None, a, b])
+    assert grid is wcs
+    assert sp.noise(data)[1] == pytest.approx(1 / np.sqrt(1.25), rel=0.03)
+    assert abs(sp.noise(data)[0]) < 0.02                      # each background median taken out
+    assert sp.stack([None, None]) is None
+
+
+def test_rgb_keeps_faint_sources_below_white_and_bright_ones_unsaturated() -> None:
+    # a 5 sigma source stays below white (white at 20 sigma); a 1000 sigma one saturates only its peak
+    rng = np.random.default_rng(4)
+    yy, xx = np.mgrid[:89, :89]
+    blob = np.exp(-((xx - 44) ** 2 + (yy - 44) ** 2) / (2 * 4.0 ** 2))
+    for peak, at_most in ((5.0, 0.0), (1000.0, 0.01)):
+        chans = [rng.normal(size=(89, 89)) + peak * blob for _ in range(3)]
+        image = sp.rgb(chans)
+        assert image.shape == (89, 89, 3)
+        assert (image >= 1).mean() <= at_most
+        assert image[44, 44].min() > 0.3
+
+
+def test_filter_wavelength_and_short_name() -> None:
+    assert [sp.micron(b) for b in ("f070w", "f444w", "f1000w")] == [0.70, 4.44, 10.0]
+    assert [sp._short(b) for b in ("f070w", "f277w", "f1000w")] == ["70", "277", "1000"]
+
+
 def test_flam_of_one_microjansky_at_one_micron() -> None:
     expect = (1 * u.uJy).to_value(1e-20 * u.erg / u.s / u.cm**2 / u.AA, equivalencies=u.spectral_density(1 * u.um))
     assert np.isclose(sp.in_unit(1.0, 1.0, "flam"), expect) and np.isclose(expect, 29.9792458)

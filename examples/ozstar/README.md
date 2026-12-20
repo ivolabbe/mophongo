@@ -258,11 +258,21 @@ generator's `--latest` writes configs whose paths follow the staged layout;
 manifests, so it lists nothing on arc either. It needs the CADC certificate on
 OzStar (`submit.py cert`) and a set-up run (`submit.py setup`).
 
-Not covered yet: the staged catalogs (`minerva/stage_catalogs.py`: `tot_cor_cen`
-and the filled Kron columns) are made on the laptop and uploaded with
-`upload_local.py` (UDS 0.5 GB, EGS 0.8 GB). For a new catalog version they
-should be made on OzStar from the staged F444W mosaic instead; until then the
-generator falls back to the release catalog and says so.
+Staged catalogs (`minerva/stage_catalogs.py`: the release catalog plus
+`tot_cor_cen` and the filled Kron columns) are made on OzStar, next to the F444W
+mosaics in `<base>/data`, one SLURM task per catalog, under a minute each:
+
+    python minerva/stage_catalogs.py --catalog <base>/data/<release catalog> \
+        --sci <base>/data/<field>-...-f444w-clear_drc_sci_bkgsub.fits --out-dir <base>/data
+
+The staged file is the release name with one more version level (`v1.2.1` ->
+`v1.2.1.1`, `v1.3` -> `v1.3.0.1`; header `ORIGFILE` names the release). It goes
+into `fred_catalogs_stage.tsv` here (`fred:` rows), which `ozify.py` reads like
+any manifest and `make_minerva_configs.py` reads to point the configs at it.
+2026-12-20 (`/fred/oz030/ilabbe/minerva/staged-catalogs/`): UDS v1.2.1.1 and
+v1.3.0.1, EGS v1.3.1.1, COSMOS v1.3.0.1; COSMOS v1.0.1 cannot be staged
+(centered apertures), so COSMOS moved to v1.3. Without a staged catalog the
+generator still falls back to the release catalog and says so.
 
 ## A survey whose inputs are not on CANFAR
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -60,9 +61,41 @@ OUT = Path(__file__).resolve().parent / "minerva"
 STAGE = DATA / "stage" / "catalogs"
 
 
+#: Staged catalogs made on OzStar (``minerva/stage_catalogs.py --catalog``), as
+#: the ``fred:`` manifest ``ozstar/ozify.py`` reads: a catalog listed here is
+#: staged even without a copy on this machine.
+FRED_CATALOGS = Path(__file__).resolve().parent / "ozstar" / "fred_catalogs_stage.tsv"
+
+
+def staged_name(name: str) -> str:
+    """File name of the staged copy of a release catalog: one more version level.
+
+    ``..._v1.2.1_ACS+WEBB_...`` becomes ``..._v1.2.1.1_ACS+WEBB_...`` and
+    ``v1.3`` becomes ``v1.3.0.1``. Release numbers have at most three levels,
+    so the name cannot collide with a later aperpy release. The staged file's
+    header card ``ORIGFILE`` names the release catalog.
+    """
+    m = re.search(r"_v(\d+(?:\.\d+){0,2})_", name)
+    if m is None:
+        raise ValueError(f"no release version (_v<major>.<minor>[.<patch>]_) in {name}")
+    parts = m.group(1).split(".")
+    parts += ["0"] * (3 - len(parts))
+    return f"{name[:m.start(1)]}{'.'.join(parts)}.1{name[m.end(1):]}"
+
+
 def staged_catalog(catalog: Path) -> Path:
     """Where ``minerva/stage_catalogs.py`` writes the staged copy of a release catalog."""
-    return STAGE / f"{catalog.stem}_mophongo.fits"
+    return STAGE / staged_name(catalog.name)
+
+
+def is_staged(staged: Path) -> bool:
+    """A staged catalog exists here, or on OzStar (listed in ``FRED_CATALOGS``)."""
+    if staged.exists():
+        return True
+    if not FRED_CATALOGS.exists():
+        return False
+    names = {line.split("\t")[1] for line in FRED_CATALOGS.read_text().splitlines() if "\t" in line}
+    return staged.name in names
 
 
 #: ``fit.phot`` catalog columns. With a staged catalog: the catalog's own
@@ -119,7 +152,9 @@ class Release:
 
 RELEASES = [
     Release("uds", "UDS", "n3.0", "m3.1", "n3.0_v1.2", "n3.0_m3.1_v1.2.1"),
-    Release("cosmos", "COSMOS", "n3.0", "m3.0", "n3.0_v1.0", "n3.0_m3.0_v1.0.1"),
+    # COSMOS v1.0.1 cannot be staged (centered apertures, aperture fluxes 0.90 of
+    # the n3.0 mosaic's: minerva/stage_catalogs.py); v1.3 (S. Cutler, 2026-07-04) can.
+    Release("cosmos", "COSMOS", "n3.0", "m3.0", "n3.0_v1.3", "n3.0_v1.3"),
     Release("egs", "EGS", "n2.0", "m2.1", "n2.0_v1.3", "n2.0_m2.1_v1.3.1",
             common_center=True),
 ]
@@ -345,7 +380,7 @@ def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
     sci_hi, wht_hi, csv_hi, segmap, catalog = (files.sci_hi, files.wht_hi, files.csv_hi,
                                                files.segmap, files.catalog)
     staged = staged_catalog(catalog)
-    if staged.exists():
+    if is_staged(staged):
         catalog, phot_cols = staged, PHOT_STAGED
         log.info("  catalog: staged %s", staged.name)
     else:

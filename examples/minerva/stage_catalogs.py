@@ -57,8 +57,8 @@ def stage(rel: mmc.Release) -> Path | None:
     """Write the staged catalog of one field; None when the field cannot be staged."""
     root = mmc.DATA / rel.local
     sci_hi = mmc._find(root / rel.nircam, "*-f444w-clear_drc_sci_bkgsub.fits", "F444W bkgsub sci")
-    catalog = mmc._find_release(root, rel.cat_dir, "*SUPER_CATALOG*.fits", "SUPER catalog",
-                                exclude=".eazypy.")
+    catalog = mmc._find_release(root, rel.cat_dir, "*ACS+WEBB*SUPER_CATALOG*.fits", "SUPER catalog",
+                                exclude=mmc.CATALOG_EXCLUDE)
     if sci_hi is None or catalog is None:
         return None
     return stage_file(catalog, sci_hi, mmc.staged_catalog(catalog))

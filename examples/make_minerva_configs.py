@@ -178,8 +178,14 @@ def _find(root: Path, pattern: str, what: str) -> Path | None:
     return _one(sorted(root.rglob(pattern)), what)
 
 
+#: Photo-z products that match ``*SUPER_CATALOG*.fits`` but are not the catalog:
+#: ``..._wMIRI.eazypy.zout.fits`` (UDS, EGS) and, in the COSMOS v1.3 delivery,
+#: ``EAzY/LARSON/.../..._SUPER_CATALOG_larson.zout.fits``.
+CATALOG_EXCLUDE = (".eazypy.", "/EAzY/")
+
+
 def _find_release(root: Path, prefer: str, pattern: str, what: str,
-                  exclude: str | None = None) -> Path | None:
+                  exclude: tuple[str, ...] = ()) -> Path | None:
     """Glob ``pattern`` under the field root, preferring the ``prefer`` release.
 
     The same product can sit in more than one release directory (and the
@@ -187,7 +193,7 @@ def _find_release(root: Path, prefer: str, pattern: str, what: str,
     the Drive delivery), so match on the release prefix rather than an exact
     directory name and fall back to any release that has the file.
 
-    ``exclude`` drops paths containing that substring. The glob is recursive,
+    ``exclude`` drops paths containing any of its substrings. The glob is recursive,
     so a pattern can reach products that merely share a stem: the EAzY photo-z
     output is ``..._SUPER_CATALOG_wMIRI.eazypy.zout.fits``, which matches
     ``*SUPER_CATALOG*.fits`` and, sitting in ``EAzY/``, sorts *before* the
@@ -198,8 +204,7 @@ def _find_release(root: Path, prefer: str, pattern: str, what: str,
         log.warning("  no directory %s", root)
         return None
     hits = sorted(root.rglob(pattern))
-    if exclude:
-        hits = [h for h in hits if exclude not in str(h)]
+    hits = [h for h in hits if not any(e in str(h) for e in exclude)]
     return _one([h for h in hits if prefer in str(h)] or hits, what)
 
 
@@ -333,8 +338,8 @@ def local_files(rel: Release) -> FieldFiles | None:
     # both detection flavours ship a segmap; the SUPER catalog is keyed to the
     # ACS+WEBB chi-mean one, so take that
     segmap = _find_release(root, rel.seg_dir, "*ACS+WEBB*SEGMAP.fits", "segmap")
-    catalog = _find_release(root, rel.cat_dir, "*SUPER_CATALOG*.fits",
-                            "SUPER catalog", exclude=".eazypy.")
+    catalog = _find_release(root, rel.cat_dir, "*ACS+WEBB*SUPER_CATALOG*.fits",
+                            "SUPER catalog", exclude=CATALOG_EXCLUDE)
     if not all([sci_hi, wht_hi, csv_hi, segmap, catalog]):
         log.warning("  %s incomplete, skipped", rel.local)
         return None

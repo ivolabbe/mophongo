@@ -28,7 +28,7 @@ The staged file is named after the release with one more version level
 (``make_minerva_configs.staged_name``: ``v1.2.1`` -> ``v1.2.1.1``, ``v1.3`` ->
 ``v1.3.0.1``); its header card ``ORIGFILE`` names the release catalog. The
 third form stages one catalog from explicit paths, which is how the catalogs
-are made on OzStar, next to the mosaics in ``<base>/data``; they are then listed
+are made on OzStar, next to the mosaics in the shared ``$OZSTAR_MINERVA`` (``<field>/catalogs/``, ``<field>/mosaics/``); they are then listed
 in ``../ozstar/fred_catalogs_stage.tsv`` (``fred:`` rows), which ``ozify.py`` and
 ``make_minerva_configs.py`` read. A catalog staged on this machine goes to OzStar
 with ``../ozstar/upload_local.py``. Run with the mophongo environment; the EGS

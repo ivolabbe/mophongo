@@ -8,7 +8,8 @@ layout::
     ├── bin/                  job scripts, shared by every run
     │   └── venv-vos/         CADC transfer tools (OS python, datamover nodes)
     ├── PSF/                  ePSF grids, expensive and reusable
-    ├── data/                 inputs staged from CANFAR arc
+    ├── data/                 (old) inputs staged from CANFAR arc; they now live in the group's
+    │                         shared /fred/<project>/data/minerva/<field>/{catalogs,mosaics}/<version>/ ($OZSTAR_MINERVA)
     └── run2/                 one catalog version   $OZSTAR_RUN
         ├── config/           the rewritten configs
         │   ├── mophongo/     this run's clone; git here is the version
@@ -40,6 +41,7 @@ Environment overrides, all optional except ``OZSTAR_USER``::
     OZSTAR_BASE      shared tree, default /fred/<project>/<user>/mophongo
     OZSTAR_RUN       run directory *name*, e.g. run3; no default
     OZSTAR_STPSF     STPSF reference data, default <base>/../stpsf-data
+    OZSTAR_MINERVA   shared MINERVA inputs, default /fred/<project>/data/minerva (<field>/{catalogs,mosaics}/<version>/)
 
 ``OZSTAR_RUN`` has no default on purpose. A default names a run that already
 exists sooner or later (it was ``run2`` while MINERVA was at ``run3``), and a
@@ -52,6 +54,7 @@ quota partway through the first field.
 from __future__ import annotations
 
 import os
+import re
 
 def user() -> str:
     """Cluster username from ``$OZSTAR_USER``."""
@@ -143,8 +146,63 @@ def vos_dir() -> str:
 
 
 def data_dir() -> str:
-    """Staged inputs, shared by every run."""
+    """The old flat input directory of the shared tree; inputs now live in minerva_dir()."""
     return f"{base_root()}/data"
+
+
+def minerva_dir() -> str:
+    """The group's shared MINERVA inputs: ``<field>/mosaics/`` and ``<field>/catalogs/`` under ``/fred/<project>/data/minerva``.
+
+    ``$OZSTAR_MINERVA`` overrides it. Everybody in the group reads the same files here; nothing is staged twice.
+    """
+    return os.environ.get("OZSTAR_MINERVA", f"/fred/{project()}/data/minerva")
+
+
+_CATALOG = re.compile(r"^(?:MINERVA-|SFHZ_BLUE_AGN_)")
+_FIELD = re.compile(r"MINERVA-(UDS|EGS|COSMOS)_|^(uds|egs|cosmos)-")
+_CAT_VERSION = re.compile(r"MINERVA-[A-Z]+_(n\d+\.\d+(?:_m\d+\.\d+)?_v\d+(?:\.\d+)*)_ACS")
+_MIRI_VERSION = re.compile(r"-sbkgsub-v(\d+\.\d+)-|^(?:uds|cosmos)-v(\d+\.\d+)_f\d+w_wcs\.csv$|^egs-m(\d+\.\d+)_f\d+w_wcs\.csv$")
+_NIRCAM_VERSION = re.compile(r"-minerva-v(\d+\.\d+)-")
+
+
+def input_kind(basename: str) -> str:
+    """``catalogs`` for catalogs, segmaps and photo-z outputs, ``mosaics`` for images and frame tables."""
+    return "catalogs" if _CATALOG.match(basename) else "mosaics"
+
+
+def input_field(basename: str) -> str | None:
+    """``uds``, ``egs`` or ``cosmos`` from a MINERVA file name; None for any other input (UNCOVER, ...)."""
+    m = _FIELD.search(basename)
+    return (m.group(1) or m.group(2)).lower() if m else None
+
+
+def input_dir(basename: str) -> str:
+    """The directory of a staged input, by field, kind and version (the version is read from the file name):
+
+    * ``<minerva_dir>/<field>/catalogs/<n#[_m#]_v#>``: catalogs, segmaps and EAZY outputs, e.g. ``n3.0_m3.1_v1.2.1.2``
+    * ``<minerva_dir>/<field>/mosaics/nircam/<n#>``: the F444W mosaic, weight map and frame table, e.g. ``n3.0``
+    * ``<minerva_dir>/<field>/mosaics/miri/<m#>``: MIRI mosaics, rms and weight maps and frame tables, e.g. ``m3.1``
+
+    An input that belongs to no MINERVA field keeps the old flat ``<base>/data``; a MINERVA name without a readable
+    version goes to its ``<field>/catalogs`` or ``<field>/mosaics`` directory.
+    """
+    field = input_field(basename)
+    if field is None:
+        return data_dir()
+    root = f"{minerva_dir()}/{field}"
+    if input_kind(basename) == "catalogs":
+        m = _CAT_VERSION.search(basename)
+        return f"{root}/catalogs/{m.group(1)}" if m else f"{root}/catalogs"
+    m = _MIRI_VERSION.search(basename)
+    if m:
+        return f"{root}/mosaics/miri/m{next(g for g in m.groups() if g)}"
+    m = _NIRCAM_VERSION.search(basename)
+    return f"{root}/mosaics/nircam/n{m.group(1)}" if m else f"{root}/mosaics"
+
+
+def input_path(basename: str) -> str:
+    """Where a staged input of this name lives: ``input_dir(basename)/basename``."""
+    return f"{input_dir(basename)}/{basename}"
 
 
 def psf_dir() -> str:

@@ -7,7 +7,7 @@ a config names has to be copied to ``/fred`` first. So this writes two things
 per config:
 
 * ``<name>_ozstar.json`` - the config with every input path pointed at
-  ``<base>/data``, ``psf_dir`` at ``<base>/PSF`` and ``out_dir`` at
+  ``<minerva_dir>/<field>/{catalogs,mosaics}/<version>``, ``psf_dir`` at ``<base>/PSF`` and ``out_dir`` at
   ``<base>/<run>/<field>/<name>``. Data and grids sit above the run
   directory because they are stable across catalog versions; see
   :mod:`ozroot` for the tree;
@@ -105,7 +105,7 @@ def known_sources(out_dir: Path) -> dict[str, str]:
     and is looked up properly.
 
     Only the source column comes from here. The rewritten config depends on
-    arc nowhere - every input path becomes ``<base>/data/<basename>`` - so this
+    arc nowhere - every input path becomes ``<minerva_dir>/<field>/{catalogs,mosaics}/<version>/<basename>`` - so this
     is the whole of what the index was being read for.
     """
     sources: dict[str, str] = {}
@@ -163,7 +163,7 @@ def ozify(cfg_path: Path, index: dict[str, str], out_dir: Path,
         # Everything is copied, compressed or not: /fred has no view of arc.
         # The destination carries the name the config expects, which also fixes
         # the f770 -> f770w frame-table spelling.
-        cfg[key] = f"{ozroot.data_dir()}/{basename}"
+        cfg[key] = ozroot.input_path(basename)
         stage.append((src, basename))
 
     # data/ and PSF/ live above the run directory: they are stable across
@@ -229,7 +229,7 @@ def main() -> None:
     check_suffix(args.suffix)
 
     # Only the source column of the staging manifest needs arc; the rewritten
-    # config points every input at <base>/data/<basename> and knows that
+    # config points every input at <minerva_dir>/<field>/{catalogs,mosaics}/<version>/<basename> and knows that
     # without leaving the laptop. So resolve what the manifests already here
     # can answer, and read arc for the rest - which is nothing at all when this
     # release has been ozified before, and only the changed subtrees when it

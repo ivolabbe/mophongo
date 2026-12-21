@@ -135,7 +135,7 @@ def ssh_stream(command: str) -> int:
 def job_env(extra: dict[str, str] | None = None) -> str:
     """``VAR=value ...`` prefix for a job script run directly on the login node."""
     env = {"BASE": ozroot.base_root(), "RUN": ozroot.run_root(),
-           "CFGDIR": ozroot.config_dir(), "DATA": ozroot.data_dir(),
+           "CFGDIR": ozroot.config_dir(), "DATA": ozroot.data_dir(), "OZSTAR_MINERVA": ozroot.minerva_dir(),
            "PSFDIR": ozroot.psf_dir(), "BIN": ozroot.bin_dir(),
            "SRC": ozroot.src_dir(), "VENV": ozroot.venv_dir(),
            "VOS": ozroot.vos_dir(), "STPSF": ozroot.stpsf_dir(),
@@ -180,7 +180,7 @@ def sbatch(script: str, job_name: str, env: dict[str, str],
     run = ozroot.run_root()
     exports = ",".join(f"{k}={v}" for k, v in
                        {"BASE": ozroot.base_root(), "RUN": run,
-                        "CFGDIR": ozroot.config_dir(), "DATA": ozroot.data_dir(),
+                        "CFGDIR": ozroot.config_dir(), "DATA": ozroot.data_dir(), "OZSTAR_MINERVA": ozroot.minerva_dir(),
                         "PSFDIR": ozroot.psf_dir(), "BIN": ozroot.bin_dir(),
                         "SRC": ozroot.src_dir(), "VENV": ozroot.venv_dir(),
                         "VOS": ozroot.vos_dir(),
@@ -465,7 +465,10 @@ def fields_needing_stage(names: list[str]) -> dict[str, list[str]]:
     for a finished one, because ``stage.sh`` fetches to a hidden temporary name
     and moves it into place only once it is whole.
     """
-    present = set(ssh(f"ls {ozroot.data_dir()} 2>/dev/null", check=False).split())
+    m = shlex.quote(ozroot.minerva_dir())
+    listing = ssh(f"find {m}/*/mosaics {m}/*/catalogs {shlex.quote(ozroot.data_dir())} -type f -printf '%f\\n' 2>/dev/null",
+                  check=False)
+    present = set(listing.split())
     need: dict[str, list[str]] = {}
     for field, bands in by_field(names).items():
         wanted = [manifest(n) for n in bands]
@@ -525,7 +528,7 @@ def latest(fields: list[str], get: bool = False, ref: str = "main",
     copied here, where ``make_minerva_configs.py --latest`` builds configs from
     them and ``ozify.py`` finds every input's arc source without listing arc.
     ``get`` then submits one datamover job per field through ``stage.sh``,
-    which copies only what ``<base>/data`` does not hold yet. Returns
+    which copies only what the shared MINERVA directories do not hold yet. Returns
     field -> job id.
     """
     sync_src(ref)

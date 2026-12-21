@@ -118,10 +118,10 @@ it, so nothing can be made to depend on it. Phases 2 and 3 go up as one
 dependency graph.
 
 Staging comes between the grids and the repair, and like the grid build it is
-conditional. `campaign.py` lists `$OZSTAR_BASE/data` and submits a datamover
+conditional. `campaign.py` lists the shared `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>` and submits a datamover
 job only for a field that is actually short of an input, so the second campaign
-against a release submits none: the inputs sit above the run directory and are
-copied once. That is what keeps a re-fit off CANFAR — no transfer, and no CADC
+against a release submits none: the inputs sit in the group's shared directory and are
+copied once, for everyone. That is what keeps a re-fit off CANFAR — no transfer, and no CADC
 certificate to have expired since the first one. `--skip stage` still exists,
 and now means "do not even list what is there".
 
@@ -187,7 +187,7 @@ imported; queued ones pick it up when they start.
 ## What ozify.py does
 
 It rewrites every input path in a local `RunConfig` to
-`$OZSTAR_BASE/data/<basename>`, writes the copy list to `<name>_stage.tsv`, and
+`$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>/<basename>`, writes the copy list to `<name>_stage.tsv`, and
 points `out_dir` at `$OZSTAR_RUN/<field>/<name>` with a per-field
 `repair_cache_path` one level above it. Unlike the CANFAR version it lists
 *every* input, compressed or not: nothing can be read in place.
@@ -198,7 +198,7 @@ tables ship as `*_f770_wcs.csv` while the filter parser expects `f770w`, so the
 staged copy carries the expected name.
 
 Only one column of one file needs CANFAR: the arc source in
-`<name>_stage.tsv`. The rewritten config is `<base>/data/<basename>` throughout
+`<name>_stage.tsv`. The rewritten config is `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>/<basename>` throughout
 and is known without leaving the laptop. So `ozify.py` answers from the
 manifests already in this directory first and indexes
 `arc:projects/minerva` — reusing `../canfar/arcify.py`, since finding the files
@@ -252,18 +252,18 @@ without an rms map is left out and reported.
 
 It writes `minerva_latest.json` and `minerva_latest_<field>_stage.tsv` into
 `<run>/config` and copies them here. `--get` hands the manifests to the
-unchanged `stage.sh`, which copies only what `<base>/data` lacks. The
+`stage.sh`, which copies only what the shared `{mosaics,catalogs}` lack. The
 generator's `--latest` writes configs whose paths follow the staged layout;
-`ozify.py` maps them to `<base>/data` and finds every arc source in these
+`ozify.py` maps them to `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>` and finds every arc source in these
 manifests, so it lists nothing on arc either. It needs the CADC certificate on
 OzStar (`submit.py cert`) and a set-up run (`submit.py setup`).
 
 Staged catalogs (`minerva/stage_catalogs.py`: the release catalog plus
 `tot_cor_cen` and the filled Kron columns) are made on OzStar, next to the F444W
-mosaics in `<base>/data`, one SLURM task per catalog, under a minute each:
+mosaics in the shared `$OZSTAR_MINERVA` (`catalogs/` and `mosaics/`), one SLURM task per catalog, under a minute each:
 
-    python minerva/stage_catalogs.py --catalog <base>/data/<release catalog> \
-        --sci <base>/data/<field>-...-f444w-clear_drc_sci_bkgsub.fits --out-dir <base>/data
+    python minerva/stage_catalogs.py --catalog $OZSTAR_MINERVA/catalogs/<release catalog> \
+        --sci $OZSTAR_MINERVA/mosaics/<field>-...-f444w-clear_drc_sci_bkgsub.fits --out-dir $OZSTAR_MINERVA/catalogs
 
 The staged file is the release name with one more version level (`v1.2.1` ->
 `v1.2.1.1`, `v1.3` -> `v1.3.0.1`; header `ORIGFILE` names the release). It goes
@@ -289,7 +289,7 @@ $P campaign.py --config-dir ../uncovered            # the usual campaign
 
 `upload_local.py` writes each config's `<name>_stage.tsv` with `local:<path>`
 sources, so `ozify.py` resolves every input from the manifests here and never
-reads arc, and it uploads whatever is not yet in `$OZSTAR_BASE/data`,
+reads arc, and it uploads whatever is not yet in `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>`,
 gzip-compressed in transit and moved into place only when the size matches.
 `campaign.py` then finds the field short of nothing and submits no staging job.
 A staging job that does meet a `local:` source fails on that file and says to
@@ -483,3 +483,21 @@ impossible node configuration; the script asks for 3 GB.
 For the CANFAR equivalent and the reasoning behind the shared parts, see
 `../canfar/README.md`. Cluster-level reference (partitions, modules, quotas) is
 in `~/.claude/ozstar.md`.
+
+## Where inputs and outputs live (2026-12-21)
+
+Inputs are shared by the whole group, outputs are per user:
+
+| what | where |
+|---|---|
+| catalogs, segmaps, release photo-z (EAZY) | `$OZSTAR_MINERVA/<field>/catalogs/<n#[_m#]_v#>/` = `/fred/<project>/data/minerva/<field>/catalogs/n3.0_m3.1_v1.2.1.2/` |
+| NIRCam F444W mosaic, weight, frame table | `$OZSTAR_MINERVA/<field>/mosaics/nircam/<n#>/` (e.g. `n3.0`) |
+| MIRI mosaics, rms and weight maps, frame tables | `$OZSTAR_MINERVA/<field>/mosaics/miri/<m#>/` (e.g. `m3.1`) |
+| ePSF grids, job scripts, runs, outputs | `<base>` = `/fred/<project>/<user>/mophongo/` (`$OZSTAR_USER`; `PSF/`, `bin/`, `run<N>/`) |
+
+`ozroot.input_path(name)` is the one function that says where an input lives (the field comes from the name:
+`MINERVA-UDS_...` or `uds-...`; names starting `MINERVA-` or `SFHZ_BLUE_AGN_` are catalogs, everything else is a mosaic or
+frame table; an input of no MINERVA field stays in the old flat `<base>/data`); `ozify.py`, `submit.py`, `stage.sh`,
+`upload_local.py` and `minerva/sites.py` all use it. A user's `ozify.py` run writes `out_dir` and `psf.dir` under
+that user's own `<base>`, so Alma's fits land in `/fred/oz030/asebasti/mophongo/<run>/` and Ivo's in his, from the
+same inputs. New inputs are staged once into the shared directories (`stage.sh` routes by name).

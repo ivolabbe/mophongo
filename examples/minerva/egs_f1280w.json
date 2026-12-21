@@ -17,7 +17,7 @@
   "sci_hi": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/n2.0/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_sci_bkgsub.fits",
   "wht_hi": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/n2.0/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_drc_wht.fits",
   "segmap": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/n2.0_v1.3/ACS+WEBB_chi-mean/ancillary/MINERVA-EGS_n2.0_v1.3_ACS+WEBB_SEGMAP.fits",
-  "catalog": "/Users/ivo/Astro/PROJECTS/MINERVA/data/stage/catalogs/MINERVA-EGS_n2.0_m2.1_v1.3.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
+  "catalog": "/Users/ivo/Astro/PROJECTS/MINERVA/data/stage/catalogs/MINERVA-EGS_n2.0_m2.1_v1.3.1.2_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
   "csv_hi": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/n2.0/egs-grizli-v8.0-minerva-v2.0-40mas-f444w-clear_wcs.csv",
   "sci_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/egs-sbkgsub-v2.1-80mas-f1280w_drz_sci_extrabkg.fits",
   "wht_lo": "/Users/ivo/Astro/PROJECTS/MINERVA/data/EGS/m2.1/rms_maps/egs-sbkgsub-v2.1-80mas-f1280w_drz_rms_extrabkg.fits",

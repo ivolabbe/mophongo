@@ -7,7 +7,7 @@ a config names has to be copied to ``/fred`` first. So this writes two things
 per config:
 
 * ``<name>_ozstar.json`` - the config with every input path pointed at
-  ``<minerva_dir>/<field>/{catalogs,mosaics}/<version>``, ``psf_dir`` at ``<base>/PSF`` and ``out_dir`` at
+  ``<minerva_dir>/<field>/{catalogs,mosaics}/<version>``, ``psf_dir`` at the group's ``/fred/<project>/data/psf`` and ``out_dir`` at
   ``<base>/<run>/<field>/<name>``. Data and grids sit above the run
   directory because they are stable across catalog versions; see
   :mod:`ozroot` for the tree;

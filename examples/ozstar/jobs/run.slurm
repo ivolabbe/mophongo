@@ -21,6 +21,7 @@
 # scheduler picks: both skylake (36 cores / 191 GB) and milan (64 / 256) hold
 # this comfortably, and constraining the choice only lengthens the queue.
 set -euo pipefail
+umask 002   # a run can build grids into the shared, group-writable PSF directory
 : "${BASE:?BASE not set}" "${RUN:?RUN not set}" "${CFGDIR:?CFGDIR not set}" "${VENV:?VENV not set}" "${SRC:?SRC not set}" "${CFG:?CFG not set}"
 STEP=${STEP:-all}
 # Lmod here is hierarchical: python/3.12.3 is only visible once its gcccore

@@ -82,7 +82,7 @@ def test_an_input_of_no_minerva_field_keeps_the_old_flat_directory():
 def test_shared_inputs_need_no_setting_and_outputs_follow_the_user(monkeypatch):
     assert ozroot.minerva_dir() == "/fred/oz030/data/minerva"
     assert ozroot.out_dir("uds_f770w").startswith("/fred/oz030/asebasti/mophongo/run2/")
-    assert ozroot.psf_dir() == "/fred/oz030/asebasti/mophongo/PSF"
+    assert ozroot.psf_dir() == "/fred/oz030/data/psf"  # the grids are shared too
     monkeypatch.setenv("OZSTAR_USER", "ilabbe")  # another user: same inputs, own outputs
     assert ozroot.input_path(MOSAIC).startswith("/fred/oz030/data/minerva/uds/mosaics/nircam/n3.0/")
     assert ozroot.out_dir("uds_f770w").startswith("/fred/oz030/ilabbe/mophongo/run2/")
@@ -136,3 +136,46 @@ def test_upload_and_staging_checks_name_the_shared_directories(monkeypatch):
     assert "/fred/oz030/data/minerva/*/mosaics" in seen[0] and "/fred/oz030/data/minerva/*/catalogs" in seen[0]
     assert f"/fred/oz030/data/minerva/uds/catalogs/n3.0_m3.1_v1.2.1.2/{CATALOG}" in seen[1]
     assert f"/fred/oz030/data/minerva/uds/mosaics/nircam/n3.0/{MOSAIC}" in seen[1]
+
+
+def test_psf_grids_and_stpsf_data_are_one_group_directory_each(monkeypatch, tmp_path):
+    monkeypatch.delenv("OZSTAR_PSF", raising=False)
+    monkeypatch.delenv("OZSTAR_STPSF", raising=False)
+    assert ozroot.psf_dir() == "/fred/oz030/data/psf"
+    assert ozroot.stpsf_dir() == "/fred/oz030/data/stpsf-data"
+    monkeypatch.setenv("OZSTAR_USER", "ilabbe")  # the same for every user
+    assert ozroot.psf_dir() == "/fred/oz030/data/psf" and ozroot.stpsf_dir() == "/fred/oz030/data/stpsf-data"
+    monkeypatch.setenv("OZSTAR_PSF", str(tmp_path / "psf"))
+    monkeypatch.setenv("OZSTAR_STPSF", str(tmp_path / "stpsf"))
+    assert ozroot.psf_dir() == str(tmp_path / "psf") and ozroot.stpsf_dir() == str(tmp_path / "stpsf")
+
+
+@pytest.mark.parametrize("script", ["jobs/build_psfs.sh", "jobs/run.slurm"])
+def test_scripts_that_write_grids_leave_group_writable_files(script):
+    text = (OZ / script).read_text()
+    assert "umask 002" in text.split("set -euo pipefail")[1].splitlines()[1]
+
+
+def test_shipped_grids_are_unpacked_group_writable(monkeypatch, tmp_path):
+    import submit
+
+    (tmp_path / "data" / "PSF").mkdir(parents=True)
+    grid = "STDPSF_NRCA5_F444W_MJD59790_FOV4_GRID25_OS4.fits"
+    (tmp_path / "data" / "PSF" / grid).write_bytes(b"x")
+    seen: list = []
+    monkeypatch.setattr(submit, "HERE", tmp_path / "examples" / "ozstar")
+    monkeypatch.setattr(submit, "ssh", lambda cmd, check=True: seen.append(cmd) or "1")
+
+    class _Run:
+        returncode = 0
+
+    def fake_run(cmd, stdin=None, **kw):
+        seen.append(cmd)
+        if stdin is not None:
+            stdin.read()  # drain the tar stream, as ssh would
+        return _Run()
+
+    monkeypatch.setattr(submit.subprocess, "run", fake_run)
+    submit.push_psf_grids(["STDPSF_NRC*_F444W_MJD*_FOV4_GRID25_OS4.fits"])
+    assert any("umask 002 && mkdir -p /fred/oz030/data/psf" in str(c) for c in seen)
+    assert any("umask 002 && tar -xf - -C /fred/oz030/data/psf" in str(c) for c in seen)

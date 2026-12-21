@@ -7,7 +7,7 @@ layout::
     /fred/<project>/<user>/mophongo/     $OZSTAR_BASE
     ├── bin/                  job scripts, shared by every run
     │   └── venv-vos/         CADC transfer tools (OS python, datamover nodes)
-    ├── PSF/                  ePSF grids, expensive and reusable
+    ├── PSF/                  (old) ePSF grids; now one group directory, /fred/<project>/data/psf ($OZSTAR_PSF)
     ├── data/                 (old) inputs staged from CANFAR arc; they now live in the group's
     │                         shared /fred/<project>/data/minerva/<field>/{catalogs,mosaics}/<version>/ ($OZSTAR_MINERVA)
     └── run2/                 one catalog version   $OZSTAR_RUN
@@ -40,7 +40,8 @@ Environment overrides, all optional except ``OZSTAR_USER``::
     OZSTAR_PROJECT   group allocation, default oz030
     OZSTAR_BASE      shared tree, default /fred/<project>/<user>/mophongo
     OZSTAR_RUN       run directory *name*, e.g. run3; no default
-    OZSTAR_STPSF     STPSF reference data, default <base>/../stpsf-data
+    OZSTAR_STPSF     STPSF reference data, default /fred/<project>/data/stpsf-data (group-writable)
+    OZSTAR_PSF       ePSF grids, default /fred/<project>/data/psf (group-writable)
     OZSTAR_MINERVA   shared MINERVA inputs, default /fred/<project>/data/minerva (<field>/{catalogs,mosaics}/<version>/)
 
 ``OZSTAR_RUN`` has no default on purpose. A default names a run that already
@@ -206,8 +207,14 @@ def input_path(basename: str) -> str:
 
 
 def psf_dir() -> str:
-    """ePSF grids, shared by every run."""
-    return f"{base_root()}/PSF"
+    """ePSF grids, one directory for the whole group: ``$OZSTAR_PSF`` or ``/fred/<project>/data/psf``.
+
+    A grid depends on detector, filter and exposure date alone, so MINERVA, UNCOVER and every user share them. Runs
+    write new grids here (``psf.autobuild``): the directory is group-writable (mode 2775) and the scripts that write
+    set ``umask 002``.
+    """
+    path = os.environ.get("OZSTAR_PSF", "").rstrip("/")
+    return path or f"/fred/{project()}/data/psf"
 
 
 def bin_dir() -> str:
@@ -226,6 +233,9 @@ def out_dir(name: str) -> str:
 
 
 def stpsf_dir() -> str:
-    """STPSF reference data, which compute nodes cannot download themselves."""
+    """STPSF reference data, which compute nodes cannot download themselves: ``$OZSTAR_STPSF`` or ``/fred/<project>/data/stpsf-data``.
+
+    One group-writable copy (mode 2775): building a grid caches the MAST wavefront files in it.
+    """
     path = os.environ.get("OZSTAR_STPSF", "").rstrip("/")
-    return path or f"/fred/{project()}/{user()}/stpsf-data"
+    return path or f"/fred/{project()}/data/stpsf-data"

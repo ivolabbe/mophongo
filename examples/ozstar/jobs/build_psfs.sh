@@ -18,6 +18,7 @@
 #
 # $CFGS is a space-separated list of config names.
 set -euo pipefail
+umask 002   # the grids and the STPSF cache are shared and group-writable
 : "${BASE:?BASE not set}" "${RUN:?RUN not set}" "${CFGDIR:?CFGDIR not set}" "${VENV:?VENV not set}" "${SRC:?SRC not set}" "${CFGS:?CFGS not set}"
 # Lmod here is hierarchical: python/3.12.3 is only visible once its gcccore
 # parent is loaded. Unquoted on purpose - it is a list, not one name.

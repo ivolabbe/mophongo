@@ -271,13 +271,13 @@ def push_psf_grids(psf_globs: list[str]) -> None:
         raise SystemExit(f"no PSF grids matched {psf_globs} under {psf_dir}")
     total = sum(g.stat().st_size for g in grids)
     dest = ozroot.psf_dir()
-    ssh(f"mkdir -p {shlex.quote(dest)}")
+    ssh(f"umask 002 && mkdir -p {shlex.quote(dest)}")
     log.info("shipping %d PSF grid(s), %.0f MB", len(grids), total / 1e6)
     tar = subprocess.Popen(
         ["tar", "-cf", "-", "-C", str(psf_dir), *[g.name for g in grids]],
         stdout=subprocess.PIPE)
     unpack = subprocess.run(
-        ["ssh", ozroot.ssh_target(), f"tar -xf - -C {shlex.quote(dest)}"],
+        ["ssh", ozroot.ssh_target(), f"umask 002 && tar -xf - -C {shlex.quote(dest)}"],
         stdin=tar.stdout)
     tar.stdout.close()
     if tar.wait() != 0 or unpack.returncode != 0:

@@ -493,7 +493,9 @@ Inputs are shared by the whole group, outputs are per user:
 | catalogs, segmaps, release photo-z (EAZY) | `$OZSTAR_MINERVA/<field>/catalogs/<n#[_m#]_v#>/` = `/fred/<project>/data/minerva/<field>/catalogs/n3.0_m3.1_v1.2.1.2/` |
 | NIRCam F444W mosaic, weight, frame table | `$OZSTAR_MINERVA/<field>/mosaics/nircam/<n#>/` (e.g. `n3.0`) |
 | MIRI mosaics, rms and weight maps, frame tables | `$OZSTAR_MINERVA/<field>/mosaics/miri/<m#>/` (e.g. `m3.1`) |
-| ePSF grids, job scripts, runs, outputs | `<base>` = `/fred/<project>/<user>/mophongo/` (`$OZSTAR_USER`; `PSF/`, `bin/`, `run<N>/`) |
+| ePSF grids (shared, group-writable) | `$OZSTAR_PSF` = `/fred/<project>/data/psf/` |
+| STPSF reference data (shared, group-writable) | `$OZSTAR_STPSF` = `/fred/<project>/data/stpsf-data/` |
+| job scripts, runs, outputs | `<base>` = `/fred/<project>/<user>/mophongo/` (`$OZSTAR_USER`; `bin/`, `run<N>/`) |
 
 `ozroot.input_path(name)` is the one function that says where an input lives (the field comes from the name:
 `MINERVA-UDS_...` or `uds-...`; names starting `MINERVA-` or `SFHZ_BLUE_AGN_` are catalogs, everything else is a mosaic or

@@ -8,7 +8,7 @@
 # is refused outright as an impossible node configuration.
 #SBATCH --time=24:00:00
 #
-# Copy one field's inputs from CANFAR arc into $DATA, decompressing the
+# Copy one field's inputs from CANFAR arc into $OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>, decompressing the
 # gzipped ones on the way.
 #
 # This runs on the *datamover* partition. Ordinary compute nodes have no
@@ -28,14 +28,35 @@
 # each file transfers once. Already-present files are skipped, so a job that
 # ran out of time can simply be resubmitted.
 set -euo pipefail
-: "${BASE:?BASE not set}" "${RUN:?RUN not set}" "${CFGDIR:?CFGDIR not set}" "${VENV:?VENV not set}" "${SRC:?SRC not set}" "${CFGS:?CFGS not set}"
+: "${OZSTAR_MINERVA:?OZSTAR_MINERVA not set}" "${DATA:?DATA not set}" "${BASE:?BASE not set}" "${RUN:?RUN not set}" "${CFGDIR:?CFGDIR not set}" "${VENV:?VENV not set}" "${SRC:?SRC not set}" "${CFGS:?CFGS not set}"
 JOBS=${JOBS:-6}
 
 export PATH="$VOS/bin:$PATH"
 unset PYTHONPATH
 
-D=$DATA
-mkdir -p "$D"
+M=$OZSTAR_MINERVA
+mkdir -p "$DATA"
+
+# MINERVA inputs go to $M/<field>/catalogs/<n#[_m#]_v#> (catalogs, segmaps, EAZY outputs), $M/<field>/mosaics/nircam/<n#>
+# (F444W) or $M/<field>/mosaics/miri/<m#> (MIRI); same rule as ozroot.input_dir (tests/test_ozstar_shared_inputs.py holds
+# them equal). An input of no MINERVA field stays in the old flat $DATA.
+dest_dir() {
+    local n=$1 f v d
+    if [[ $n =~ MINERVA-(UDS|EGS|COSMOS)_ ]]; then f=${BASH_REMATCH[1]}
+    elif [[ $n =~ ^(uds|egs|cosmos)- ]]; then f=${BASH_REMATCH[1]}
+    else echo "$DATA"; return; fi
+    f=$(tr '[:upper:]' '[:lower:]' <<< "$f")
+    if [[ $n == MINERVA-* || $n == SFHZ_BLUE_AGN_* ]]; then
+        if [[ $n =~ MINERVA-[A-Z]+_(n[0-9]+\.[0-9]+(_m[0-9]+\.[0-9]+)?_v[0-9]+(\.[0-9]+)*)_ACS ]]; then d=$M/$f/catalogs/${BASH_REMATCH[1]}
+        else d=$M/$f/catalogs; fi
+    elif [[ $n =~ -sbkgsub-v([0-9]+\.[0-9]+)- ]]; then d=$M/$f/mosaics/miri/m${BASH_REMATCH[1]}
+    elif [[ $n =~ ^(uds|cosmos)-v([0-9]+\.[0-9]+)_f[0-9]+w_wcs\.csv$ ]]; then d=$M/$f/mosaics/miri/m${BASH_REMATCH[2]}
+    elif [[ $n =~ ^egs-m([0-9]+\.[0-9]+)_f[0-9]+w_wcs\.csv$ ]]; then d=$M/$f/mosaics/miri/m${BASH_REMATCH[1]}
+    elif [[ $n =~ -minerva-v([0-9]+\.[0-9]+)- ]]; then d=$M/$f/mosaics/nircam/n${BASH_REMATCH[1]}
+    else d=$M/$f/mosaics; fi
+    mkdir -p "$d"
+    echo "$d"
+}
 
 manifests=()
 for cfg in $CFGS; do
@@ -52,10 +73,10 @@ done
 # for the case where the two disagree - a concurrent job for another field
 # having just fetched the shared mosaics, say.
 wanted=$(sort -u "${manifests[@]}" | awk -F'\t' '!seen[$2]++ {print $2}')
-missing=$(while read -r f; do [[ -s $D/$f ]] || echo "$f"; done <<< "$wanted")
+missing=$(while read -r f; do [[ -s $(dest_dir "$f")/$f ]] || echo "$f"; done <<< "$wanted")
 if [[ -z $missing ]]; then
-    echo "every input is already in $D; nothing to fetch"
-    du -sh "$D"
+    echo "every input is already in $M; nothing to fetch"
+    du -sh "$M"
     echo STAGE_DONE
     exit 0
 fi
@@ -72,14 +93,15 @@ command -v vcp > /dev/null || { echo "no vcp; run 'submit.py setup' first" >&2; 
 # A cancelled or timed-out job leaves its ".<name>.<pid>" temporaries behind,
 # and they are several GB each. Sweep only the old ones: a concurrent staging
 # job's temporaries look the same and are still being written.
-find "$D" -maxdepth 1 -name '.*.[0-9]*' -mmin +360 -delete 2>/dev/null || true
+find "$M"/*/mosaics "$M"/*/catalogs "$DATA" -name '.*.[0-9]*' -mmin +360 -delete 2>/dev/null || true
 
 # One file: fetch to a private temp name, decompress if gzipped, move into
 # place. Concurrent jobs of different fields can want the same file, so the
 # move is a no-clobber move and a loser just drops its copy.
 fetch_one() {
-    local src="$1" dst="$2" tmp
-    if [[ -s $D/$dst ]]; then echo "have     $dst"; return 0; fi
+    local src="$1" dst="$2" tmp dir
+    dir=$(dest_dir "$dst")
+    if [[ -s $dir/$dst ]]; then echo "have     $dst"; return 0; fi
     # A `local:` source is a path on the laptop that wrote the manifest. No
     # node here can reach it, so say whose job the copy is instead of handing
     # vcp a URI it will reject with an error about CANFAR.
@@ -90,10 +112,10 @@ fetch_one() {
     # A `fred:` source was staged on the cluster itself (Abell 2744 MIRI v0.3:
     # UNCOVER/sci/miri/data/stage/ozstar_v0.3); there is nothing to fetch it from.
     if [[ $src == fred:* ]]; then
-        echo "FAILED   $dst: staged on /fred only, and not in $D; rerun its staging job" >&2
+        echo "FAILED   $dst: staged on /fred only, and not in $dir; rerun its staging job" >&2
         return 1
     fi
-    tmp="$D/.$dst.$$"
+    tmp="$dir/.$dst.$$"
     for attempt in 1 2 3; do
         if [[ $src == *.gz ]]; then
             echo "fetch    $dst (gz, attempt $attempt)"
@@ -106,16 +128,16 @@ fetch_one() {
         [[ $attempt == 3 ]] && { echo "FAILED   $dst" >&2; return 1; }
         sleep 20
     done
-    if [[ -s $D/$dst ]]; then
+    if [[ -s $dir/$dst ]]; then
         echo "         ($dst arrived meanwhile, discarding)"
         rm -f "$tmp"
     else
-        mv -n "$tmp" "$D/$dst"
+        mv -n "$tmp" "$dir/$dst"
         rm -f "$tmp"
     fi
 }
-export -f fetch_one
-export D
+export -f fetch_one dest_dir
+export M
 
 # One CANFAR stream is much slower than the link, hence several at once.
 # -d '\n' so xargs splits on lines only and leaves quoting alone.
@@ -124,7 +146,7 @@ sort -u "${manifests[@]}" | awk -F'\t' '!seen[$2]++' | tr '\t' '\n' |
 
 echo "=== staged:"
 cut -f2 "${manifests[@]}" | sort -u | while read -r f; do
-    [[ -n $f ]] && ls -lh "$D/$f"
+    [[ -n $f ]] && ls -lh "$(dest_dir "$f")/$f"
 done
-du -sh "$D"
+du -sh "$M"
 echo STAGE_DONE

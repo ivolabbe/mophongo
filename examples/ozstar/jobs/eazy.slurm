@@ -14,16 +14,16 @@
 #
 #   sbatch --output=$OUT/eazy-%j.out \
 #     --export=ALL,PYTHON=<venv>/bin/python,SRC=<mophongo checkout>,CATALOG=<mMIRI catalog>,\
-#   OUT=<version dir>,EAZYCODE=<eazy-photoz checkout>,RELEASE_ZOUT=<staged zout file name>,\
-#   DATA=$OZSTAR_BASE/data examples/ozstar/jobs/eazy.slurm
+#   OUT=<version dir>,EAZYCODE=<eazy-photoz checkout>,RELEASE_ZOUT=<staged zout file name> \
+#   examples/ozstar/jobs/eazy.slurm
 #
 # PYTHON is a venv with mophongo and eazy (pip install -e <mophongo>; pip install
 # eazy==0.8.6). EAZYCODE is an eazy-photoz clone (commit 0499b4b) with
 # filters/FILTER.RES.latest and .info linked to its top. RELEASE_ZOUT is looked up
-# in $DATA, where minerva_latest.py stages the release photo-z. Leave it empty to
+# in the shared <field>/catalogs/ ($OZSTAR_MINERVA), where minerva_latest.py stages the release photo-z. Leave it empty to
 # skip the control. Outputs go to $OUT/eazy_control and $OUT/eazy.
 set -euo pipefail
-: "${PYTHON:?}" "${SRC:?}" "${CATALOG:?}" "${OUT:?}" "${EAZYCODE:?}" "${DATA:?}"
+: "${PYTHON:?}" "${SRC:?}" "${CATALOG:?}" "${OUT:?}" "${EAZYCODE:?}"
 module load ${PYMODULES:-gcccore/13.3.0 python/3.12.3}
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 MPLBACKEND=Agg
 NPROC=${SLURM_CPUS_PER_TASK:-8}

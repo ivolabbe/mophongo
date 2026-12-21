@@ -122,7 +122,7 @@ def upload_one(path: Path, base: str) -> None:
     tmp = f"{data}/.{base}.upload"
     size = path.stat().st_size
     remote = (
-        f"mkdir -p {shlex.quote(data)} && gunzip -c > {shlex.quote(tmp)} && "
+        f"umask 002 && mkdir -p {shlex.quote(data)} && gunzip -c > {shlex.quote(tmp)} && "
         f'[ "$(stat -c %s {shlex.quote(tmp)})" = "{size}" ] && '
         f"mv {shlex.quote(tmp)} {shlex.quote(final)}"
     )

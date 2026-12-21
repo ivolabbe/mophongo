@@ -28,6 +28,7 @@
 # each file transfers once. Already-present files are skipped, so a job that
 # ran out of time can simply be resubmitted.
 set -euo pipefail
+umask 002   # new version directories in the shared MINERVA tree are group-writable (mode 2775), so anyone can add to them
 : "${OZSTAR_MINERVA:?OZSTAR_MINERVA not set}" "${DATA:?DATA not set}" "${BASE:?BASE not set}" "${RUN:?RUN not set}" "${CFGDIR:?CFGDIR not set}" "${VENV:?VENV not set}" "${SRC:?SRC not set}" "${CFGS:?CFGS not set}"
 JOBS=${JOBS:-6}
 

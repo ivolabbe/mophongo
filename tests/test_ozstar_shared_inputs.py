@@ -150,7 +150,7 @@ def test_psf_grids_and_stpsf_data_are_one_group_directory_each(monkeypatch, tmp_
     assert ozroot.psf_dir() == str(tmp_path / "psf") and ozroot.stpsf_dir() == str(tmp_path / "stpsf")
 
 
-@pytest.mark.parametrize("script", ["jobs/build_psfs.sh", "jobs/run.slurm"])
+@pytest.mark.parametrize("script", ["jobs/build_psfs.sh", "jobs/run.slurm", "jobs/stage.sh"])
 def test_scripts_that_write_grids_leave_group_writable_files(script):
     text = (OZ / script).read_text()
     assert "umask 002" in text.split("set -euo pipefail")[1].splitlines()[1]
@@ -179,3 +179,8 @@ def test_shipped_grids_are_unpacked_group_writable(monkeypatch, tmp_path):
     submit.push_psf_grids(["STDPSF_NRC*_F444W_MJD*_FOV4_GRID25_OS4.fits"])
     assert any("umask 002 && mkdir -p /fred/oz030/data/psf" in str(c) for c in seen)
     assert any("umask 002 && tar -xf - -C /fred/oz030/data/psf" in str(c) for c in seen)
+
+
+def test_staged_inputs_go_into_group_writable_directories():
+    """stage.sh and upload_local.py create version directories with umask 002, so the next user can add to them."""
+    assert "umask 002" in (OZ / "upload_local.py").read_text().split("def upload_one")[1]

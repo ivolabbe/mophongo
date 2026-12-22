@@ -101,19 +101,14 @@ def is_staged(staged: Path) -> bool:
 #: ``fit.phot`` catalog columns. With a staged catalog: the catalog's own
 #: aperture-to-total for a centered aperture (``tot_cor_cen``; the release
 #: apertures are one pixel off, aperpy PR 1) and Kron columns defined for
-#: every source, as for Abell 2744 (``make_uncover_configs.py``). Without one,
-#: the release columns: est3 then rebuilds the correction from the Kron
-#: columns, which are empty for ``use_circle = 1`` sources.
+#: every source, as for Abell 2744 (``make_uncover_configs.py``). Without one
+#: the generator stops: the release Kron columns are empty for ``use_circle = 1``
+#: sources, and est3 would leave them without a total.
 PHOT_STAGED = {
     "totcor_col": "tot_cor_cen",
     "kron_flux_col": "fauto_filled",
     "aper_flux_col": "faper_KRON",
     "kron_radius_col": "kron_radius_circ_filled",
-}
-PHOT_RELEASE = {
-    "kron_flux_col": "fauto_KRON",
-    "aper_flux_col": "faper_KRON",
-    "kron_radius_col": "kron_radius_circ",
 }
 
 R_TRIAL_ARCMIN = 3.0  # trial-patch radius; set 0 in the config for a full run
@@ -385,13 +380,14 @@ def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
     sci_hi, wht_hi, csv_hi, segmap, catalog = (files.sci_hi, files.wht_hi, files.csv_hi,
                                                files.segmap, files.catalog)
     staged = staged_catalog(catalog)
-    if is_staged(staged):
-        catalog, phot_cols = staged, PHOT_STAGED
-        log.info("  catalog: staged %s", staged.name)
-    else:
-        phot_cols = PHOT_RELEASE
-        log.warning("  catalog: release %s, not staged (minerva/stage_catalogs.py); "
-                    "est3 rebuilds its correction", catalog.name)
+    if not is_staged(staged):
+        # The release Kron columns are empty for use_circle = 1 sources, so est3
+        # would leave them without a total; stage first (also on OzStar).
+        raise FileNotFoundError(
+            f"no staged catalog {staged.name} for the release {catalog.name}: run "
+            "minerva/stage_catalogs.py (or stage it on OzStar, examples/ozstar/README.md)")
+    catalog, phot_cols = staged, PHOT_STAGED
+    log.info("  catalog: staged %s", staged.name)
 
     # One centre for the whole field when asked for, so every band measures the
     # same sources. Only worth it where the bands overlap poorly enough that

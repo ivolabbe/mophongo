@@ -643,3 +643,54 @@ def test_a_missing_totcor_column_is_an_error():
                 phot={"totcor_col": "tot_cor"},
             ),
         )
+
+
+def test_missing_kron_totals_are_explained_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    """Sources the Kron rebuild cannot use are counted by cause, with the fix.
+
+    The run goes on (photometry is cheap to redo with the ``phot`` step), but
+    the log names the empty catalog columns and how to fill the totals.
+    """
+    import logging
+
+    from astropy.table import Table
+
+    from mophongo import pipeline
+    from mophongo.templates import Templates
+
+    shape = (120, 120)
+    positions = [(25.0, 60.0), (60.0, 60.0), (95.0, 60.0)]
+    psf = PSF.gaussian(41, fwhm=4.0).array
+    yy, xx = np.mgrid[: shape[0], : shape[1]]
+    image = np.zeros(shape)
+    segmap = np.zeros(shape, dtype=np.int32)
+    for sid, (px, py) in enumerate(positions, start=1):
+        r2 = (xx - px) ** 2 + (yy - py) ** 2
+        image += 100.0 * np.exp(-r2 / (2 * (4.0 / 2.3548) ** 2))
+        segmap[r2 < 25] = sid
+    catalog = Table({
+        "id": [1, 2, 3],
+        "x": [p[0] for p in positions],
+        "y": [p[1] for p in positions],
+        "kron_flux": [150.0, 150.0, 150.0],
+        "aper_flux": [100.0, -3.0, 100.0],  # 2: aperture flux <= 0
+        "kron_radius": [0.4, 0.4, np.nan],  # 3: no Kron radius (aperpy use_circle = 1)
+    })
+    with caplog.at_level(logging.WARNING, logger="mophongo.pipeline"):
+        table, _res, _pipe = pipeline.run(
+            [image, image], segmap, catalog=catalog,
+            weights=[np.ones(shape), np.ones(shape)], kernels=[None, None],
+            templates=Templates.from_image(image, segmap, positions),
+            wcs=[_wcs(shape), _wcs(shape)], psfs=[psf, psf],
+            config=FitConfig(
+                reg_flux=0.0, fit_astrometry_niter=0, fit_astrometry_joint=False,
+                astrom_minimum_snr=0.0,
+                phot={"aperture_ee": 0.70, "units": "arcsec", "kron_flux_col": "kron_flux",
+                      "aper_flux_col": "aper_flux", "kron_radius_col": "kron_radius"},
+            ),
+        )
+    assert np.isfinite(table["totcor_cat"][0]) and not np.isfinite(table["totcor_cat"][1:]).any()
+    msg = " ".join(r.getMessage() for r in caplog.records if "totcor_cat:" in r.getMessage())
+    for part in ("2 of 3 sources (66.7%)", "1 'aper_flux' <= 0", "1 'kron_radius' empty",
+                 "phot.totcor_col", "phot"):
+        assert part in msg, (part, msg)

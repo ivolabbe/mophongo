@@ -2355,13 +2355,15 @@ class Pipeline:
         path, pattern = ((self.f_psf_hi, cfg.psf.pattern_hi) if band == "hi"
                          else (self.f_psf_lo, cfg.psf.pattern_lo))
         prm = PSFRegionMap.from_geojson(str(path))
+        # PSF image files are used as given; the patterns then hold the default JWST bands
+        mode = "none" if cfg.image_psfs else cfg.psf.ee_anchor
         if prm.psfs is not None:
-            if cfg.psf.ee_anchor != "none" and prm.pscale == 1.0:
+            if mode != "none" and prm.pscale == 1.0:
                 # a map from before the pixel scale was stored; the anchor radius needs it
                 self._ensure_dpsfs()
                 dpsf = self.dpsf_hi if band == "hi" else self.dpsf_lo
                 prm.pscale = float(dpsf.driz_pscale)
-            if _anchor_psf_map(prm, pattern, cfg.psf.ee_anchor, f"{band}-res band"):
+            if _anchor_psf_map(prm, pattern, mode, f"{band}-res band"):
                 prm.to_file(path)
                 logger.info("%s-res band: PSF map rewritten on the new scale, %s", band, path.name)
         return prm

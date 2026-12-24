@@ -140,6 +140,19 @@ def test_image_psf_run_recovers_fluxes(image_psf_run):
     assert np.all(np.abs(ratio - 1) < 0.03)
 
 
+def test_phot_pass_keeps_the_scale_of_image_psfs(image_psf_run):
+    """A photometry-only pass uses the PSF files as given, like the full run: same totals, same
+    stored PSF. It scaled them to the encircled energy of the default JWST bands (+5.3% here)."""
+    pipe = pipeline.Pipeline.from_config(str(image_psf_run))
+    pipe.run_all()
+    first = np.array(pipe.table["flux_1_total"], float)
+    again = pipeline.Pipeline.from_config(str(image_psf_run))
+    again.rerun_photometry()
+    np.testing.assert_allclose(np.array(again.table["flux_1_total"], float), first, rtol=1e-5)  # the stored PSF is 32-bit
+    stored = pipeline.PSFRegionMap.from_geojson(str(again.f_psf_lo))
+    np.testing.assert_allclose(stored.psfs, pipe.prm_lo.psfs, rtol=1e-6)
+
+
 def _plot_ratio(path, t, truth, ratio) -> None:
     """Diagnostic: recovered / input flux against input flux, with the 1% band."""
     import matplotlib

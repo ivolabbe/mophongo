@@ -357,7 +357,10 @@ class RunConfig:
     # second field could only ever disagree with the first.
     fitsmap_url: str | None = None
     # --- fitting ----------------------------------------------------------
-    fit: dict[str, Any] = field(default_factory=dict)  # FitConfig kwargs
+    # FitConfig kwargs. One default differs from FitConfig's: ``fit_sky`` is on, so a
+    # run fits its sky per scene. ``"fit_sky": false`` subtracts the smooth background
+    # map of get_bg_and_ivar instead, as every run before 2026-12-24 did.
+    fit: dict[str, Any] = field(default_factory=dict)
     scene_plots: bool = True  # write per-scene diagnostic PNGs
     # Cap on how many of those PNGs get written. A full field solves ~1600
     # scenes, and rendering all of them costs the better part of an hour and
@@ -381,6 +384,7 @@ class RunConfig:
             if unknown:
                 raise ValueError(f"unknown psf config keys: {sorted(unknown)}")
             self.psf = PsfConfig(**self.psf)
+        self.fit = {"fit_sky": True, **self.fit}
         # Check the fit block now: it is first used at the end of load_data,
         # after the PSF maps, the kernels and the mosaic reads of a run.
         _FitConfig(**self.fit)
@@ -3180,12 +3184,13 @@ class Pipeline:
                 label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}"
                       f"{' (1/rms^2)' if cfg.wht_lo_kind == 'rms' else ''}",
             )
-            if cfg.fit.get("fit_sky", _FitConfig.fit_sky):
+            sky_start = 0.0
+            if cfg.fit["fit_sky"]:
                 # the fit finds the sky per scene (group_sky.py): take off one
                 # constant only, so that the grouping starts near zero sky
-                start = float(np.median(bg[bg != 0])) if np.any(bg) else 0.0
-                bg[bg != 0] = start
-                logger.info("fit_sky: background map not subtracted, only its median %.4g", start)
+                sky_start = float(np.median(bg[bg != 0])) if np.any(bg) else 0.0
+                bg[bg != 0] = sky_start
+                logger.info("fit_sky: background map not subtracted, only its median %.4g", sky_start)
             # Background subtraction and the non-finite guard, over the trial box
             # only. Whole-array arithmetic here would touch every page and fault
             # the mosaic that was deliberately not read back into memory; outside
@@ -3236,6 +3241,7 @@ class Pipeline:
             wcs=[wcs_hi, wcs_lo],
             config=_FitConfig(**cfg.fit),
         )
+        self.sky_start = sky_start
         # __init__ resets the trial boxes; they describe the data just loaded,
         # so restore them for the repair provenance and the detection-band ivar
         self.trial_box_hi, self.trial_box_lo = box_hi, box_lo
@@ -4666,6 +4672,13 @@ class Pipeline:
                 f"{self.f_fit_table.name} and {self.f_residual.name} — run() "
                 "and write_outputs() first"
             )
+        if self.images is None and self.run_config.fit["fit_sky"] and not self.f_sky.exists():
+            # fits before 2026-12-24 had no such option and left no sky file
+            logger.warning(
+                "no %s: this fit subtracted the background map, so the same is done "
+                'here (as with "fit_sky": false)', self.f_sky.name,
+            )
+            self.run_config.fit["fit_sky"] = False
         # data first: load_data() finishes construction via __init__, which
         # resets the product lists that load_outputs() fills
         if self.images is None:
@@ -6398,7 +6411,8 @@ class Pipeline:
         if k == 1:
             self.images[ifilt] = self.images[ifilt].copy()  # may be the caller's array
         sky.subtract_from(self.images[ifilt])
-        level, err = sky.level * k**2, sky.err * k**2  # per native pixel
+        # per native pixel, with the constant that load_data took off before
+        level, err = sky.level * k**2 + getattr(self, "sky_start", 0.0), sky.err * k**2
         logger.info(
             "[Scenes] sky fitted with the fluxes, one level per scene (%d): median %.4g, "
             "range %.4g to %.4g, median error %.2g per native pixel; %.0f%% of the sky "

@@ -57,6 +57,7 @@
   },
   "bg_filter_sigma": 64.0,
   "fit": {
+    "fit_sky": false,
     "fit_astrometry_joint": true,
     "scene_minimum_anchors": 5,
     # Aperture sized by encircled energy of the band's model PSF rather than

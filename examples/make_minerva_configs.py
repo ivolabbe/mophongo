@@ -473,6 +473,11 @@ def band_configs(rel: Release, files: FieldFiles) -> list[dict]:
                 ),
                 "bg_filter_sigma": 64.0,
                 "fit": {
+                    # The released MINERVA and UNCOVER fluxes subtract the
+                    # background map. Fitting the sky per scene (the default of
+                    # a new config) changes F770W by 0.1 sigma: switch with a
+                    # new catalog version, not within one.
+                    "fit_sky": False,
                     "fit_astrometry_joint": True,
                     # larger scenes before the local threshold bisection kicks
                     # in, and no long-range gluing of underfilled scenes

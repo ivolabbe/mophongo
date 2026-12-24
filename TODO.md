@@ -2,6 +2,10 @@
 
 This file tracks future desired features, checks, and investigations.
 
+- [ ] WISE astrometry (2026-12-24): 4 to 7 of about 27 scenes per COSMOS tile do not converge in 5 passes, last steps
+  up to 0.9". Costs up to about 1 uJy in W2.
+- [ ] `phot` pass with image-file PSFs and `psf.ee_anchor` at its default (2026-12-24): it anchors the PSF, the first
+  run does not, so totals differ (5% in the mock of `test_image_psf.py`). Runs with `ee_anchor: "none"` are fine.
 - [ ] Template image and template S/N cut (Ivo, 2026-12-16; branch `feat/model-select`, `STATUS.md`).
   - Trial patch, A2744 F770W: F444W template without a cut (run5's setup) against the onecat LW3 image with
     `template_min_snr = 5`, plus the two single changes. Compare est3 of the sources fitted in both (median and

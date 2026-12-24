@@ -33,7 +33,8 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 | `trial` | `null` | `{"center": [ra, dec], "radius": arcmin, "margin": arcsec}`; reads only the patch; not for release numbers |
 | `repair_saturated` | `false` | in-memory saturated-star repair at load time; the MINERVA configs set it |
 | `repair_cache_path` | `".."` | relative to `out_dir`; bands of a field share one cache |
-| `bg_filter_sigma` | 64.0 | background filter of the low-resolution band |
+| `bg_filter_sigma` | 64.0 | background filter of the low-resolution band: weight calibration, and the map subtracted with `fit.fit_sky: false` |
+| `fit.fit_sky` | true | one sky level per scene, solved with the fluxes; `false` subtracts the background map (runs before 2026-12-24) |
 | `footprint_filter` | true | keep sources where `wht_lo > 0` |
 | `scene_plots`, `scene_plots_max` | true, 200 | per-scene PNGs, capped |
 | `save_stamps` | true | `<name>_stamps.h5`; the bulk of a run's disk use |

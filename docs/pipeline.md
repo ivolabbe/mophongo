@@ -338,8 +338,9 @@ Optional fields:
   {class}`mophongo.pipeline.PsfConfig` (see below). Like `fit`, it is a
   nested object in the JSON rather than a row of top-level keys.
 - `bg_filter_sigma` (*float*, default `64.0`): background filter scale
-  passed to {func}`mophongo.catalog.get_bg_and_ivar`; the fitted image is the
-  lo-res science image minus this background.
+  passed to {func}`mophongo.catalog.get_bg_and_ivar`, which calibrates the
+  weights on the scatter around that background. The background itself is
+  subtracted only with `"fit_sky": false`.
 - `footprint_filter` (*bool*, default `True`): keep only catalog sources
   where `wht_lo > 0`.
 - `trial` (*dict | None*, default `None`): trial patch for fast
@@ -898,15 +899,22 @@ Scenes:
   `p`-term shift field, so a wider astrometric basis does not need this
   changed with it.
 - `fit_sky` (*bool*, default `False`): fit one constant sky level per scene
-  together with all fluxes ({mod}`mophongo.group_sky`), instead of subtracting
-  the smooth background map of `bg_filter_sigma` (only the median of that map
-  is taken off). For confused images (WISE, IRAC): there the light between the
-  detections comes from faint sources that have templates, and a map measured
-  on it, by mophongo or by the maker of the mosaic, leaves every flux too low
-  by the same amount. Blocks of 8 x 8 native pixels whose residual is off by
-  more than 4 sigma are left out (halos of bright stars, sources without a
-  template). Levels and errors per scene, in image units per native pixel, are
-  in the scene catalog (`sky`, `sky_err`), the map in `<name>_sky.fits`.
+  together with all fluxes ({mod}`mophongo.group_sky`). A run config that does
+  not set it has it on; `"fit_sky": false` there subtracts the smooth background
+  map of `bg_filter_sigma` before the fit, as every run before 2026-12-24 did. In a
+  confused image (WISE, IRAC) the light between the detections comes from
+  faint sources that have templates. A map measured on it, by mophongo or by
+  the maker of the mosaic, leaves every flux too low by the same amount (2 to
+  3 uJy in unWISE W1 and W2, 0.27 uJy in IRAC1, 0.003 uJy in MIRI F770W).
+  Blocks of 8 x 8 native pixels whose residual is off by more than 4 sigma are
+  left out (halos of bright stars, sources without a template). Levels and
+  errors per scene, in image units per native pixel, are in the scene catalog
+  (`sky`, `sky_err`), the map in `<name>_sky.fits`. A finished fit without
+  that file is restored with the background map.
+
+  ```{image} images/fit_sky_before_after.png
+  :alt: WISE over IRAC flux against magnitude and zero-flux sources, before and after
+  ```
 - `generate_scene_catalog` (*bool*, default `False`): write a scene catalog
   (`scene_catalog_<i>.ecsv`) and exit without fitting.
 

@@ -43,6 +43,7 @@ def test_values_are_the_current_defaults(tmp_path):
     """Spot-check settings that changed recently, so a stale dump is visible."""
     out = write_default_config(tmp_path / "default.json")
     cfg = RunConfig.from_json(out)
+    assert cfg.fit["fit_sky"] is True  # on in run configs, off in a bare FitConfig
     default = FitConfig()
 
     assert cfg.fit["astrom_model"] == default.astrom_model == "poly"

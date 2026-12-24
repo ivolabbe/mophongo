@@ -27,7 +27,7 @@ from astropy.io import fits
 from astropy.table import Table
 from scipy import ndimage
 from scipy.sparse.linalg import splu
-from scipy.spatial import Delaunay, cKDTree
+from scipy.spatial import Delaunay, QhullError, cKDTree
 
 from .templates import Template
 
@@ -85,11 +85,16 @@ def read_sky_map(path: str | Path) -> GroupSky:
         )
 
 
-def _block_sums(image: np.ndarray, block: int) -> np.ndarray:
-    """Sum of ``image`` in blocks (the last ones may be partial), accumulated in float64."""
-    ny, nx = image.shape
-    rows = np.stack([image[y: y + block].sum(0, dtype=np.float64) for y in range(0, ny, block)])
-    return np.add.reduceat(rows, np.arange(0, nx, block), axis=1)
+def _block_sums(weight: np.ndarray, block: int, image: np.ndarray | None = None) -> np.ndarray:
+    """Sum of ``weight``, or of ``weight * image``, in blocks (the last ones may be partial).
+
+    One row of blocks at a time, so that no second full-size array is made.
+    """
+    rows = []
+    for y in range(0, weight.shape[0], block):
+        w = weight[y: y + block].astype(np.float64)
+        rows.append((w if image is None else w * image[y: y + block]).sum(0))
+    return np.add.reduceat(np.stack(rows), np.arange(0, weight.shape[1], block), axis=1)
 
 
 def template_block_sums(templates: Sequence[Template], weight: np.ndarray, block: int) -> sp.csr_matrix:
@@ -190,7 +195,7 @@ def fit_group_sky(
         The sky, and the change of ``ATb`` when it is subtracted (to be subtracted too).
     """
     w = _block_sums(weight, block)
-    dw = _block_sums(image * weight, block)
+    dw = _block_sums(weight, block, image)
     tw = template_block_sums(templates, weight, block)
     xy = np.array([t.position_original for t in templates], dtype=float)
     by, bx = np.nonzero(w > 0)
@@ -199,8 +204,10 @@ def fit_group_sky(
     nearest = np.full(w.shape, -1)
     nearest[by, bx] = index[cKDTree(xy).query(centers)[1]]
     group = nearest.copy()
-    if len(templates) > 3:
+    try:
         group[by, bx] = np.where(Delaunay(xy).find_simplex(centers) >= 0, nearest[by, bx], -1)
+    except (QhullError, ValueError):
+        logger.info("sky per scene: %d template(s) enclose no area, all blocks used", len(xy))
     level, err, used = solve_levels(normal[0], normal[1], tw, dw, w, group, ids.size)
     sky = GroupSky(
         ids=ids, level=level, err=err, n_blocks=np.bincount(group[used], minlength=ids.size),

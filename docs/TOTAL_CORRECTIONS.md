@@ -141,6 +141,15 @@ star.
   source has NaN and no est3. `catalog_prep.add_totcor_per_source`; staged
   catalogs from level `.2` on. The median above is UNCOVER only.
 
+```{figure} images/staged_level_1_vs_3.png
+:width: 100%
+:alt: Ratio of the pooled-median correction to the per-source correction against F444W signal-to-noise for UDS, EGS and COSMOS, equal above S/N 10 and scattered below.
+
+`tot_cor_cen` of the first MINERVA staged catalogs (level `.1`, class median below
+S/N 10) over the per-source value (level `.3`), sources with `use_phot = 1`. Above
+S/N 10 both are the source's own ratio.
+```
+
 The MINERVA SUPER catalogs, same test on their F444W mosaics (2026-12-04,
 `scratch/minerva_catalog_checks/`):
 

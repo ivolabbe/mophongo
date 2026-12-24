@@ -12,6 +12,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
@@ -277,6 +278,17 @@ def test_staged_catalog_name_adds_a_version_level(release: str, staged: str) -> 
     assert mmc.staged_name(release) == staged
     with pytest.raises(ValueError, match="no release version"):
         mmc.staged_name(staged)  # four levels: already staged
+
+
+def test_tracked_minerva_configs_name_the_staged_level_the_generator_writes() -> None:
+    """Regenerating the configs must not move them to other catalogs (2026-12-24: .2 tracked, .1 written)."""
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    paths = sorted((EXAMPLES / "minerva").glob("*_f*w.json")) + sorted((EXAMPLES / "ozstar").glob("*_f*w_ozstar.json"))
+    names = {p.name: re.search(r'"catalog": "([^"]+)"', p.read_text()).group(1) for p in paths}
+    staged = {n: c for n, c in names.items() if "MINERVA-" in c}
+    assert len(staged) == 34
+    wrong = {n: Path(c).name for n, c in staged.items() if f".{mmc.STAGE_LEVEL}_ACS" not in c}
+    assert not wrong
 
 
 def test_catalog_staged_on_ozstar_counts_as_staged(tmp_path: Path,

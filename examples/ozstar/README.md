@@ -262,15 +262,18 @@ Staged catalogs (`minerva/stage_catalogs.py`: the release catalog plus
 `tot_cor_cen` and the filled Kron columns) are made on OzStar, next to the F444W
 mosaics in the shared `$OZSTAR_MINERVA` (`catalogs/` and `mosaics/`), one SLURM task per catalog, under a minute each:
 
-    python minerva/stage_catalogs.py --catalog $OZSTAR_MINERVA/catalogs/<release catalog> \
-        --sci $OZSTAR_MINERVA/mosaics/<field>-...-f444w-clear_drc_sci_bkgsub.fits --out-dir $OZSTAR_MINERVA/catalogs
+    M=$OZSTAR_MINERVA/<field>
+    python minerva/stage_catalogs.py --catalog $M/catalogs/<version>/<release catalog> \
+        --sci $M/mosaics/nircam/<n#>/<...>-f444w-clear_drc_sci_bkgsub.fits \
+        --wht $M/mosaics/nircam/<n#>/<...>-f444w-clear_drc_wht.fits \
+        --segmap $M/catalogs/<version>/<...>_SEGMAP.fits --out-dir $M/catalogs/<staged version>
 
 The staged file is the release name with one more version level (`v1.2.1` ->
-`v1.2.1.1`, `v1.3` -> `v1.3.0.1`; header `ORIGFILE` names the release). It goes
+`v1.2.1.3`, `v1.3` -> `v1.3.0.3`; `make_minerva_configs.STAGE_LEVEL`; header `ORIGFILE` names the release). It goes
 into `fred_catalogs_stage.tsv` here (`fred:` rows), which `ozify.py` reads like
 any manifest and `make_minerva_configs.py` reads to point the configs at it.
-2026-12-20 (`/fred/oz030/ilabbe/minerva/staged-catalogs/`): UDS v1.2.1.1 and
-v1.3.0.1, EGS v1.3.1.1, COSMOS v1.3.0.1; COSMOS v1.0.1 cannot be staged
+Current, 2026-12-24 (`/fred/oz030/ilabbe/minerva/staged-catalogs/`): UDS v1.2.1.3 and
+v1.3.0.3, EGS v1.3.1.3, COSMOS v1.3.0.3; COSMOS v1.0.1 cannot be staged
 (centered apertures), so COSMOS moved to v1.3. Without a staged catalog the
 generator still falls back to the release catalog and says so.
 

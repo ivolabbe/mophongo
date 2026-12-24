@@ -135,6 +135,11 @@ star.
   ratio of their aperture class: 0.944, 0.978, 0.989, 0.997 and 0.998 for
   0.32" to 1.4". So a typical faint source's 0.32" catalog aperture flux is 6%
   low as well.
+- MINERVA (UDS, EGS, COSMOS; Ivo, 2026-12-21): each source's own ratio, at any S/N,
+  with aperpy's recipe (catalog RA, DEC, weight mask, other sources' segments left
+  out). It is measured where `f_f444w` and both sums are positive. Every other
+  source has NaN and no est3. `catalog_prep.add_totcor_per_source`; staged
+  catalogs from level `.2` on. The median above is UNCOVER only.
 
 The MINERVA SUPER catalogs, same test on their F444W mosaics (2026-12-04,
 `scratch/minerva_catalog_checks/`):

@@ -11,10 +11,13 @@ UDS v1.2, EGS v1.3, COSMOS v1.3) need columns of their own before a run:
 * the color apertures sit one pixel right and up of every source (aperpy
   ``src/source_extract.py`` line 297 hands 1-indexed positions to ``sep``;
   astrowhit/aperpy PR 1). ``tot_cor`` is right for the catalog's own fluxes and
-  too large for a centered aperture. :func:`add_totcor_centered` adds
-  ``tot_cor_cen``, the catalog total over the centered aperture flux.
+  too large for a centered aperture. :func:`add_totcor_per_source` (MINERVA)
+  and :func:`add_totcor_centered` (UNCOVER) add ``tot_cor_cen``, the catalog
+  total over the centered aperture flux. The first measures every source on
+  itself and leaves NaN where that is not possible; the second gives faint
+  sources the median of their aperture class.
 
-Both add columns and change nothing else, and both leave a table that already
+They add columns and change nothing else, and leave a table that already
 has their columns alone. The staging scripts of the surveys call them
 (UNCOVER ``data/stage/stage_uncover.py``, ``examples/minerva/stage_catalogs.py``).
 """
@@ -182,4 +185,81 @@ def add_totcor_centered(
     tab["tot_cor_cen_src"] = measured.astype(np.int16)
     logger.info("offset aperture x tot_cor / f_%s = %.4f, exact to 0.2%% for %.1f%% of %d sources "
                 "with S/N >= %g", band, mid, 100 * exact, int(good.sum()), min_snr)
+    return True
+
+
+def add_totcor_per_source(
+    tab: Table,
+    sci_path: str | Path,
+    wht_path: str | Path,
+    segmap_path: str | Path,
+    band: str = "f444w",
+    offset: tuple[float, float] = APERPY_OFFSET,
+    min_exact: float = 0.99,
+) -> bool:
+    """Add ``tot_cor_cen`` from each source's own two apertures; False if it is present.
+
+        tot_cor_cen = tot_cor * F(< use_aper at x + dx, y + dy) / F(< use_aper at x, y)
+
+    Both sums are taken the way aperpy measured the catalog flux: ``sep.sum_circle``
+    with exact overlap, at the catalog RA, DEC through the WCS of the image, without
+    the pixels of zero weight and those of other sources' segments. The ratio is
+    measured where the catalog flux and both sums are positive (Ivo, 2026-12-21);
+    every other source gets NaN, which leaves its ``ap_flux_est3`` unset.
+    ``tot_cor_cen_src`` is 1 for a measured value, 0 for NaN.
+
+    Args:
+        tab: SUPER catalog with ``id``, ``ra``, ``dec``, ``use_aper`` (arcsec, diameter),
+            ``tot_cor`` and ``f_<band>``; changed in place.
+        sci_path: The image the catalog measured ``band`` on.
+        wht_path: Its weight map.
+        segmap_path: The detection segmentation map, on the same grid.
+        band: Catalog band of that image.
+        offset: Where the catalog put its apertures, pixels.
+        min_exact: Fraction of the sources with positive flux whose offset aperture times
+            ``tot_cor`` must equal ``f_<band>`` to 0.1%, up to one constant for all.
+
+    Raises:
+        ValueError: The catalog fluxes are not the offset apertures times ``tot_cor``.
+    """
+    if "tot_cor_cen" in tab.colnames:
+        return False
+    import sep
+
+    wcs = WCS(fits.getheader(sci_path))
+    pixel = float(np.hypot(*wcs.pixel_scale_matrix[:, 0])) * 3600.0
+    x, y = wcs.wcs_world2pix(np.asarray(tab["ra"], float), np.asarray(tab["dec"], float), 0)
+    radius = np.asarray(tab["use_aper"], float) / 2.0 / pixel
+    sci = np.nan_to_num(np.asarray(fits.getdata(sci_path, memmap=True), dtype=np.float32))
+    wht = np.asarray(fits.getdata(wht_path, memmap=True), dtype=np.float32)
+    bad = (~(np.isfinite(wht) & (wht > 0))).astype(np.float32)
+    del wht
+    seg = np.ascontiguousarray(fits.getdata(segmap_path, memmap=True)).astype(np.int32)
+
+    def total(dx: float, dy: float) -> np.ndarray:
+        return sep.sum_circle(sci, x + dx, y + dy, radius, subpix=0, mask=bad, segmap=seg,
+                              seg_id=np.asarray(tab["id"], np.int32))[0]
+
+    centered, shifted = total(0.0, 0.0), total(*offset)
+    flux, tot_cor = _floats(tab, f"f_{band}"), _floats(tab, "tot_cor")
+    with np.errstate(all="ignore"):
+        check = (shifted * tot_cor / flux)[flux > 0]
+        scale = float(np.nanmedian(check))
+        exact = float(np.mean(np.abs(check / scale - 1) < 1e-3))
+    if not exact >= min_exact:
+        raise ValueError(
+            f"the catalog's {band} flux is not the aperture at {offset[0]:+g}, {offset[1]:+g} "
+            f"pixels times tot_cor on {Path(sci_path).name}: {100 * exact:.1f}% of the sources within "
+            f"0.1% of the median ratio {scale:.4f}; another image, segmap or offset, or a remade catalog?")
+
+    measured = (flux > 0) & (shifted > 0) & (centered > 0) & np.isfinite(tot_cor)
+    with np.errstate(all="ignore"):
+        tab["tot_cor_cen"] = np.where(measured, tot_cor * shifted / centered, np.nan)
+    tab["tot_cor_cen_src"] = measured.astype(np.int16)
+    tab.meta["TCORSEG"] = Path(segmap_path).name
+    tab.meta["TCORFSC"] = scale
+    logger.info("tot_cor_cen: %d of %d sources measured, %d NaN (f_%s or an aperture sum not positive); "
+                "offset aperture x tot_cor / f_%s = %.5f, within 0.1%% for %.2f%% of %d sources",
+                int(measured.sum()), len(tab), int((~measured).sum()), band, band, scale,
+                100 * exact, len(check))
     return True

@@ -67,11 +67,18 @@ STAGE = DATA / "stage" / "catalogs"
 FRED_CATALOGS = Path(__file__).resolve().parent / "ozstar" / "fred_catalogs_stage.tsv"
 
 
+#: Fourth version level of the staged catalogs. Raise it when their columns change.
+#: 1: ``tot_cor_cen`` with a pooled median for faint sources (2026-12-20). 2: each
+#: source's own ratio, else NaN (2026-12-21), made outside this repository. 3: the
+#: same values as 2, made by ``minerva/stage_catalogs.py`` (2026-12-24).
+STAGE_LEVEL = 3
+
+
 def staged_name(name: str) -> str:
     """File name of the staged copy of a release catalog: one more version level.
 
-    ``..._v1.2.1_ACS+WEBB_...`` becomes ``..._v1.2.1.1_ACS+WEBB_...`` and
-    ``v1.3`` becomes ``v1.3.0.1``. Release numbers have at most three levels,
+    ``..._v1.2.1_ACS+WEBB_...`` becomes ``..._v1.2.1.3_ACS+WEBB_...`` and
+    ``v1.3`` becomes ``v1.3.0.3`` (``STAGE_LEVEL``). Release numbers have at most three levels,
     so the name cannot collide with a later aperpy release. The staged file's
     header card ``ORIGFILE`` names the release catalog.
     """
@@ -80,7 +87,7 @@ def staged_name(name: str) -> str:
         raise ValueError(f"no release version (_v<major>.<minor>[.<patch>]_) in {name}")
     parts = m.group(1).split(".")
     parts += ["0"] * (3 - len(parts))
-    return f"{name[:m.start(1)]}{'.'.join(parts)}.1{name[m.end(1):]}"
+    return f"{name[:m.start(1)]}{'.'.join(parts)}.{STAGE_LEVEL}{name[m.end(1):]}"
 
 
 def staged_catalog(catalog: Path) -> Path:

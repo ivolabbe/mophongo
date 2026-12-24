@@ -254,7 +254,7 @@ def test_mmiri_joins_a_fit_on_the_base_catalog(tmp_path: Path, monkeypatch: pyte
 
 def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fit on a staged catalog (v1.2.0.1 here) gets its columns added to the release catalog."""
+    """A fit on a staged catalog (v1.2.0.3 here) gets its columns added to the release catalog."""
     out = _mmiri(tmp_path, monkeypatch, np.array([50.0, 100.0, 150.0, 250.0, 350.0]), staged=True)
     path = next(out.glob("*_mMIRI_v0.1.fits"))
     assert path.name == "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG_mMIRI_v0.1.fits"
@@ -265,11 +265,11 @@ def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,
 
 @pytest.mark.parametrize("release, staged", [
     ("MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
-     "MINERVA-UDS_n3.0_m3.1_v1.2.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+     "MINERVA-UDS_n3.0_m3.1_v1.2.1.3_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
     ("MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
-     "MINERVA-EGS_n2.0_m2.1_v1.3.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+     "MINERVA-EGS_n2.0_m2.1_v1.3.1.3_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
     ("MINERVA-COSMOS_n3.0_v1.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits",
-     "MINERVA-COSMOS_n3.0_v1.3.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"),
+     "MINERVA-COSMOS_n3.0_v1.3.0.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"),
 ])
 def test_staged_catalog_name_adds_a_version_level(release: str, staged: str) -> None:
     """The staged catalog is the release with one more version level, never a later release number."""

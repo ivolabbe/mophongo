@@ -18,6 +18,10 @@
 
 Defaults and columns that change the numbers a run writes, newest first.
 
+- MINERVA staged catalogs, level `.3`: `tot_cor_cen` is each source's own ratio
+  of the offset and the centered aperture, NaN where the F444W flux or a sum is
+  not positive (was: the median ratio of the aperture class below S/N 10). The
+  same values as level `.2`, now made by `examples/minerva/stage_catalogs.py`.
 - `fit.fit_sky`, on in run configs: one constant sky level per scene, solved
   together with the fluxes (`group_sky` module), instead of subtracting the
   background map. Fluxes rise by about 2 to 3 uJy per source in unWISE W1 and

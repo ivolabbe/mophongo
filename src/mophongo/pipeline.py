@@ -5809,19 +5809,21 @@ class Pipeline:
         if n_bad:
             if col is not None:
                 cause = f"column '{col}' empty or <= 0"
+                fix = (f"fill '{col}' in the catalog (MINERVA's tot_cor_cen is empty on purpose "
+                       "where the F444W flux or an aperture sum is not positive)")
             else:
                 cause = "rebuilt from the Kron columns: " + ", ".join([
                     f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' empty",
                     f"{why['aper_flux']} '{cfg.phot.aper_flux_col}' <= 0 or empty",
                     f"{why['kron_radius']} '{cfg.phot.kron_radius_col}' empty",
                 ])
+                fix = ("set phot.totcor_col to a catalog column with the aperture-to-total "
+                       "(MINERVA: tot_cor_cen of a staged catalog)")
             logger.warning(
                 "totcor_cat: %d of %d sources (%.1f%%) have no aperture-to-total (%s); "
                 "their ap_flux_cat and ap_flux_est3 (the catalog f_<band>) stay unset. "
-                "To fill them, set phot.totcor_col to a catalog column that has one "
-                "for every source (MINERVA: a staged catalog's tot_cor_cen), then "
-                "redo only the photometry: mophongo run <config> phot",
-                n_bad, len(source_cat), 100.0 * n_bad / len(source_cat), cause,
+                "To fill them, %s, then redo only the photometry: mophongo run <config> phot",
+                n_bad, len(source_cat), 100.0 * n_bad / len(source_cat), cause, fix,
             )
         if both:
             ratio = np.array([r / c for r, c in both])

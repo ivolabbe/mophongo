@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `FitConfig.fit_sky` (default off): one constant sky level per scene, solved
+  together with the fluxes, instead of the background map (`group_sky` module).
 - `RunConfig.wht_lo_kind` (`"ivar"` default, or `"rms"`): read `wht_lo` as a
   1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`). MIRI mosaics are now
   weighted with their full noise maps, never the jwst resample WHT extension

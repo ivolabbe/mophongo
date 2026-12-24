@@ -897,6 +897,16 @@ Scenes:
   judge a scene, which raises it to `max(scene_minimum_anchors, 2p)` for a
   `p`-term shift field, so a wider astrometric basis does not need this
   changed with it.
+- `fit_sky` (*bool*, default `False`): fit one constant sky level per scene
+  together with all fluxes ({mod}`mophongo.group_sky`), instead of subtracting
+  the smooth background map of `bg_filter_sigma` (only the median of that map
+  is taken off). For confused images (WISE, IRAC): there the light between the
+  detections comes from faint sources that have templates, and a map measured
+  on it, by mophongo or by the maker of the mosaic, leaves every flux too low
+  by the same amount. Blocks of 8 x 8 native pixels whose residual is off by
+  more than 4 sigma are left out (halos of bright stars, sources without a
+  template). Levels and errors per scene, in image units per native pixel, are
+  in the scene catalog (`sky`, `sky_err`), the map in `<name>_sky.fits`.
 - `generate_scene_catalog` (*bool*, default `False`): write a scene catalog
   (`scene_catalog_<i>.ecsv`) and exit without fitting.
 

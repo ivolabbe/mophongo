@@ -333,6 +333,11 @@ class FitConfig:
     # cases. np.inf disables all three, the behaviour before 2026-08-13.
     scene_max_merge_radius: float = 1500.0
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
+    # Fit one constant sky level per scene together with the fluxes, instead of
+    # subtracting the smooth background map (group_sky.py). For confused images
+    # (WISE, IRAC), where a map measured between the detections contains light
+    # that has templates.
+    fit_sky: bool = False
 
     def __post_init__(self):
         if self.fit_method not in ("lls", "clip", "nnls", "floor"):

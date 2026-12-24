@@ -189,13 +189,15 @@ def _image(path: Path, n: int, scale: float, value: float) -> Path:
 
 
 def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray,
-           phot: dict | None = None, photcfg: str | None = None) -> Path:
+           phot: dict | None = None, photcfg: str | None = None, staged: bool = False) -> Path:
     """Run make_mmiri_catalog.main() for UDS F770W on synthetic inputs; return the output dir.
 
     The band config names the base catalog, which ``sites.find_input`` finds in
     the local tree; the fit table holds the same ids at the positions ``fit_x``.
     ``phot`` goes into the config as ``fit.phot``, ``photcfg`` into the fit
     table as the card a photometry pass writes.
+    With ``staged`` the config names a staged copy (``staged_name``, header
+    ``ORIGFILE``) instead.
     """
     mmc = _import_from(EXAMPLES, "make_minerva_configs")
     mm = _import_from(EXAMPLES / "minerva", "make_mmiri_catalog")
@@ -211,10 +213,18 @@ def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray,
            / "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG.fits")
     cat.parent.mkdir(parents=True)
     base.write(cat)
+    named = cat
+    if staged:
+        named = data / "stage" / "catalogs" / mmc.staged_name(cat.name)
+        named.parent.mkdir(parents=True)
+        copy = base.copy()
+        copy["tot_cor_cen"] = np.ones(5)
+        copy.meta["ORIGFILE"] = cat.name
+        copy.write(named)
     cfgdir.mkdir()
     (cfgdir / "uds_f770w.json").write_text(json.dumps(
         {"name": "uds_f770w", "sci_hi": str(sci_hi), "sci_lo": str(sci_lo), "wht_lo": str(wht_lo),
-         "catalog": str(cat), **({"fit": {"phot": phot}} if phot else {})}))
+         "catalog": str(named), **({"fit": {"phot": phot}} if phot else {})}))
     (tables / "uds_f770w").mkdir(parents=True)
     Table({"id": ids, "x": fit_x, "y": np.full(5, 200.0), "ap_flux_est3_1": 10.0 * ids,
            "ap_err_est3_1": np.ones(5), "flag_astrom_1": np.zeros(5, np.int16)},
@@ -262,6 +272,48 @@ def test_mmiri_totcor_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     fits with totcor_col tot_cor_cen and no phot pass were labelled Kron)."""
     out = _mmiri(tmp_path, monkeypatch, ON_CATALOG, phot=phot, photcfg=photcfg)
     assert fits.getheader(next(out.glob("*_mMIRI_v0.1.fits")), 1)["MIRITOT"] == label
+
+
+def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fit on a staged catalog (v1.2.0.1 here) gets its columns added to the release catalog."""
+    out = _mmiri(tmp_path, monkeypatch, np.array([50.0, 100.0, 150.0, 250.0, 350.0]), staged=True)
+    path = next(out.glob("*_mMIRI_v0.1.fits"))
+    assert path.name == "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG_mMIRI_v0.1.fits"
+    tab = Table.read(path)
+    assert "tot_cor_cen" not in tab.colnames
+    assert tab.meta["MIRIBASE"] == "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"
+
+
+@pytest.mark.parametrize("release, staged", [
+    ("MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
+     "MINERVA-UDS_n3.0_m3.1_v1.2.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+    ("MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
+     "MINERVA-EGS_n2.0_m2.1_v1.3.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+    ("MINERVA-COSMOS_n3.0_v1.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits",
+     "MINERVA-COSMOS_n3.0_v1.3.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"),
+])
+def test_staged_catalog_name_adds_a_version_level(release: str, staged: str) -> None:
+    """The staged catalog is the release with one more version level, never a later release number."""
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    assert mmc.staged_name(release) == staged
+    with pytest.raises(ValueError, match="no release version"):
+        mmc.staged_name(staged)  # four levels: already staged
+
+
+def test_catalog_staged_on_ozstar_counts_as_staged(tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """A staged catalog listed in the fred: manifest is used without a local copy."""
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    staged = tmp_path / "MINERVA-COSMOS_n3.0_v1.3.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"
+    manifest = tmp_path / "fred_catalogs_stage.tsv"
+    monkeypatch.setattr(mmc, "FRED_CATALOGS", manifest)
+    assert not mmc.is_staged(staged)
+    manifest.write_text(f"fred:/fred/oz030/x/data/{staged.name}\t{staged.name}\n")
+    assert mmc.is_staged(staged)
+    staged.write_text("")
+    manifest.unlink()
+    assert mmc.is_staged(staged)
 
 
 # ----------------------------------------------------------- run_bcgsub.sh (F205)

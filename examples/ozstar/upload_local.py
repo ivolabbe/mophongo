@@ -17,7 +17,7 @@ Per config it does two things::
    input. ``ozify.py`` resolves an input from the manifests in this directory
    before it reads arc, so with these in place it rewrites the configs without
    a CADC certificate and without a network.
-2. Uploads every input that is not yet in ``$OZSTAR_BASE/data``. ``campaign.py``
+2. Uploads every input that is not yet in ``$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>``. ``campaign.py``
    and ``submit.py stage`` then find a field short of nothing and submit no
    staging job.
 
@@ -80,30 +80,29 @@ def write_manifest(name: str, inputs: dict[str, Path], out_dir: Path) -> Path:
 
 
 def remote_sizes() -> dict[str, int]:
-    """``basename -> bytes`` of what is already in the shared data directory."""
+    """``basename -> bytes`` of what is already in the shared <field>/mosaics and <field>/catalogs directories."""
     out = submit.ssh(
-        f"find {shlex.quote(ozroot.data_dir())} -maxdepth 1 -type f "
-        "-printf '%s %f\\n' 2>/dev/null", check=False)
+        f"find {shlex.quote(ozroot.minerva_dir())}/*/mosaics {shlex.quote(ozroot.minerva_dir())}/*/catalogs "
+        f"{shlex.quote(ozroot.data_dir())} -type f -printf '%s %f\\n' 2>/dev/null", check=False)
     sizes: dict[str, int] = {}
     for line in out.splitlines():
         size, _, base = line.partition(" ")
-        if size.isdigit() and base and not base.startswith("."):
+        if size.isdigit() and base and not base.startswith(".") and not base.endswith(".gz"):
             sizes[base] = int(size)
     return sizes
 
 
 def remote_md5(bases: list[str]) -> dict[str, str]:
-    """``basename -> md5`` of the named files in the shared data directory."""
+    """``basename -> md5`` of the named files in the shared <field>/mosaics and <field>/catalogs directories."""
     if not bases:
         return {}
     out = submit.ssh(
-        f"cd {shlex.quote(ozroot.data_dir())} && md5sum -- "
-        + " ".join(shlex.quote(b) for b in bases), check=False)
+        "md5sum -- " + " ".join(shlex.quote(ozroot.input_path(b)) for b in bases), check=False)
     digests: dict[str, str] = {}
     for line in out.splitlines():
-        digest, _, base = line.partition("  ")
-        if base:
-            digests[base] = digest
+        digest, _, path = line.partition("  ")
+        if path:
+            digests[Path(path).name] = digest
     return digests
 
 
@@ -117,13 +116,13 @@ def local_md5(path: Path) -> str:
 
 
 def upload_one(path: Path, base: str) -> None:
-    """Stream one file to the data directory, compressed in transit."""
-    data = ozroot.data_dir()
+    """Stream one file to its shared directory (<field>/mosaics or <field>/catalogs), compressed in transit."""
+    final = ozroot.input_path(base)
+    data = str(Path(final).parent)
     tmp = f"{data}/.{base}.upload"
-    final = f"{data}/{base}"
     size = path.stat().st_size
     remote = (
-        f"mkdir -p {shlex.quote(data)} && gunzip -c > {shlex.quote(tmp)} && "
+        f"umask 002 && mkdir -p {shlex.quote(data)} && gunzip -c > {shlex.quote(tmp)} && "
         f'[ "$(stat -c %s {shlex.quote(tmp)})" = "{size}" ] && '
         f"mv {shlex.quote(tmp)} {shlex.quote(final)}"
     )
@@ -160,7 +159,7 @@ def main() -> None:
 
     total = sum(p.stat().st_size for p in wanted.values())
     log.info("%d distinct input(s), %.1f GB, for %s", len(wanted), total / 1e9,
-             ozroot.data_dir())
+             ozroot.minerva_dir())
     have = {} if args.dry_run else remote_sizes()
     # An equal size is not equal content: a FITS file remade on the same grid
     # keeps its byte count. Hash those, and only those, on both ends.

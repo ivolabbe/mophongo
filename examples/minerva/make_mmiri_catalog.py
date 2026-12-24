@@ -59,14 +59,18 @@ def read_config(path: Path) -> dict:
 def base_catalog(configs: dict[str, dict], site: str) -> tuple[Path, bool]:
     """The release catalog the band ``configs`` were fitted on, at ``site``.
 
-    A locally staged copy (``..._mophongo.fits``: the release catalog plus the
-    columns the fit reads) names its release catalog without the suffix.
+    A staged copy (the release catalog plus the columns the fit reads) names its
+    release catalog in the header card ``ORIGFILE``; one staged before
+    2026-12-20 (``..._mophongo.fits``) without the suffix.
     Returns ``(path, has_miri)``.
     """
     names = {Path(c["catalog"]).name.replace("_mophongo.fits", ".fits") for c in configs.values()}
     if len(names) != 1:
         raise SystemExit(f"the band configs name {len(names)} catalogs: {sorted(names)}")
     name = names.pop()
+    orig = fits.getheader(sites.find_input(name, site), 1).get("ORIGFILE")
+    if orig:
+        name = str(orig)
     return sites.find_input(name, site), name.endswith("_wMIRI.fits")
 
 

@@ -7,7 +7,7 @@ machine the data land on and nothing passes through the laptop.
 ``submit.py latest`` drives it::
 
     python submit.py latest              # scan arc from OzStar
-    python submit.py latest --get        # ... then one datamover job per field: arc -> <base>/data
+    python submit.py latest --get        # ... then one datamover job per field: arc -> $OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>
 
 or by hand on the login node::
 

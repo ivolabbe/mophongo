@@ -233,7 +233,7 @@ $P ozify.py ../minerva/uds_f770w.json
 ```
 
 writes two files: `uds_f770w_ozstar.json`, the same config with every input path
-pointed at `$OZSTAR_BASE/data`, and `uds_f770w_stage.tsv`, the list of eight
+pointed at `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>`, and `uds_f770w_stage.tsv`, the list of eight
 files to copy from arc.
 
 The first run of this lists `arc:projects/minerva` to find where those eight
@@ -275,9 +275,9 @@ and decompresses the gzipped ones. About 15 GB per field; UDS takes tens of
 minutes. Files already present are skipped, so the job can be resubmitted after
 a timeout and will resume.
 
-`stage` first lists `$OZSTAR_BASE/data` and submits nothing for a field whose
-inputs are all there, which is the usual case for every run after the first,
-since `data/` sits above the run directory and is shared. Nothing then contacts
+`stage` first lists the shared `$OZSTAR_MINERVA/<field>/{catalogs,mosaics}/<version>` and submits nothing for a
+field whose inputs are all there, which is the usual case for every run after the first,
+since they sit in the group's directory and are shared. Nothing then contacts
 CANFAR, which is why a re-fit works with an expired certificate. The job itself
 makes the same check before reaching for `vcp`.
 

@@ -5,10 +5,10 @@ Two sites, each with its own copy of the inputs:
 * ``local``: the staged tree on this machine (``make_minerva_configs.DATA``,
   one directory per field and release) and the source configs
   ``examples/minerva/<field>_<band>.json``, whose paths point into it;
-* ``ozstar``: the shared data directory of the OzStar tree (``$OZSTAR_BASE/data``,
-  flat by file name, ``ozstar/README.md``) and the run's own configs
+* ``ozstar``: the group's shared MINERVA inputs (``$OZSTAR_MINERVA`` = ``/fred/<project>/data/minerva``:
+  ``<field>/mosaics/`` and ``<field>/catalogs/``, flat by file name, ``ozstar/README.md``) and the run's own configs
   (``$OZSTAR_BASE/$OZSTAR_RUN/config/<field>_<band>_ozstar.json``), whose paths
-  point there. Inside a job, ``$DATA`` and ``$CFGDIR`` say the same.
+  point there. Inside a job, ``$OZSTAR_MINERVA`` and ``$CFGDIR`` say the same.
 
 ``detect`` picks ``ozstar`` when ``/fred`` exists or ``$OZSTAR_BASE`` is set.
 Nothing is copied between the two: a script reads the inputs of the site it
@@ -33,8 +33,8 @@ def detect() -> str:
 
 
 def data_dir() -> Path:
-    """The OzStar data directory: ``$DATA`` in a job, else ``$OZSTAR_BASE/data``."""
-    return Path(os.environ.get("DATA") or ozroot.data_dir())
+    """The shared MINERVA inputs: ``$OZSTAR_MINERVA`` in a job, else ``/fred/<project>/data/minerva``."""
+    return Path(ozroot.minerva_dir())
 
 
 def config_dir() -> Path:
@@ -60,7 +60,7 @@ def local_root() -> Path:
 def find_input(name: str, site: str) -> Path:
     """A staged input by file name: in the OzStar data directory, or anywhere in the local tree."""
     if site == "ozstar":
-        path = data_dir() / name
+        path = Path(ozroot.input_path(name))
         if not path.is_file():
             raise SystemExit(f"{name} is not in {path.parent}: stage it (ozstar/README.md, submit.py stage)")
         return path

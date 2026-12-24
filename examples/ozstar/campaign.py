@@ -155,10 +155,10 @@ def configs_for(fields: list[str] | None, bands: list[str] | None,
 
 
 def psf_names_on_fred() -> list[str]:
-    """Grid filenames already in the run tree's ``PSF/`` directory.
+    """Grid filenames already in the group's PSF directory (``ozroot.psf_dir()``).
 
     The remote listing is the one that counts: the run reads
-    ``<base>/PSF`` on ``/fred``, and a grid built there by an earlier campaign
+    the group's PSF directory on ``/fred``, and a grid built there by an earlier campaign
     is present while the laptop has never held it. Local grids only count when
     ``--push-psf`` is going to ship them, which is where the caller adds them.
 

@@ -492,7 +492,7 @@ def write_default_config(path: str | Path, *, force: bool = False) -> Path:
 
     cfg = RunConfig(**_CONFIG_PLACEHOLDERS)
     data = asdict(cfg)
-    data["fit"] = asdict(FitConfig())
+    data["fit"] = asdict(FitConfig(**cfg.fit))  # with the defaults RunConfig sets itself
 
     header = (
         f"# mophongo default run config, written {date.today()} by\n"

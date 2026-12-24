@@ -1152,6 +1152,7 @@ def generate_scenes(
     max_merge_radius: float = np.inf,
     exclude_stars: bool = False,
     isolate_saturated: bool = True,
+    normal: tuple[sp.csr_matrix, np.ndarray] | None = None,
 ) -> tuple[List["Scene"], np.ndarray]:
     """
     Partition templates into independent Scenes using normal-equation couplings.
@@ -1206,6 +1207,8 @@ def generate_scenes(
         Move saturated/repaired templates into singleton scenes. Their PSF
         wings extend far beyond their segment and would corrupt the flux
         solution of every neighbor caught in the same coupling graph.
+    normal : tuple, optional
+        ``(ATA, ATb)`` of all templates, if the caller has built it already.
 
     Returns
     -------
@@ -1226,7 +1229,7 @@ def generate_scenes(
         weight = np.ones_like(image, dtype=np.float32)
 
     # 1) Normal matrix from templates
-    ATA, ATb, _ = build_normal_tree(list(templates), image, weight)  # csr, (n,), STRtree
+    ATA, ATb = normal or build_normal_tree(list(templates), image, weight)[:2]  # csr, (n,)
 
     # 1b) Saturated templates are held out of the partitioning entirely.
     # A saturated star's wings couple to everything under them, so leaving
@@ -1438,6 +1441,10 @@ class Scene:
     # Verdict of the last robust anchor pass (FitConfig.astrom_robust), an
     # mophongo.astrom_robust.AnchorWeights; None when that pass never ran.
     anchor_report: object | None = None
+    # Sky level fitted with the fluxes and its error, per native pixel of the
+    # band (FitConfig.fit_sky); already subtracted from ``image`` and ``b``.
+    sky: float | None = None
+    sky_err: float | None = None
 
     def __post_init__(self) -> None:
         pass

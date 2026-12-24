@@ -42,6 +42,7 @@
   "trial": null,
   "fitsmap_url": null,
   "fit": {
+    "fit_sky": true,
     "fit_method": "floor",
     "floor_sigma": 1.5,
     "reg_flux": null,

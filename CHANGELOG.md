@@ -18,6 +18,11 @@
 
 Defaults and columns that change the numbers a run writes, newest first.
 
+- `fit.fit_sky`, on in run configs: one constant sky level per scene, solved
+  together with the fluxes (`group_sky` module), instead of subtracting the
+  background map. Fluxes rise by about 2 to 3 uJy per source in unWISE W1 and
+  W2, 0.27 uJy in IRAC1, 0.003 uJy (0.1 sigma) in MIRI F770W. The tracked
+  MINERVA and Abell 2744 configs keep the map (`"fit_sky": false`).
 - `860fe2a` `fit_method = "floor"` (was NNLS): fluxes are bounded at
   `-floor_sigma * err_pred`, `floor_sigma = 1.5`.
 - `533f659` `phot.aperture_ee` 0.70 -> 0.50.

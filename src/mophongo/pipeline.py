@@ -357,7 +357,10 @@ class RunConfig:
     # second field could only ever disagree with the first.
     fitsmap_url: str | None = None
     # --- fitting ----------------------------------------------------------
-    fit: dict[str, Any] = field(default_factory=dict)  # FitConfig kwargs
+    # FitConfig kwargs. One default differs from FitConfig's: ``fit_sky`` is on, so a
+    # run fits its sky per scene. ``"fit_sky": false`` subtracts the smooth background
+    # map of get_bg_and_ivar instead, as every run before 2026-12-24 did.
+    fit: dict[str, Any] = field(default_factory=dict)
     scene_plots: bool = True  # write per-scene diagnostic PNGs
     # Cap on how many of those PNGs get written. A full field solves ~1600
     # scenes, and rendering all of them costs the better part of an hour and
@@ -381,6 +384,7 @@ class RunConfig:
             if unknown:
                 raise ValueError(f"unknown psf config keys: {sorted(unknown)}")
             self.psf = PsfConfig(**self.psf)
+        self.fit = {"fit_sky": True, **self.fit}
         # Check the fit block now: it is first used at the end of load_data,
         # after the PSF maps, the kernels and the mosaic reads of a run.
         _FitConfig(**self.fit)
@@ -1764,6 +1768,10 @@ class Pipeline:
     @property
     def f_templates(self) -> Path:
         return self.out_dir / f"{self.run_config.name}_templates.fits"
+
+    @property
+    def f_sky(self) -> Path:
+        return self.out_dir / f"{self.run_config.name}_sky.fits"
 
     @property
     def scenes(self):
@@ -3176,6 +3184,13 @@ class Pipeline:
                 label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}"
                       f"{' (1/rms^2)' if cfg.wht_lo_kind == 'rms' else ''}",
             )
+            sky_start = 0.0
+            if cfg.fit["fit_sky"]:
+                # the fit finds the sky per scene (group_sky.py): take off one
+                # constant only, so that the grouping starts near zero sky
+                sky_start = float(np.median(bg[bg != 0])) if np.any(bg) else 0.0
+                bg[bg != 0] = sky_start
+                logger.info("fit_sky: background map not subtracted, only its median %.4g", sky_start)
             # Background subtraction and the non-finite guard, over the trial box
             # only. Whole-array arithmetic here would touch every page and fault
             # the mosaic that was deliberately not read back into memory; outside
@@ -3226,6 +3241,7 @@ class Pipeline:
             wcs=[wcs_hi, wcs_lo],
             config=_FitConfig(**cfg.fit),
         )
+        self.sky_start = sky_start
         # __init__ resets the trial boxes; they describe the data just loaded,
         # so restore them for the repair provenance and the detection-band ivar
         self.trial_box_hi, self.trial_box_lo = box_hi, box_lo
@@ -3472,6 +3488,9 @@ class Pipeline:
                    "sigma_shift", "shift_rms", "astrom_floor", "chi2_dof",
                    "flag_astrom"],
         )
+        if any(s.sky is not None for s in self.scenes):  # FitConfig.fit_sky
+            table["sky"] = [s.sky for s in self.scenes]
+            table["sky_err"] = [s.sky_err for s in self.scenes]
         # No viewer, no column: a guessed URL is worse than none, since the
         # fields do not agree on whether the release is part of the path.
         viewer = (cfg.fitsmap_url or "") if cfg is not None else ""
@@ -4070,6 +4089,8 @@ class Pipeline:
                     overwrite=True,
                 )
             self.table.write(self.f_fit_table, overwrite=True)
+            if getattr(self, "group_sky", None) is not None:
+                self.group_sky.write(self.f_sky)
 
             # per-template fit state: everything the solve produced that a
             # rebuild cannot re-derive (component amplitudes, astrometric
@@ -4651,6 +4672,13 @@ class Pipeline:
                 f"{self.f_fit_table.name} and {self.f_residual.name} — run() "
                 "and write_outputs() first"
             )
+        if self.images is None and self.run_config.fit["fit_sky"] and not self.f_sky.exists():
+            # fits before 2026-12-24 had no such option and left no sky file
+            logger.warning(
+                "no %s: this fit subtracted the background map, so the same is done "
+                'here (as with "fit_sky": false)', self.f_sky.name,
+            )
+            self.run_config.fit["fit_sky"] = False
         # data first: load_data() finishes construction via __init__, which
         # resets the product lists that load_outputs() fills
         if self.images is None:
@@ -4711,6 +4739,13 @@ class Pipeline:
             Templates.predicted_errors(templates, weights_i)
             self.all_templates = [templates]
             self.write_stamps(ifilt=ifilt)
+
+        if config.fit_sky:
+            from .group_sky import read_sky_map
+
+            # the residual was made with the fitted sky subtracted
+            self.group_sky = read_sky_map(self.f_sky)
+            self.group_sky.subtract_from(self.images[ifilt])
 
         if self.images[ifilt].shape != residual.shape:
             raise ValueError(
@@ -6362,6 +6397,35 @@ class Pipeline:
         logger.info("Pipeline (templates) memory: %.1f GB", memory())
         return templates
 
+    def _subtract_group_sky(
+        self, ifilt: int, templates: list[Template], labels: np.ndarray,
+        scenes: list[Scene], weight: np.ndarray, normal: tuple,
+    ) -> None:
+        """Fit one sky level per scene and subtract it from the band's image and normal equations."""
+        from .group_sky import fit_group_sky
+
+        # blocks of 8 native pixels, as get_bg_and_ivar uses by default
+        upsampled = self.config.multi_resolution_method == "upsample"
+        k = self.fit_bin_factors[-1] if upsampled else 1
+        sky, db = fit_group_sky(templates, labels, self.images[ifilt], weight, normal, 8 * k)
+        if k == 1:
+            self.images[ifilt] = self.images[ifilt].copy()  # may be the caller's array
+        sky.subtract_from(self.images[ifilt])
+        # per native pixel, with the constant that load_data took off before
+        level, err = sky.level * k**2 + getattr(self, "sky_start", 0.0), sky.err * k**2
+        logger.info(
+            "[Scenes] sky fitted with the fluxes, one level per scene (%d): median %.4g, "
+            "range %.4g to %.4g, median error %.2g per native pixel; %.0f%% of the sky "
+            "blocks left out (light without a template)",
+            level.size, np.median(level), level.min(), level.max(), np.nanmedian(err),
+            100.0 * sky.left_out,
+        )
+        for s in scenes:
+            i = int(np.searchsorted(sky.ids, s.id))
+            s.b = s.b - db[labels == s.id]
+            s.sky, s.sky_err = float(level[i]), float(err[i])
+        self.group_sky = sky
+
     def _convolved_templates(
         self, ifilt: int, config: _FitConfig
     ) -> tuple[list[Template], np.ndarray | None]:
@@ -6580,6 +6644,14 @@ class Pipeline:
                     "is the only fitting path"
                 )
             templates_scene = templates
+            normal = None
+            if config.fit_sky:
+                from .scene_fitter import build_normal
+
+                if weights_i is None:
+                    weights_i = np.ones(images[ifilt].shape, dtype=np.float32)
+                with self._phase("sky per scene"):
+                    normal = build_normal(templates, images[ifilt], weights_i)[:2]
             with self._phase("generate scenes"):
               scenes, labels = generate_scenes(
                 templates_scene,
@@ -6592,7 +6664,11 @@ class Pipeline:
                 minimum_bright=int(config.scene_minimum_anchors),
                 max_merge_radius=float(getattr(config, "scene_max_merge_radius", np.inf)),
                 exclude_stars=bool(config.astrom_exclude_stars),
+                normal=normal,
             )
+            if config.fit_sky:
+                with self._phase("sky per scene"):
+                    self._subtract_group_sky(ifilt, templates, labels, scenes, weights_i, normal)
             # Assume each scene has .ra and .dec attributes (center coordinates)
             # Compute RA/Dec for each scene center using WCS
             if config.generate_scene_catalog:

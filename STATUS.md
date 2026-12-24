@@ -3,6 +3,15 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] Sky per scene, solved with the fluxes (branch `feat/group-sky`, 2026-12-24; Ivo: "i like the adding sky terms",
+  "pre-processing will not be needed anymore"). `group_sky.py`, `fit.fit_sky`: on in run configs, off in a bare
+  `FitConfig` and in the tracked MINERVA and Abell 2744 configs. Fits without `<name>_sky.fits` are restored with
+  the background map.
+  * Zero-flux sources at random positions, median in uJy, map -> `fit_sky`: W1 -2.4, -3.2 -> -0.2, -0.3 (COSMOS t015,
+    t095); W2 -2.4, -2.3 -> -0.6, -0.3; IRAC1 -0.273 -> +0.008; F770W UDS -0.003 -> +0.001, A2744 +0.003 -> +0.002;
+    F1800W A2744 +0.002 -> +0.025 +- 0.014.
+  * Tried and left out: a tie between neighboring scenes, node grids every 45" and 90" (no gain beyond the noise).
+  * Pre-processing left in a config run: one weight scale per image (`get_bg_and_ivar`), saturation repair.
 - [ ] Template S/N cut and raw aperture flux; LW template image from onecat (branch `feat/model-select`, worktree
   `wt/feat-model-select`, 2026-12-16; Ivo: "let's just set a min SNR = 5 on the template image", "for now, and
   simple, we can simply do a LW 277+356+444 stack (psf matched)", "use onecat to make the 277+356+444 ... template

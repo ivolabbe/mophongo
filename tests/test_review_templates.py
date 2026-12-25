@@ -222,6 +222,27 @@ def test_convolve_templates_on_an_empty_list_names_the_likely_causes() -> None:
 
 
 # ---------------------------------------------------------------------------
+# F097: the cutout holds the whole segment
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fx", [-0.5, -0.3, 0.0, 0.3, 0.5])
+@pytest.mark.parametrize("fy", [-0.5, -0.3, 0.0, 0.3, 0.5])
+def test_template_cutout_holds_the_whole_segment(fx: float, fy: float) -> None:
+    """Every segment pixel is in the template at any sub-pixel position and off-center segment.
+
+    A position above the pixel center dropped the lowest row and column of a segment that
+    reaches farther down (left) than up (right).
+    """
+    for dy, dx in ((0, 0), (-9, 0), (0, -9), (9, 9)):
+        segmap = np.zeros((80, 80), np.int32)
+        segmap[25 + min(dy, 0) : 56 + max(dy, 0), 25 + min(dx, 0) : 56 + max(dx, 0)] = 1
+        tmpls = Templates()
+        tmpls.extract_templates(np.ones((80, 80)), segmap, [(40.0 + fx, 40.0 + fy)])
+        assert np.count_nonzero(tmpls.templates[0].data) == np.count_nonzero(segmap), (dy, dx)
+
+
+# ---------------------------------------------------------------------------
 # F008: names that no function can resolve
 # ---------------------------------------------------------------------------
 

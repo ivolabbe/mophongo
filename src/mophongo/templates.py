@@ -1854,9 +1854,11 @@ class Templates:
             bbox = seg_bbox[int(np.searchsorted(seg_labels, label))]
 
             # Make bbox symmetric around the center to ensure proper centering
-            # enfore minimum size
-            height = max(y - bbox.iymin, bbox.iymax - y, min_size // 2) * 2
-            width = max(x - bbox.ixmin, bbox.ixmax - x, min_size // 2) * 2
+            # enfore minimum size. Both extents count the center pixel (iymax is
+            # exclusive): Cutout2D starts at ceil(pos - size / 2), one pixel
+            # higher when the position is above the pixel center.
+            height = max(y - bbox.iymin + 1, bbox.iymax - y, min_size // 2) * 2
+            width = max(x - bbox.ixmin + 1, bbox.ixmax - x, min_size // 2) * 2
             sized.append((pos, int(label), height, width))
 
         if n_uncovered:

@@ -1492,7 +1492,7 @@ class Scene:
         is false or ``fit_astrometry_niter <= 0``) or the joint flux+shift
         system. Results are stored on the scene (``solution``, ``shifts``)
         and on each template (``tmpl.flux``, ``tmpl.err``,
-        ``tmpl.is_bright``).
+        ``tmpl.is_bright``, ``tmpl.at_bound``).
 
         After a joint solve the fitted shift field is always evaluated at
         each template position, scaled by ``config.astrom_damping``, and
@@ -1678,10 +1678,15 @@ class Scene:
         self.solution = sol
 
         #        self.flux, self.err, self.info = sol.flux, sol.err, sol.shifts, sol.info
-        for tmpl, flux, err, bright in zip(self.templates, sol.flux, sol.err, self.is_bright):
+        # "lls" has no bound, so its info has no such key
+        at_bound = sol.info.get("at_bound", np.zeros(len(self.templates), dtype=bool))
+        for tmpl, flux, err, bright, held in zip(
+            self.templates, sol.flux, sol.err, self.is_bright, at_bound
+        ):
             tmpl.flux = flux
             tmpl.err = err
             tmpl.is_bright = bright
+            tmpl.at_bound = bool(held)
 
         return sol.flux, sol.err, sol.shifts, sol.info
 

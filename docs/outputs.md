@@ -75,13 +75,17 @@ copied through.
   variables for conditioning, then unwhitened), so it includes the
   covariance penalty from overlapping neighbors. When a scene also solves for
   astrometric shifts, the shift block is marginalized out through its Schur
-  complement first.
+  complement first. For a flux held at the lower bound of the solve
+  (`flag_bound_<i>` = 1) it is the error of the unconstrained solution, not a
+  1-sigma interval.
 
 `err_pred_<i>`
 : Predicted uncertainty ignoring template covariance,
   `1 / sqrt(sum(w * T^2))` over the template footprint with `w` the inverse
   variance ({meth}`mophongo.templates.Templates.predicted_errors`). Comparing
   `err_<i>` to `err_pred_<i>` measures how much blending inflates the error.
+  It is infinite for a fitted template with no pixel on positive weight; the
+  flux and error columns of that source are then `bad_value` (NaN).
 
 `throughput_<i>`
 : Filter-level PSF throughput: the mean finite-support stamp sum of the
@@ -152,6 +156,14 @@ copied through.
   convergence verdict of every scene in `astrom_converged`. `miri_flag` bit 1
   therefore marks every scene whose shift was not freely fitted and
   converged: `flag_astrom` `-1`, `1` or `2`.
+
+`flag_bound_<i>`
+: `1` where the solve held the flux at its lower bound: `-floor_sigma *
+  err_pred_<i>` for the default `fit_method = "floor"`, zero for `"nnls"` and
+  `"clip"`. `0` for a free flux, `-1` for sources with no template. The value
+  of `flux_<i>` is then the bound, not a measurement: the data prefer a lower
+  value. Stacks and depth estimates from the negative tail must treat these rows
+  as limits. `"lls"` has no bound and writes `0`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from

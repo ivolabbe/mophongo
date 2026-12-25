@@ -28,6 +28,19 @@ def _positive_diagonal_scale(matrix: sp.spmatrix) -> float:
     return float(np.median(positive))
 
 
+def _spsolve(A: sp.spmatrix, b: np.ndarray) -> np.ndarray:
+    """``spsolve``; a singular matrix gets its minimum-norm solution, with a warning."""
+    x = spsolve(A, b)
+    if np.all(np.isfinite(x)) or not (np.all(np.isfinite(b)) and np.all(np.isfinite(A.data))):
+        return x
+    logger.warning(
+        "singular normal matrix (%d parameters), for example two identical templates "
+        "without a ridge (reg_flux = 0): taking the minimum-norm solution",
+        A.shape[0],
+    )
+    return np.linalg.lstsq(A.toarray(), b, rcond=None)[0]
+
+
 def _finite_nonnegative(value: float, default: float = 0.0) -> float:
     """Return a finite non-negative scalar, falling back for invalid input."""
     try:
@@ -413,7 +426,7 @@ class SceneFitter:
         A_w = Dinv @ A @ Dinv
         b_w = Dinv @ b
 
-        x_w = spsolve(A_w, b_w)
+        x_w = _spsolve(A_w, b_w)
         x = x_w / d
         err = SceneFitter._flux_errors(A_w) / d if errors else np.full_like(x, np.nan)
         info: dict = {"solver": "spsolve", "flux_uncon": x.copy()}
@@ -472,7 +485,7 @@ class SceneFitter:
         na = A.shape[0]
         nb = rhs.size - na
 
-        sol = spsolve(K, rhs)
+        sol = _spsolve(K, rhs)
         xw_uncon = sol[:na]
 
         solver = "spsolve"
@@ -588,22 +601,35 @@ class SceneFitter:
         ``csc_matrix`` + ``splu`` factorises a dense matrix as though it were
         sparse: for a 1718-template scene, 118 MB and n back-solves (5.1
         Gflop) against 47 MB and one LAPACK inversion (1.7 Gflop).
+
+        A parameter that the data do not constrain gets NaN and a warning: all
+        of them for a singular ``A``, those with a non-positive inverse
+        diagonal for an indefinite one.
         """
         n = A.shape[0]
-        if not sp.issparse(A):
-            # dense in, dense out: converting to csc here would only add the
-            # index arrays of an n^2-nonzero matrix on top of the values
-            return np.sqrt(np.maximum(np.diag(np.linalg.inv(np.asarray(A))), 1e-12))
-        if n <= dense_threshold:
-            M = A.toarray()
-            diag = np.diag(np.linalg.inv(M))
-        else:
-            Acsc = A.tocsc() if sp.issparse(A) else sp.csc_matrix(A)
-            factor = splu(Acsc)
-            diag = np.empty(n)
-            e = np.zeros(n)
-            for i in range(n):
-                e[i] = 1.0
-                diag[i] = factor.solve(e)[i]
-                e[i] = 0.0
-        return np.sqrt(np.maximum(diag, 1e-12))
+        try:
+            if not sp.issparse(A):
+                # dense in, dense out: converting to csc here would only add the
+                # index arrays of an n^2-nonzero matrix on top of the values
+                diag = np.diag(np.linalg.inv(np.asarray(A)))
+            elif n <= dense_threshold:
+                diag = np.diag(np.linalg.inv(A.toarray()))
+            else:
+                Acsc = A.tocsc() if sp.issparse(A) else sp.csc_matrix(A)
+                factor = splu(Acsc)
+                diag = np.empty(n)
+                e = np.zeros(n)
+                for i in range(n):
+                    e[i] = 1.0
+                    diag[i] = factor.solve(e)[i]
+                    e[i] = 0.0
+        except (np.linalg.LinAlgError, RuntimeError) as exc:
+            logger.warning("no flux errors for a scene of %d templates: %s", n, exc)
+            return np.full(n, np.nan)
+        valid = diag > 0
+        if not valid.all():
+            logger.warning(
+                "no flux error for %d of %d templates in a scene: the normal matrix is not "
+                "positive definite", int((~valid).sum()), n,
+            )
+        return np.sqrt(np.where(valid, diag, np.nan))

@@ -5293,8 +5293,12 @@ class Pipeline:
             row = row_of.get(int(pid))
             if row is None:
                 continue
-            cat[f"flux_{idx}_total"][row] = total
-            cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
+            # a template without weight has no flux: as in _update_catalog_with_fluxes
+            measured = not np.isinf(var_pred_total[pid])
+            cat[f"flux_{idx}_total"][row] = total if measured else self.config.bad_value
+            cat[f"err_{idx}_total"][row] = (
+                np.sqrt(var_total[pid]) if measured else self.config.bad_value
+            )
             cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
             cat[f"throughput_{idx}"][row] = throughput
         if n_fallback:
@@ -5897,6 +5901,8 @@ class Pipeline:
         # int16, not int8: astropy writes an int8 column as a FITS logical,
         # and -1 comes back as True.
         cat[f"flag_astrom_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
+        # 1 where the solve held the flux at its lower bound (FitConfig.fit_method)
+        cat[f"flag_bound_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
         # Anchor weight from FitConfig.astrom_robust: 1.0 when the pass is off,
         # declined, or found nothing to downweight; 0.0 for a rejected anchor.
         # Always written, so an A/B pair of runs differs in the column values
@@ -5936,6 +5942,7 @@ class Pipeline:
         # minimum rather than a mean, because the question the column answers
         # is whether any part of this source was thrown out of the shift fit.
         astrom_w_of_parent: dict[int, float] = {}
+        bound_of_parent: dict[int, bool] = {}
         for k, (tmpl, pid, fl, er, ep) in enumerate(
             zip(templates, parent_ids, fluxes, errs, err_pred)
         ):
@@ -5945,6 +5952,9 @@ class Pipeline:
                 scene_of_parent.setdefault(pid, int(scene_ids[k]))
             aw = float(getattr(tmpl, "astrom_weight", 1.0))
             astrom_w_of_parent[pid] = min(astrom_w_of_parent.get(pid, 1.0), aw)
+            bound_of_parent[pid] = bound_of_parent.get(pid, False) or bool(
+                getattr(tmpl, "at_bound", False)
+            )
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
@@ -5980,22 +5990,35 @@ class Pipeline:
                     idx, n_fallback, arr.size, idx, throughput,
                 )
 
+        n_no_weight = 0
         for pid, fl in flux_sum.items():
             ci = id_to_index.get(pid)
             if ci is None:
                 continue
-            cat[f"flux_{idx}"][ci] = fl
-            cat[f"err_{idx}"][ci] = err_sum[pid]
+            if np.isinf(err_pred_sum[pid]):
+                # No pixel with weight: the ridge alone set the solver's flux
+                # (0) and its error, so both stay at bad_value.
+                n_no_weight += 1
+            else:
+                cat[f"flux_{idx}"][ci] = fl
+                cat[f"err_{idx}"][ci] = err_sum[pid]
+                cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
+                cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}"][ci] = err_pred_sum[pid]
-            cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
-            cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}_total"][ci] = err_pred_total_sum[pid]
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
+            cat[f"flag_bound_{idx}"][ci] = int(bound_of_parent[pid])
             sid = scene_of_parent.get(pid, -1)
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:
                 cat[f"flag_astrom_{idx}"][ci] = scene_flags.get(sid, -1)
+        if n_no_weight:
+            logger.warning(
+                "filter %d: %d of %d fitted sources have no pixel with weight under "
+                "their template; flux_%d and err_%d are not set for them",
+                idx, n_no_weight, len(flux_sum), idx, idx,
+            )
 
     # ------------------------------------------------------------------
     # template build scheme (extend_mode) resolution

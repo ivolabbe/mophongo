@@ -496,6 +496,7 @@ class Template(Cutout2D):
         self.flux = 0.0
         self.err = 0.0
         self.err_pred = 0.0  # predicted error from weight map and profile
+        self.at_bound = False  # flux held at the lower bound of the solve
         self.wnorm = 0.0  # weighted norm of the template d * w * d
 
         # build/extension provenance
@@ -583,7 +584,7 @@ class Template(Cutout2D):
         "id", "id_parent", "id_scene", "name", "flag",
         "deblend_parent_label", "deblend_nchildren", "is_star", "sat_group",
         "ee_psf_lo", "ee_tmpl", "template_norm",
-        "flux", "err", "err_pred", "wnorm",
+        "flux", "err", "err_pred", "at_bound", "wnorm",
         "extension_mode", "extension_skip_reason", "extension_psf_sum",
         "extension_psf_throughput", "extension_core_sum",
         "extension_pre_norm_sum", "extension_filled_sum",

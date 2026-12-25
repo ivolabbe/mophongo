@@ -185,3 +185,38 @@ def test_the_bad_fit_guard_judges_the_pedestal_model(tmp_path: Path) -> None:
     assert res["fits"]["ok"].tolist() == [True]
     assert res["fits"]["fit_mode"].tolist() == ["donut+pedestal"]
     assert res["fits"]["amplitude"][0] == pytest.approx(STAR, rel=0.02)
+
+
+def test_all_fragments_of_a_hole_are_filled(tmp_path: Path) -> None:
+    """F180: a core split by valid pixels is one hole id, but only the fragment at its
+    centroid was filled; the rest stayed without data in a star reported as 'ok'.
+    """
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    truth = STAR * _psf_at(dpsf, C, C)
+    hole = _radius() <= 4
+    hole[C + 1] = False  # a row with data splits the core
+    sci, wht = _images(truth, hole)
+
+    res = _repair(sci, wht, dpsf)
+
+    assert res["fits"]["ok"].tolist() == [True]
+    assert (res["wht"][hole] > 0).all()
+    np.testing.assert_allclose(res["sci"][hole], truth[hole], rtol=0.01)
+
+
+def test_the_edge_of_the_field_is_not_a_fragment(tmp_path: Path) -> None:
+    """F180: zero weight outside the field that reaches into the box of a hole stays empty."""
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    truth = STAR * _psf_at(dpsf, C, C)
+    yy, xx = np.indices((SIZE, SIZE))
+    hole = _radius() <= 5
+    outside = yy + xx < 2 * C - 8  # a diagonal field edge through a corner of the box
+    assert outside[C - 5, C - 5] and not (outside & hole).any()
+    sci, wht = _images(truth, hole | outside)
+
+    res = _repair(sci, wht, dpsf)
+
+    row = res["fits"][np.argmin(np.hypot(res["fits"]["xc"] - C, res["fits"]["yc"] - C))]
+    assert row["ok"] and (res["wht"][hole] > 0).all()
+    ring = _radius() <= 5 + 2 * np.sqrt(2)  # the dilated hole may reach over the edge
+    assert (res["wht"][outside & ~ring] == 0).all()

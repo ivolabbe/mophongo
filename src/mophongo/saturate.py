@@ -782,10 +782,9 @@ def repair_saturated_holes(
         hole_mask_cut = hole_mask_full[sly, slx]
         # In subtract mode the cutout is large (~750 px) and likely
         # contains many unrelated wht=0 pixels (other saturated stars,
-        # CRs, chip edges). Keep only the connected component of the
-        # source's own hole — otherwise the dilation buffer ends up
-        # sampling pixels far from the source and buffer_snr is biased
-        # toward sky.
+        # CRs, chip edges). Keep only the source's own hole — otherwise
+        # the dilation buffer ends up sampling pixels far from the source
+        # and buffer_snr is biased toward sky.
         if hole_mask_cut.any():
             cy_idx = int(round(yc0 - sly.start))
             cx_idx = int(round(xc0 - slx.start))
@@ -802,7 +801,15 @@ def repair_saturated_holes(
                     j = int(np.argmin(d2))
                     center_lbl = int(lbl[ys[j], xs[j]])
             if center_lbl > 0:
-                hole_mask_cut = (lbl == center_lbl)
+                own = (lbl == center_lbl)
+                # plus the other fragments of this hole id (merge_radius): they lie
+                # inside its box; what sticks out is another hole or the field edge
+                if "xmin" in holes.colnames:
+                    box = np.zeros_like(own)
+                    box[max(int(row["ymin"]) - sly.start, 0):max(int(row["ymax"]) - sly.start + 1, 0),
+                        max(int(row["xmin"]) - slx.start, 0):max(int(row["xmax"]) - slx.start + 1, 0)] = True
+                    own |= np.isin(lbl, np.setdiff1d(lbl[box], np.append(lbl[~box], 0)))
+                hole_mask_cut = own
             else:
                 hole_mask_cut = np.zeros_like(hole_mask_cut)
         # Dilate the wht=0 mask: the repair region and the inner boundary

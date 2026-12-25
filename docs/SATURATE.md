@@ -70,9 +70,10 @@ For each detected hole:
 
 1. **Cutout** sized for the donut (repair) or to the large-PSF FOV
    (subtract), clipped to image bounds.
-2. **Restrict the hole** to its connected component containing the source
-   centre — large cutouts contain many unrelated wht=0 pixels (CRs,
-   neighbouring stars, chip edges) that would otherwise pollute the fit.
+2. **Restrict the hole** to the connected component at the source centre
+   plus the other fragments with the same hole id (`merge_radius`) — large
+   cutouts contain many unrelated wht=0 pixels (CRs, neighbouring stars,
+   chip edges) that would otherwise pollute the fit.
 3. **Dilate** by `hole_dilate=2` pixels → `dilated_mask`; the
    2-px-thick annulus `dilated_mask & ~hole_mask` is the *buffer ring*.
 4. **Saturation pre-filter**: median (data − sky) over the buffer ring,

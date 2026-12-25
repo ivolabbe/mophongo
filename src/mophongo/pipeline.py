@@ -1804,6 +1804,9 @@ class Pipeline:
         # passes (background/ivar, saturation repair).
         self.trial_box_hi: tuple[int, int, int, int] | None = None
         self.trial_box_lo: tuple[int, int, int, int] | None = None
+        # band -> bin factor of its native grid, once image, weight and WCS of
+        # the band are on the reference grid (_bin_factor)
+        self._upsampled: dict[int, int] = {}
         self.fit: list[np.ndarray] = []
         self.astro: list[np.ndarray] = []
         #        self.templates: list[np.ndarray] = []
@@ -2148,9 +2151,8 @@ class Pipeline:
 
         ``_convolved_templates`` is not idempotent: on the upsample path it
         rebinds ``images[ifilt]`` and ``wcs[ifilt]`` to their reference-grid
-        versions and appends to ``fit_bin_factors``. Calling it twice in a
-        session would upsample an already-upsampled image, silently and
-        wrongly, so everything it touches is snapshotted and put back.
+        versions, and it appends to ``fit_bin_factors``, so everything it
+        touches is snapshotted and put back.
         """
         from .scene import Scene, _bbox_union
         from .scene_fitter import SceneFitter
@@ -2168,6 +2170,7 @@ class Pipeline:
             # templates, and the native scale read off the rebound WCS
             "templates": getattr(self, "templates", None),
             "native_pscales": dict(getattr(self, "native_pscales", {})),
+            "_upsampled": dict(self._upsampled),
         }
         try:
             cat_ids = np.asarray(self.catalog["id"], int)
@@ -2224,6 +2227,7 @@ class Pipeline:
                 self.weights = snapshot["weights"]
             self.fit_bin_factors = snapshot["fit_bin_factors"]
             self.native_pscales = snapshot["native_pscales"]
+            self._upsampled = snapshot["_upsampled"]
             for key in ("tmpls", "templates_extracted", "templates_extended",
                         "extend_mode", "templates"):
                 if snapshot[key] is not None:
@@ -4964,9 +4968,9 @@ class Pipeline:
         config = self.config
         # replicate run()'s pre-fit grid transform so shapes and coordinates
         # match the templates the stamps were written from
-        k = bin_factor_from_wcs(self.wcs[0], self.wcs[ifilt]) if self.wcs is not None else 1
-        self.fit_bin_factors.append(int(k))
-        if k > 1 and config.multi_resolution_method == "upsample":
+        k = self._bin_factor(ifilt, config)
+        self.fit_bin_factors.append(k)
+        if k > 1 and config.multi_resolution_method == "upsample" and ifilt not in self._upsampled:
             logger.info("upsampling %s by factor %d", self._band_label(ifilt), k)
             # The weight goes with the image, or the restored instance carries
             # a native-grid weight beside a reference-grid image while
@@ -4979,6 +4983,7 @@ class Pipeline:
             if self.weights is not None:
                 self.weights[ifilt] = w_i
             self.wcs[ifilt] = self.wcs[0]
+            self._upsampled[ifilt] = k
 
         shape_hi = self.images[0].shape
         shape_lo = self.images[ifilt].shape
@@ -7181,6 +7186,28 @@ class Pipeline:
             s.sky, s.sky_err = float(level[i]), float(err[i])
         self.group_sky = sky
 
+    def _bin_factor(self, ifilt: int, config: _FitConfig) -> int:
+        """Reference pixels per native pixel of band ``ifilt``, on a side.
+
+        The upsample path puts the band on the reference grid once and rebinds
+        its WCS, so later calls (a second :meth:`run`, a scene refit) cannot
+        read the factor from the WCS; it is remembered instead. The templates
+        still need the projection onto the native pixels then.
+
+        Raises:
+            ValueError: "downsample" is asked for a band that is no longer on
+                its native grid.
+        """
+        if ifilt in self._upsampled:
+            if config.multi_resolution_method != "upsample":
+                raise ValueError(
+                    f"band {ifilt} is already on the reference grid, so "
+                    f"multi_resolution_method={config.multi_resolution_method!r} "
+                    "needs a fresh Pipeline"
+                )
+            return self._upsampled[ifilt]
+        return int(bin_factor_from_wcs(self.wcs[0], self.wcs[ifilt])) if self.wcs is not None else 1
+
     def _convolved_templates(
         self, ifilt: int, config: _FitConfig
     ) -> tuple[list[Template], np.ndarray | None]:
@@ -7203,19 +7230,21 @@ class Pipeline:
             if isinstance(kernel, PSFRegionMap):
                 logger.info("using kernel lookup table %s", kernel.name)
 
-            k = bin_factor_from_wcs(wcs[0], wcs[ifilt]) if wcs is not None else 1
-            self.fit_bin_factors.append(int(k))
+            k = self._bin_factor(ifilt, config)
+            self.fit_bin_factors.append(k)
+            native = ifilt not in self._upsampled
 
             # Native lo-band pixel scale, recorded before the upsample path
             # rebinds wcs[ifilt] to the reference WCS: PSFSZ/RCIRC of PSF stamps
             # that do not record their own scale use it (_record_psf_ee).
             if not hasattr(self, "native_pscales"):
                 self.native_pscales: dict[int, float | None] = {}
-            self.native_pscales[ifilt] = self._pixel_scale_arcsec(
-                wcs[ifilt] if wcs is not None else None
-            )
+            if native:
+                self.native_pscales[ifilt] = self._pixel_scale_arcsec(
+                    wcs[ifilt] if wcs is not None else None
+                )
 
-            if k > 1:
+            if k > 1 and native:
                 if config.multi_resolution_method == "upsample":
                     logger.info("upsampling %s by factor %d", self._band_label(ifilt), k)
                     images[ifilt], weights_i = _upsample_boxed(
@@ -7229,8 +7258,8 @@ class Pipeline:
                     # image. The upsampled weight used to live only in this local,
                     # so afterwards images[ifilt] was on the reference grid while
                     # weights[ifilt] was still native -- and `wcs[ifilt] = wcs[0]`
-                    # above erases the evidence, because the next call computes
-                    # k = 1 and upsamples neither. A second pass over the same band
+                    # above erased the evidence, because the next call upsampled
+                    # neither. A second pass over the same band
                     # (`_solve_frozen_scene`, or any refit) then indexed a native
                     # weight map with reference-grid slices. Numpy clips
                     # out-of-range slices rather than raising, so that read
@@ -7239,6 +7268,7 @@ class Pipeline:
                     # was masked over valid pixels.
                     if weights is not None:
                         weights[ifilt] = weights_i
+                    self._upsampled[ifilt] = k
                 else:
                     logger.info("downsampling templates and kernels by factor %d", k)
                     tmpls_lo = Templates()

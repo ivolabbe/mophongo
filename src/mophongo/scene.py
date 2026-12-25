@@ -1445,6 +1445,9 @@ class Scene:
     # band (FitConfig.fit_sky); already subtracted from ``image`` and ``b``.
     sky: float | None = None
     sky_err: float | None = None
+    # Root of the covariance of ``b`` from the errors of the sky levels
+    # (GroupSky.atb_root), which :meth:`solve` adds to the flux errors.
+    sky_root: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         pass
@@ -1532,6 +1535,8 @@ class Scene:
         )
         if sat_scene:
             self.is_bright = np.ones(len(self.templates), dtype=bool)
+
+        kwargs.setdefault("sky_root", self.sky_root)
 
         # flux-only path
         if (not cfg.fit_astrometry_joint) or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0:

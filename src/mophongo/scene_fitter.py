@@ -156,6 +156,7 @@ class SceneFitter:
         bB: np.ndarray | None = None,
         config: Optional[FitConfig] = None,
         errors: bool = True,
+        sky_root: np.ndarray | None = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray | None, int]:
         """Solve ``A x = b`` with optional shift block.
 
@@ -184,6 +185,11 @@ class SceneFitter:
             of a few hundred members is most of the solve. Pass False where
             only the fluxes are wanted -- the seed of an intermediate residual,
             say -- and ``err`` comes back all-NaN rather than silently zero.
+        sky_root
+            For a ``b`` from which a fitted sky was subtracted: ``K @ K.T`` is the
+            covariance of ``b`` from the error of the sky levels. The levels
+            were solved with all fluxes free, so their errors are independent
+            of the flux errors at fixed sky, and the two add in quadrature.
         Returns
         -------
         SimpleNamespace
@@ -217,6 +223,8 @@ class SceneFitter:
         else:
             flux, err, info = SceneFitter.solve_flux(Areg, b, config, errors=errors)
             shifts, shift_cov = None, None
+        if errors and sky_root is not None:
+            err = np.hypot(err, np.linalg.norm(splu(Areg.tocsc()).solve(sky_root), axis=1))
 
         return SimpleNamespace(
             flux=flux, err=err, shifts=shifts, shift_cov=shift_cov, info=info

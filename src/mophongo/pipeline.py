@@ -6444,6 +6444,7 @@ class Pipeline:
             i = int(np.searchsorted(sky.ids, s.id))
             s.b = s.b - db[labels == s.id]
             s.sky, s.sky_err = float(level[i]), float(err[i])
+            s.sky_root = sky.atb_root(np.flatnonzero(labels == s.id))
         self.group_sky = sky
 
     def _convolved_templates(

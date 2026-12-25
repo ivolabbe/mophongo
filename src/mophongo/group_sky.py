@@ -53,6 +53,16 @@ class GroupSky:
     left_out: float  # fraction of the blocks left out: light the model does not explain
     map: np.ndarray  # level per block; 0 where the band has no weight
     block: int  # block size, pixels of the fit grid
+    # not written: covariance of the levels, and the change of ATb per unit of each level
+    cov: np.ndarray | None = None
+    cross: sp.csr_matrix | None = None  # templates x levels
+
+    def atb_root(self, rows: np.ndarray) -> np.ndarray:
+        """``K`` with ``K @ K.T`` the covariance of ``ATb[rows]`` that the error of the levels makes."""
+        c = self.cross[rows]
+        near = np.unique(c.indices)
+        val, vec = np.linalg.eigh(self.cov[np.ix_(near, near)])
+        return (c[:, near] @ vec) * np.sqrt(np.maximum(val, 0.0))
 
     def write(self, path: str | Path) -> None:
         """Write the map (one pixel per block) and the levels, for :func:`read_sky_map`."""
@@ -131,8 +141,8 @@ def solve_levels(
         n_group: number of groups.
 
     Returns:
-        ``(level, err, used)``: level per group (the median of the others where no block is
-        left), its error (NaN there), and the 2-D mask of the blocks used.
+        ``(level, cov, used)``: level per group (the median of the others where no block is
+        left), their covariance (NaN there), and the 2-D mask of the blocks used.
     """
     a = (ata + 1e-6 * np.median(ata.diagonal()) * sp.eye(ata.shape[0])).tocsc()
     flat, d_, w_ = group.ravel(), dw.ravel(), w.ravel()
@@ -166,13 +176,13 @@ def solve_levels(
             break
         used = keep
     logger.debug("sky levels: %d iteration(s), %d block(s) changed in the last", n_iter, changed)
-    # formal error, fluxes marginalized: the diagonal of the inverse at the levels
-    err = np.full(n_group, np.nan)
+    # formal covariance, fluxes marginalized: the block of the inverse at the levels
+    cov = np.full((n_group, n_group), np.nan)
     for i in np.flatnonzero(some):
         e = np.zeros(m.shape[0])
         e[atb.size + i] = 1.0
-        err[i] = np.sqrt(max(lu.solve(e)[atb.size + i], 0.0))
-    return level, err, used.reshape(w.shape)
+        cov[some, i] = lu.solve(e)[atb.size:][some]
+    return level, cov, used.reshape(w.shape)
 
 
 def fit_group_sky(
@@ -208,10 +218,17 @@ def fit_group_sky(
         group[by, bx] = np.where(Delaunay(xy).find_simplex(centers) >= 0, nearest[by, bx], -1)
     except (QhullError, ValueError):
         logger.info("sky per scene: %d template(s) enclose no area, all blocks used", len(xy))
-    level, err, used = solve_levels(normal[0], normal[1], tw, dw, w, group, ids.size)
+    level, cov, used = solve_levels(normal[0], normal[1], tw, dw, w, group, ids.size)
+    err = np.sqrt(np.maximum(cov.diagonal(), 0.0))
+    # a level taken from the others is as uncertain as they differ
+    lost = np.isnan(err)
+    cov = np.where(np.isnan(cov), 0.0, cov)
+    cov[lost, lost] = np.var(level[~lost]) if np.any(~lost) else 0.0
+    in_group = sp.csr_matrix((np.ones(by.size), (by * w.shape[1] + bx, nearest[by, bx])), shape=(w.size, ids.size))
     sky = GroupSky(
         ids=ids, level=level, err=err, n_blocks=np.bincount(group[used], minlength=ids.size),
         left_out=1.0 - used.sum() / max((group >= 0).sum(), 1),
         map=np.where(nearest >= 0, level[np.maximum(nearest, 0)], 0.0), block=block,
+        cov=(cov + cov.T) / 2, cross=(tw @ in_group).tocsr(),
     )
     return sky, tw @ sky.map.ravel()

@@ -28,9 +28,10 @@ from astropy.wcs import WCS
 
 logger = logging.getLogger(__name__)
 
-# Region-map kind -> the RunConfig image whose header defines its pixel grid.
-# The matching kernel is convolved into the high-resolution templates, so it
-# lives on the detection grid like ``psf_hi``.
+# Region-map kind -> the RunConfig image whose header gives a stamp its
+# orientation. The pixel scale is the map's own ``pscale``: the lo-res PSFs are
+# drizzled onto the detection grid, not onto sci_lo's. The image's scale counts
+# only for an old map that stored none, whose stamps are on the image's grid.
 MAP_KINDS: dict[str, str] = {
     "psf_hi": "sci_hi",
     "psf_lo": "sci_lo",
@@ -110,7 +111,7 @@ def _resolve_map(path: str | Path, kind: str = "psf_lo") -> tuple[Path, str, Pat
 
 
 def _reference_header(config_path: Path | None, kind: str) -> fits.Header | None:
-    """Header of the mosaic whose pixel grid the map's stamps are drizzled on."""
+    """Header of the mosaic that gives the map's stamps their orientation."""
     if config_path is None:
         return None
     from .pipeline import RunConfig
@@ -120,6 +121,12 @@ def _reference_header(config_path: Path | None, kind: str) -> fits.Header | None
         logger.warning("reference image %s not found; no WCS from the config", image)
         return None
     return fits.getheader(image)
+
+
+def _map_pscale(prm: Any) -> float | None:
+    """Pixel scale of a map's stamps [arcsec]; ``None`` for the "unknown" default of 1."""
+    pscale = getattr(prm, "pscale", None)
+    return None if pscale is None or pscale == 1.0 else float(pscale)
 
 
 def stamp_wcs(
@@ -132,9 +139,9 @@ def stamp_wcs(
 ) -> WCS | None:
     """Celestial WCS centering a stamp of ``shape`` on ``(ra, dec)``.
 
-    The stamp inherits the orientation and pixel scale of its parent grid when
-    ``ref_header`` is given; ``pixel_scale`` builds a north-up, east-left
-    tangent plane instead.
+    The stamp inherits the orientation of its parent grid when ``ref_header``
+    is given, and its pixel scale too unless ``pixel_scale`` is given as well;
+    ``pixel_scale`` alone builds a north-up, east-left tangent plane.
 
     Args:
         shape: Stamp shape ``(ny, nx)``.
@@ -143,8 +150,7 @@ def stamp_wcs(
         ref_header: Header of the parent mosaic; its CD/PC matrix is kept and
             only the reference pixel/value are moved. Any SIP distortion is
             dropped, since it is not valid away from the parent grid.
-        pixel_scale: Stamp pixel scale in arcsec, used when ``ref_header`` is
-            ``None``.
+        pixel_scale: Stamp pixel scale in arcsec.
 
     Returns:
         The WCS, or ``None`` when neither input was given.
@@ -154,6 +160,12 @@ def stamp_wcs(
         w = WCS(ref_header).celestial.deepcopy()
         w.sip = None
         w.wcs.ctype = [str(c).replace("-SIP", "") for c in w.wcs.ctype]
+        if pixel_scale is not None:
+            factor = pixel_scale / (np.sqrt(abs(np.linalg.det(w.pixel_scale_matrix))) * 3600.0)
+            if w.wcs.has_cd():
+                w.wcs.cd = w.wcs.cd * factor
+            else:
+                w.wcs.cdelt = w.wcs.cdelt * factor
     elif pixel_scale is not None:
         w = WCS(naxis=2)
         w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
@@ -196,8 +208,9 @@ def psf_to_fits(
         out_path: Output FITS path; defaults to ``<map stem>_key<key>.fits``
             in the current directory.
         kind: Map to use when ``map_path`` is a run config.
-        pixel_scale: Stamp pixel scale in arcsec. By default it comes from the
-            map's reference mosaic, which also fixes the stamp orientation.
+        pixel_scale: Stamp pixel scale in arcsec, on a north-up stamp. By
+            default the scale is the map's own ``pscale`` and the orientation
+            that of the map's reference mosaic.
         overwrite: Overwrite an existing output file.
 
     Returns:
@@ -230,6 +243,8 @@ def psf_to_fits(
     stamp = np.asarray(prm.psfs[int(key)], dtype=np.float32)
 
     ref_header = None if pixel_scale is not None else _reference_header(config_path, kind)
+    if ref_header is not None:
+        pixel_scale = _map_pscale(prm)
     w = stamp_wcs(stamp.shape, ra, dec, ref_header=ref_header, pixel_scale=pixel_scale)
     header = fits.Header() if w is None else w.to_header()
     if w is None:
@@ -309,6 +324,7 @@ def source_stamps_to_fits(
 
     wcs_hi = pipe.wcs[0] if getattr(pipe, "wcs", None) is not None else None
     wcs_lo = _native_lo_wcs(pipe, ifilt)
+    psf_hi, psf_lo = pipe._band_psfs(ifilt)
     x, y = prod["position"]
     ra = dec = None
     if wcs_hi is not None:
@@ -336,7 +352,7 @@ def source_stamps_to_fits(
 
     # (extension, product key, grid): reference- and fitting-grid cutouts
     # inherit the sliced parent WCS; the PSF stamps are re-centered on the
-    # source, on the grid their own band was drizzled onto.
+    # source, at the pixel scale of their region map.
     layout = (
         ("IMG_HI", "img_hi", "hi"),
         ("SEGMAP", "segmap", "hi"),
@@ -359,10 +375,11 @@ def source_stamps_to_fits(
         elif grid == "fit" and fit_wcs is not None:
             w = fit_wcs.slice(prod["slices_lo"])
         elif grid in ("psf_hi", "psf_lo") and ra is not None:
-            ref = wcs_hi if grid == "psf_hi" else wcs_lo
+            ref, psf = (wcs_hi, psf_hi) if grid == "psf_hi" else (wcs_lo, psf_lo)
             w = stamp_wcs(
                 data.shape, ra, dec,
                 ref_header=None if ref is None else ref.to_header(),
+                pixel_scale=None if ref is None else _map_pscale(psf),
             )
         ext_hdr = fits.Header() if w is None else w.to_header()
         ext_hdr["EXTNAME"] = extname

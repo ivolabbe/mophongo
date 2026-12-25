@@ -8,6 +8,8 @@ tables, flux-ratio diagnostics, and basic WHT sanity checks.
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import fill
@@ -21,6 +23,7 @@ from astropy.table import Table
 from astropy.visualization import AsinhStretch, ImageNormalize
 from astropy.wcs import WCS
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_WIENER_REG_GRID = np.array(
     [1e-6, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1],
@@ -319,6 +322,7 @@ def build_realistic_two_detector_mock(
     miri_detector: Sequence[str] = DEFAULT_MIRI_DETECTOR,
     f770w_position_shift_xy: tuple[float, float] | None = None,
     psf_gaussian_fwhm_arcsec: float | dict[str, float] | None = None,
+    flux_ratio: dict[str, float] | None = None,
 ) -> tuple[Any, dict[str, dict[str, Any]], dict[str, Any], dict[str, Any], Table]:
     """Build the standard two-detector F444W/F770W realistic verification mock.
 
@@ -347,6 +351,10 @@ def build_realistic_two_detector_mock(
         pass ``0.0`` or ``{}`` to disable. Model-PSF chains fitting this mock
         (and real-data drivers such as ``examples/run_770.py``) must apply the
         same broadening before kernel construction.
+    flux_ratio
+        F444W flux as a fraction of the F770W flux, e.g. ``{"f444w": 0.05}``
+        for faint templates (``MockMosaic.inject_point_sources``). ``None``
+        paints the same flux in both bands.
     """
 
     from mophongo.mock_mosaic import MockMosaic
@@ -415,6 +423,7 @@ def build_realistic_two_detector_mock(
         sample_filters=("f444w", "f770w"),
         filter_position_offsets_pix=filter_position_offsets,
         seed=seed,
+        flux_ratio=flux_ratio,
     )
     truth.write(out_dir / "mock_truth.ecsv", format="ascii.ecsv", overwrite=True)
     mock.plot(save=out_dir / "mock_mosaic.png", dpi=180)
@@ -506,8 +515,8 @@ def build_wiener_psf_maps(
     psf_dir: str | Path,
     reg_grid: Sequence[float] | np.ndarray = DEFAULT_WIENER_REG_GRID,
     kernel_grid_nside: int = 1,
-    source_pattern: str = DEFAULT_F444W_PATTERN,
-    target_pattern: str = DEFAULT_F770W_PATTERN,
+    source_pattern: str | None = None,
+    target_pattern: str | None = None,
     source_filter: str = "f444w",
     target_filter: str = "f770w",
     psf_size_arcsec: float = 8.0,
@@ -531,7 +540,7 @@ def build_wiener_psf_maps(
         ``DEFAULT_WIENER_REG_GRID``.
     source_pattern, target_pattern : str, optional
         ePSF filename patterns for the source and target filters; default to
-        the standard F444W/F770W patterns.
+        the patterns the mock painted those filters with.
     source_filter, target_filter : str, optional
         Filter keys into ``paths``/``dpsfs`` (defaults ``"f444w"`` and
         ``"f770w"``).
@@ -560,6 +569,9 @@ def build_wiener_psf_maps(
     # display name for diagnostics; the data plumbing stays on target_filter
     tlabel = (target_label or target_filter).upper()
 
+    source_pattern, target_pattern = (
+        given or mock._patterns.get(filt) or mock._stpsf_pattern_for(filt)
+        for given, filt in ((source_pattern, source_filter), (target_pattern, target_filter)))
     dpsf_source = dpsfs[source_filter]
     dpsf_target = dpsfs[target_filter]
     source_map = PSFRegionMap.from_footprints(dpsf_source.footprint, name=source_filter.upper()).overlay_with(
@@ -727,11 +739,30 @@ def _truth_lookup(truth: Table) -> dict[int, object]:
     return {int(row["id"]): row for row in truth}
 
 
+def _mock_total_correction(truth: Table) -> tuple[float, dict[int, float]] | None:
+    """F444W aperture-to-total of the mock, the ``tot_cor`` of a release catalog.
+
+    Returns:
+        The diameter [arcsec] of the smallest F444W truth aperture and the true
+        total flux over the true flux in it by source id, or ``None`` when the
+        truth table holds no ``flux_aper_D<diameter x 100>_f444w`` column.
+    """
+    diameters = [int(m.group(1)) for m in
+                 (re.fullmatch(r"flux_aper_D(\d+)_f444w", c) for c in truth.colnames) if m]
+    if not diameters:
+        return None
+    diam = min(diameters)
+    total = np.asarray(truth["flux_f444w"], dtype=float)
+    aper = np.asarray(truth[f"flux_aper_D{diam:03d}_f444w"], dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return diam / 100.0, dict(zip(np.asarray(truth["id"], dtype=int).tolist(), total / aper))
+
+
 def build_source_recovery_table(
     fit_table: Table,
     truth: Table,
     *,
-    true_flux_col: str,
+    true_flux_col: str | dict[int, str],
     fitted_indices: Iterable[int],
     snr_col: str | None = None,
     sigma_col: str | None = "source_sigma_pix",
@@ -743,15 +774,29 @@ def build_source_recovery_table(
     ``flux_<i>`` is preserved as ``flux_<i>_model``.  ``flux_<i>_total`` is read
     from the pipeline catalog when present, otherwise computed from
     ``throughput_<i>``.
+
+    ``true_flux_col`` names the truth column of the total flux, as one name for
+    all fitted images or as ``{fitted index: name}``. ``flux_true_<i>`` is the
+    truth of image ``i``; ``flux_true`` is that of the last fitted image.
+
+    The estimator that the MINERVA and UNCOVER catalogs publish,
+    ``ap_flux_est3_<i>`` with ``ap_err_est3_<i>``, is copied when the pipeline
+    catalog has it, with ``ratio_<i>_est3`` and ``pull_<i>_est3``.
     """
 
     truth_by_id = _truth_lookup(truth)
     ids = np.asarray(fit_table["id"], dtype=int)
-    flux_true = np.array([float(truth_by_id[int(i)][true_flux_col]) for i in ids])
+    fitted_indices = list(fitted_indices)
+    if isinstance(true_flux_col, str):
+        true_flux_col = {idx: true_flux_col for idx in fitted_indices}
+    true_by_index = {
+        idx: np.array([float(truth_by_id[int(i)][true_flux_col[idx]]) for i in ids])
+        for idx in fitted_indices
+    }
 
     out = Table()
     out["id"] = ids
-    out["flux_true"] = flux_true
+    out["flux_true"] = true_by_index[fitted_indices[-1]]
     if snr_col is not None and snr_col in truth.colnames:
         out[snr_col] = np.array([float(truth_by_id[int(i)][snr_col]) for i in ids])
     if sigma_col is not None and sigma_col in truth.colnames:
@@ -767,6 +812,7 @@ def build_source_recovery_table(
             out[name] = fit_table[name]
 
     for idx in fitted_indices:
+        flux_true = true_by_index[idx]
         flux_model = np.asarray(fit_table[f"flux_{idx}"], dtype=float)
         err_model = np.asarray(fit_table[f"err_{idx}"], dtype=float)
         err_pred_model = np.asarray(fit_table[f"err_pred_{idx}"], dtype=float)
@@ -792,6 +838,7 @@ def build_source_recovery_table(
             else err_pred_model / throughput
         )
 
+        out[f"flux_true_{idx}"] = flux_true
         out[f"throughput_{idx}"] = throughput
         out[f"flux_{idx}_model"] = flux_model
         out[f"err_{idx}_model"] = err_model
@@ -803,6 +850,13 @@ def build_source_recovery_table(
         out[f"ratio_{idx}"] = flux_total / flux_true
         out[f"pull_{idx}_pred"] = (flux_total - flux_true) / err_pred_total
         out[f"pull_{idx}_cov"] = (flux_total - flux_true) / err_total
+        if f"ap_flux_est3_{idx}" in fit_table.colnames:
+            est3 = np.asarray(fit_table[f"ap_flux_est3_{idx}"], dtype=float)
+            err_est3 = np.asarray(fit_table[f"ap_err_est3_{idx}"], dtype=float)
+            out[f"ap_flux_est3_{idx}"] = est3
+            out[f"ap_err_est3_{idx}"] = err_est3
+            out[f"ratio_{idx}_est3"] = est3 / flux_true
+            out[f"pull_{idx}_est3"] = (est3 - flux_true) / err_est3
 
     if template_extension is not None:
         out["template_extension"] = np.array([template_extension] * len(fit_table))
@@ -1090,6 +1144,9 @@ def run_pipeline_extension_scenario(
         fit_overrides: Extra :class:`~mophongo.fit.FitConfig` keyword overrides
             merged over the scenario defaults, e.g. a per-band
             ``phot.aperture_diam`` or scene limits matching a production run.
+            Unless a ``phot`` override names them, ``aperture_catalog`` and
+            ``totcor_col`` are filled from the mock's true F444W fluxes, so
+            that the published ``ap_flux_est3`` is tested too.
         target_label: Display name of the low-resolution band in plot titles
             and axis labels. The data plumbing keys that band ``f770w``
             internally regardless; this only fixes what the figures say, e.g.
@@ -1113,6 +1170,17 @@ def run_pipeline_extension_scenario(
         template_dilate_segmap=int(template_dilate_segmap),
     )
     fit_kwargs.update(fit_overrides or {})
+    # The published estimator (ap_flux_est3) needs the detection catalog's
+    # aperture and its aperture-to-total; the mock knows both exactly.
+    total_correction = _mock_total_correction(truth)
+    phot = fit_kwargs["phot"]
+    if isinstance(phot, dict) and not {"aperture_catalog", "totcor_col"} & set(phot):
+        if total_correction is None:
+            logger.warning("truth table without flux_aper_D*_f444w: ap_flux_est3 is not tested")
+        else:
+            fit_kwargs["phot"] = {
+                **phot, "aperture_catalog": total_correction[0], "totcor_col": "tot_cor"
+            }
     config = FitConfig(**fit_kwargs)
 
     scenario_dir = Path(out_dir) / f"template_extension_{scenario}"
@@ -1129,6 +1197,8 @@ def run_pipeline_extension_scenario(
         ndilate=int(mock_dilate_segmap),
         detect_params=detect_params,
     )
+    if total_correction is not None:
+        cat["tot_cor"] = [total_correction[1][int(i)] for i in cat["id"]]
 
     img_444 = fits.getdata(sci_444).astype(np.float32)
     img_770 = fits.getdata(sci_770).astype(np.float32)
@@ -1153,8 +1223,9 @@ def run_pipeline_extension_scenario(
         # (ifilt >= 1) feed the throughput and PSF-EE bookkeeping.
         psfs=[psf_maps.source_map, psf_maps.source_map, psf_maps.target_map],
         kernels=[None, None, psf_maps.kernel_map],
+        # that of images[0] enters only the correction to total of ap_flux_est3
         psf_throughputs=[
-            1.0,
+            filter_average_throughput(psf_maps.source_throughputs),
             filter_average_throughput(psf_maps.source_throughputs),
             filter_average_throughput(psf_maps.target_throughputs),
         ],
@@ -1172,7 +1243,7 @@ def run_pipeline_extension_scenario(
     source_table = build_source_recovery_table(
         table,
         truth,
-        true_flux_col="flux_f770w",
+        true_flux_col={1: "flux_f444w", 2: "flux_f770w"},
         fitted_indices=(1, 2),
         snr_col="snr_f770w",
         template_extension=scenario,
@@ -1273,7 +1344,7 @@ def run_pipeline_extension_scenario(
     )
     save_flux_recovery_plot(
         scenario_dir / f"flux_ratio_{scenario}_hires.png",
-        np.asarray(source_table["flux_true"], dtype=float)[sel],
+        np.asarray(source_table["flux_true_1"], dtype=float)[sel],
         np.asarray(source_table["flux_1_total"], dtype=float)[sel],
         error=np.asarray(source_table["err_pred_1_total"], dtype=float)[sel],
         label=(
@@ -1329,6 +1400,9 @@ def run_pipeline_extension_scenario(
     ratio_1 = np.asarray(source_table["ratio_1"], dtype=float)[sel]
     ratio_2 = np.asarray(source_table["ratio_2"], dtype=float)[sel]
     pull_2 = np.asarray(source_table["pull_2_pred"], dtype=float)[sel]
+    est3_ratio = np.asarray(source_table["ratio_2_est3"], dtype=float)[sel]
+    est3_pull = np.asarray(source_table["pull_2_est3"], dtype=float)[sel]
+    has_est3 = bool(np.isfinite(est3_ratio).any())
     summary = {
         "template_extension": scenario,
         "n_fit": float(len(table)),
@@ -1341,6 +1415,11 @@ def run_pipeline_extension_scenario(
         "p84_lo": float(np.nanpercentile(ratio_2, 84)),
         "pull_lo_median": float(np.nanmedian(pull_2)),
         "pull_lo_std": float(np.nanstd(pull_2)),
+        "med_lo_est3": float(np.nanmedian(est3_ratio)) if has_est3 else np.nan,
+        "p16_lo_est3": float(np.nanpercentile(est3_ratio, 16)) if has_est3 else np.nan,
+        "p84_lo_est3": float(np.nanpercentile(est3_ratio, 84)) if has_est3 else np.nan,
+        "pull_lo_est3_median": float(np.nanmedian(est3_pull)) if has_est3 else np.nan,
+        "pull_lo_est3_std": float(np.nanstd(est3_pull)) if has_est3 else np.nan,
         "resid_std_over_noise": float(np.nanstd(residual_native[covered] * np.sqrt(ivar_770[covered]))),
     }
     if f770w_position_shift_xy is not None:

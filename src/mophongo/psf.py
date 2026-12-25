@@ -1847,7 +1847,8 @@ def _taper_stdpsf_cube(data: np.ndarray, hdr, edge_taper_pixels: float | None) -
     oversampling = _stdpsf_oversampling(hdr)
     width = float(edge_taper_pixels) * oversampling
     window = _edge_taper_window(data.shape[:2], width)
-    tapered = np.asarray(data, dtype=np.float32).copy()
+    # order="K": each plane stays contiguous, which _interp_grid needs to be fast
+    tapered = np.asarray(data, dtype=np.float32).copy(order="K")
     tapered *= window[:, :, None]
     return tapered
 
@@ -2394,6 +2395,9 @@ class DrizzlePSF:
             info = self.read_wcs_csv(driz_image, csv_file=csv_file)
 
         self.flt_keys, self.wcs, self.footprint, self.hdrs = info
+        for wcs in self.wcs.values():
+            if not hasattr(wcs, "pscale"):  # read_wcs_csv sets it; get_psf needs it
+                get_wcs_pscale(wcs)
         self.flt_files = list({k[0] for k in self.flt_keys})
 
         if epsf_obj is None:
@@ -2819,19 +2823,20 @@ class DrizzlePSF:
             # pixels; without it, small cutouts miss edge-drop flux.
             # The half-diagonal: the detector can be rotated against the output grid.
             half_out = 0.5 * np.hypot(*outsci.shape)
-            input_pscale = min(get_wcs_pscale(self.wcs[key]) for key in self.flt_keys)
+            input_pscale = min(self.wcs[key].pscale for key in self.flt_keys)
             npix = int(np.ceil(half_out * self.driz_pscale / input_pscale + 0.5 * pixfrac))
 
         pix = np.arange(-npix, npix + 1)
-        keys = [key for key in self.flt_keys if self.footprint[key].contains(Point(ra, dec))]
+        point = Point(ra, dec)
+        keys = [key for key in self.flt_keys if self.footprint[key].contains(point)]
         if not keys and self.flt_keys:
             # nearest-frame fallback: a position outside every exposure
             # footprint (e.g. a region-map sliver centroid) gets the PSF of
             # the closest frame instead of an empty stamp
             nearest = min(
-                self.flt_keys, key=lambda k: self.footprint[k].distance(Point(ra, dec))
+                self.flt_keys, key=lambda k: self.footprint[k].distance(point)
             )
-            dist = self.footprint[nearest].distance(Point(ra, dec)) * 3600.0
+            dist = self.footprint[nearest].distance(point) * 3600.0
             logger.warning(
                 f"Position {ra:.6f}, {dec:.6f} outside all exposure footprints; "
                 f"using nearest frame {nearest[0]}[SCI,{nearest[1]}] ({dist:.1f} arcsec away)."
@@ -3059,14 +3064,10 @@ class DrizzlePSF:
             self.psf_size = size_pix * self.driz_pscale
 
         psf_cube: list[np.ndarray] = []
-        # Only the cutout WCS is used below: read the mosaic once, not once
-        # per position (a .fits.gz mosaic is decompressed on every read). The
-        # cutout is cut on the output grid, so its pixels must come from that
-        # grid: ``grid_image`` when the stamps go onto another mosaic's grid.
-        driz_data = None
+        # Only the cutout WCS is used below, so the mosaic is not read: an array
+        # of the shape of the output grid that takes no memory stands in for it.
+        no_pixels = np.broadcast_to(np.float32(0), self.driz_wcs.array_shape)
         for ra, dec in tqdm(positions, desc="Drizzling PSFs"):
-            if driz_data is None:
-                driz_data = fits.getdata(self.grid_image or self.driz_image)
             cutout = self.get_driz_cutout(
                 ra,
                 dec,
@@ -3074,7 +3075,7 @@ class DrizzlePSF:
                 verbose=verbose,
                 recenter=False,
                 search_boxsize=11,
-                cutout_data=driz_data,
+                cutout_data=no_pixels,
             )
             if center:
                 x, y = cutout.wcs.world_to_pixel_values(ra, dec)

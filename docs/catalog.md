@@ -196,6 +196,16 @@ so it is a calibrated inverse variance. A related function,
 `calibrate_ivar_with_bg_median`, appears in the module but is not called by
 `Catalog`; use `get_bg_and_ivar`.
 
+The source mask is cut against one median of the whole image, so it covers sky
+well above that median, such as the high end of a gradient, and the background
+there is extrapolated from lower sky. `mask_passes` (run config:
+`bg_mask_passes`) makes the mask again on the image minus the background. A
+later mask can only release blocks. Measured in pixels without any F444W
+source, where the map changes, in units of the noise of a 0.7 arcsec aperture,
+three passes change the mean sky left in the image from +0.26 to -0.03 in Abell
+2744 F770W (6% of the area), from +0.56 to +0.21 in MINERVA UDS F1800W (0.5%),
+and from -0.08 to -0.24, too low, in UDS F770W (0.8%).
+
 ## Segmentation-map helpers
 
 {func}`mophongo.catalog.safe_dilate_segmentation` grows each segment into

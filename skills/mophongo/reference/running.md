@@ -34,6 +34,7 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 | `repair_saturated` | `false` | in-memory saturated-star repair at load time; the MINERVA configs set it |
 | `repair_cache_path` | `".."` | relative to `out_dir`; bands of a field share one cache |
 | `bg_filter_sigma` | 64.0 | background filter of the low-resolution band: weight calibration, and the map subtracted with `fit.fit_sky: false` |
+| `bg_mask_passes` | 0 | 3 makes the source mask of that background again, so that the high end of a sky gradient is not masked; helps in Abell 2744, takes a little too much in UDS F770W |
 | `fit.fit_sky` | true | one sky level per scene, solved with the fluxes; `false` subtracts the background map (runs before 2026-12-24) |
 | `footprint_filter` | true | keep sources where `wht_lo > 0` |
 | `scene_plots`, `scene_plots_max` | true, 200 | per-scene PNGs, capped |

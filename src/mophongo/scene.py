@@ -458,9 +458,9 @@ def merge_small_scenes(
             # not move either and no later round can do better
             if blocked:
                 logger.info(
-                    "[scenes] %d underfilled scene(s) left unmerged: every "
-                    "candidate merge would exceed max_size=%s or "
-                    "max_merge_radius=%g px in extent",
+                    "[scenes] %d underfilled scene(s) left unmerged: a merge "
+                    "with the nearest scene would exceed max_size=%s or "
+                    "max_merge_radius=%g px in extent (no other is tried)",
                     len(under),
                     "none" if max_size is None else int(cap),
                     cap_ext,

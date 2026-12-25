@@ -1991,6 +1991,8 @@ class Templates:
         for pos, label, height, width in tqdm(sized, desc="Extracting templates"):
             # Create template cutout
             cut = Template(hires_image, pos, (height, width), wcs=wcs, label=label)
+            # a FITS image is big-endian; every pixel sum of the fit converts such stamps again
+            cut.data = cut.data.astype(cut.data.dtype.newbyteorder("="), copy=False)
             sl_o, sl_c = cut.slices_original, cut.slices_cutout
             seg_stamp = self.segmap[sl_o]
 

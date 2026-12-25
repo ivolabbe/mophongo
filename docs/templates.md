@@ -72,12 +72,14 @@ Beyond the Cutout2D geometry, a template records:
   stamp, so it is 1.0 for any nonzero template and 0.0 for a zero-sum one —
   with one deliberate exception, the `"psf_wings"` build scheme, whose stamp
   is normalized before neighbor-owned pixels are dropped and therefore sums to
-  slightly less than one (see [Template build schemes](#template-build-schemes)).
+  slightly less than one (see [Template build schemes](#template-build-schemes));
+  with `norm_after_zeroing` it is 1.0 there too.
   It stays `NaN` when neither step ran (`extend_with_psf_model` never sets it).
   Wing flux withheld from a neighboring segment is reported by
   `extension_blocked_sum` on the `"psf_convolution"` path and by `wing_frac_lost` in
-  `extend_info` on the `"psf_wings"` path. Diagnostic only: the fitted
-  amplitude does not scale with it.
+  `extend_info` on the `"psf_wings"` path. The pipeline does not apply
+  `ee_tmpl` to the fluxes. For a blend of point sources the fitted fluxes times
+  `ee_tmpl` have the right sum (see [Normalization order](#normalization-order)).
 - `template_norm` (`float`): the stamp sum divided out by the unit-sum
   normalization, so `template_norm * data` reconstructs the composite and the
   implied detection-band flux stays known. Initialized to 0.0. On the `"psf_convolution"`
@@ -296,7 +298,7 @@ degenerate fit ($f_{\rm psf} \le 0$) falls back to a bare point source.
 
 The composite is also normalized before neighbor-owned pixels are dropped, as
 described under *Normalization order* below. `extend_info` records `fpsf`,
-`snr_seg`, `w_core`, `template_norm` (the whole-stamp sum before
+`snr_seg`, `w_core`, `template_norm` (the sum divided out by the
 normalization), `wing_frac_lost` (the fraction zeroed as neighbor-owned), and
 `psf_extended`.
 
@@ -410,17 +412,81 @@ reference codes measured on a single tile.
 #### Normalization order
 
 The `"psf_wings"` composite is normalized over the whole stamp *before*
-neighbor-owned pixels are zeroed, and that ordering is the point of the scheme.
-Wing flux landing on a neighboring segment is counted in the normalizer and
-only then dropped, so the template sums to slightly less than one, short by
-exactly that flux, and the neighbor's own template fits the light instead of it
-being counted twice. Renormalizing afterwards would undo that protection, which
-is why `"psf_wings"` is listed in `PRENORMALISED_MODES` and
-{meth}`~mophongo.templates.Templates.extract_templates` leaves its stamp alone,
-taking `template_norm` from the scheme's own bookkeeping. The ordering
-reproduces the effect of IDL's normalize-then-mask step while masking by
-segment ownership rather than by a circular aperture. Whether neighbor pixels
-are zeroed at all is controlled by `PsfWingsParams.background_only`.
+neighbor-owned pixels are zeroed. The template of a blended source then sums to
+less than one, short by the wing flux that lands on neighboring segments. The
+ordering follows IDL's normalize-then-mask step, with segment ownership in place
+of a circular aperture. `"psf_wings"` is therefore listed in
+`PRENORMALISED_MODES`: {meth}`~mophongo.templates.Templates.extract_templates`
+leaves its stamp alone and takes `template_norm` from the scheme's own
+bookkeeping. `PsfWingsParams.background_only` controls whether neighbor pixels
+are zeroed at all.
+
+**The ordering counts the wing light on a neighbor's segment twice** (earlier
+versions of this page said the opposite). The normalizer puts it in the source's
+own flux. The neighbor's template is the detection data in its segment, which
+hold the same light, so the neighbor's flux includes it too. For two point
+sources of flux $F_A$ and $F_B$, with $w_{AB}$ the fraction of A's light on B's
+segment, the fit returns about $F_A + w_{BA} F_B$ and $F_B + w_{AB} F_A$. The
+fainter source gains most.
+
+An example with two equal stars of flux 100, 0.28" apart, where about 6 of each
+star's light falls on the other's segment. The own segment holds 94 of the
+star's own light (its wings on empty sky included) plus 6 of the neighbor's,
+which is 100. The star's own wings on the neighbor's segment add 6, so the
+total is 106. The wings are then zeroed, but the total stays, and each star is
+reported as 106.
+
+**`psf_wings_norm_after_zeroing=True` takes the total after the zeroing**
+(`PsfWingsParams.norm_after_zeroing`; the default is `False`). In the example
+the total is then 100. The template sums to one, `ee_tmpl` is 1, and
+`flux_<i>_total` equals the default one times the default's `ee_tmpl`.
+
+Measured on 479 injected pairs of point sources (F444W templates, F770W fit,
+separations 0.25" to 1.0", flux ratios 1 to 10, S/N above 19). The numbers are
+the median of recovered over true flux minus one, in percent, with its error.
+"After zeroing" is `psf_wings_norm_after_zeroing=True`, "wings kept" is
+`extend_wings_background_only=False`:
+
+| column | separation | member | default | after zeroing | wings kept |
+|---|---|---|---|---|---|
+| `flux_1_total` | 0.25" | fainter | +20.7 ± 1.3 | +3.7 ± 1.2 | -2.6 ± 0.5 |
+| `flux_1_total` | 0.25" | sum of the pair | +8.6 ± 0.3 | +0.4 ± 0.1 | +0.4 ± 0.1 |
+| `flux_1_total` | 0.4" | fainter | +9.1 ± 0.4 | -0.3 ± 0.6 | -0.5 ± 0.4 |
+| `flux_1_total` | 0.4" | sum of the pair | +4.4 ± 0.2 | +0.2 ± 0.1 | +1.0 ± 0.1 |
+| `flux_1_total` | 0.6" to 1.0" | fainter | +2.5 ± 0.2 | +0.1 ± 0.2 | +0.8 ± 0.1 |
+| `flux_1_total` | 0.6" to 1.0" | sum of the pair | +1.2 ± 0.1 | +0.1 ± 0.0 | +0.7 ± 0.0 |
+| `ap_flux_est3_1` | 0.25" | fainter | -8.7 ± 3.0 | -8.7 ± 3.0 | -26.4 ± 3.5 |
+| `ap_flux_est3_1` | 0.25" | sum of the pair | -3.8 ± 0.4 | -3.8 ± 0.4 | -9.1 ± 0.6 |
+| `ap_flux_est3_1` | 0.4" | fainter | +0.0 ± 1.2 | +0.0 ± 1.2 | -8.4 ± 1.0 |
+| `ap_flux_est3_1` | 0.4" | sum of the pair | +1.1 ± 0.2 | +1.1 ± 0.2 | -1.5 ± 0.2 |
+| `ap_flux_est3_1` | 0.6" to 1.0" | fainter | +2.2 ± 0.2 | +2.2 ± 0.2 | +0.6 ± 0.1 |
+| `ap_flux_est3_1` | 0.6" to 1.0" | sum of the pair | +1.0 ± 0.1 | +1.0 ± 0.1 | +0.4 ± 0.0 |
+
+Isolated point sources are the same in all three (`flux_1_total` +0.3%, est3
++0.2%). No setting is best in every class:
+
+- `flux_<i>_total` of point sources is closest to the truth after zeroing. The
+  pair sum is right; the split between the two members is not exact, because
+  the neighbor's light inside a source's own segment stays in its template.
+  With the wings kept, the fainter member of a pair at 0.4" or closer with a
+  flux ratio above 5 is low by 8% (default: high by 17%).
+- Resolved galaxies (r_e 0.08" to 0.25") come out low by 6% in
+  `flux_<i>_total` also when isolated. The double counting hides part of that
+  in blends, and the option takes this away. The sum of a galaxy pair goes from
+  -5.4% to -7.3% (423 pairs), and at 0.4" or closer from -4.0% to -7.6% (135).
+- A finished fit needs no refit: `flux_<i>_total * ee_tmpl` equals the
+  `flux_<i>_total` of the option to 3e-6 (sources above S/N 5). `ee_tmpl` is in
+  the stamp file only. When a run has none (`save_stamps` off), a photometry
+  pass (`mophongo run <config> phot`) rebuilds the templates and writes it.
+- Set the option before the fit. The amplitudes of a fit belong to the
+  normalization it used. Switched on only for a photometry pass that has to
+  rebuild a missing stamp file, the option leaves `flux_<i>_total` as it was
+  and raises `ap_flux_est3_<i>` of blends by 1/`ee_tmpl`.
+- `ap_flux_est3_<i>` does not depend on the normalizer. Its error at small
+  separation comes from `totcor_cat`: the catalog aperture flux includes the
+  neighbor's light, so the correction is too small (0.77 of the right value for
+  the fainter member at 0.25"). With the default, neighbor light in the template
+  offsets part of this.
 
 The deficit is visible on a blended pair built with a wide-winged PSF — each
 `ee_tmpl` falls short of one by the wing flux dropped on the neighbor's
@@ -448,17 +514,12 @@ The other two composites never zero anything and are normalized to unit sum by
 for opposite reasons. `"classic"` keeps its scaled PSF on neighboring segments,
 so that flux stays in the template and in its normalizer, and two blended
 neighbors can both model it. `"wren"` never claims those pixels: its support is
-restricted to the territory the ownership map assigns to the source, so the
-partition prevents the double counting up front.
+restricted to the territory the ownership map assigns to the source.
 
-The rule generalizes beyond `"psf_wings"`: whatever supplies a template's
-support outside its own segment, it should not be applied over a *neighboring*
-segment. Segmentation does not deblend — a neighbor's pixels hold light from
-both sources — and the neighbor's own template already models those pixels, so
-extending a second template across them gives two free amplitudes the same
-flux to fit. The post-extraction passes enforce it through
-`background_only=True`, their default; `"classic"` is the deliberate exception,
-kept as the IDL code behaves.
+Segmentation does not deblend: a segment's pixels hold light from both sources,
+and every scheme here takes them as they are. No choice of where the wings go
+corrects for that. The post-extraction passes keep off neighboring segments by
+default (`background_only=True`) and renormalize to unit sum afterwards.
 
 #### Encircled energy of a template
 
@@ -555,7 +616,8 @@ to `"psf_wings"`. The `Pipeline` constructor takes an `extend_mode`
 argument that overrides it when given (`extend_templates` is its deprecated
 alias); left at `None`, the config field decides ({doc}`pipeline`). The pipeline builds the parameter dataclasses from
 `FitConfig` fields: `psf_wings_snrlo`, `psf_wings_blend_p`, `psf_wings_rms`,
-and `extend_wings_background_only` for `PsfWingsParams`; `classic_tmpl_snrlo`
+`psf_wings_norm_after_zeroing`, and `extend_wings_background_only` for
+`PsfWingsParams`; `classic_tmpl_snrlo`
 and `classic_rms` for `ClassicParams`; `wren_ee_fraction`,
 `wren_fit_snrlo_psf`, `wren_wings_snr_psf`, `wren_blend_p`,
 `wren_blend_annulus`, and `wren_bg_rms` for `WrenParams`, whose radii it

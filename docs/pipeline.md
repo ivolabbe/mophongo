@@ -62,10 +62,11 @@ fit.
      `FitConfig.psf_wings_snrlo`, reaching a pure PSF profile at zero
      signal-to-noise. The composite is normalized over the whole stamp
      *before* pixels owned by a neighbouring segment are zeroed
-     (`FitConfig.extend_wings_background_only`), so wing flux landing on a
-     neighbour is dropped rather than counted twice; such a template
-     deliberately sums to slightly less than one, and the neighbour's own
-     template fits that light.
+     (`FitConfig.extend_wings_background_only`), so the template of a blended
+     source sums to less than one. The wing light it drops is counted in the
+     fitted flux of both sources: {doc}`templates`, *Normalization order*,
+     gives the size of this bias. `FitConfig.psf_wings_norm_after_zeroing`
+     normalizes after the zeroing instead and counts that light once.
    - `"none"`: segment-masked detection data only, left truncated at the
      segment boundary.
    - `"psf_convolution"` (deprecated alias `"psf"`): `"none"` followed by
@@ -838,9 +839,10 @@ Templates:
   `"psf"` and `"psf_model"` only; the build-time schemes ignore it.
 - `extend_wings_background_only` (*bool*, default `True`): wing completion
   keeps only pixels that no other segment owns, so blended neighbours keep
-  their own pixels and the wing flux that falls on them is fitted once, by
-  their own template. `False` keeps every filled pixel. Used by
-  `"psf_wings"` and `"psf"`.
+  their own pixels. With `"psf_wings"` the wing flux that falls on them is
+  then counted in both fitted fluxes ({doc}`templates`, *Normalization
+  order*). `False` keeps every filled pixel. Used by `"psf_wings"` and
+  `"psf"`.
 
 Template build scheme (see the flow above; the per-scheme knobs are ignored
 by the other schemes):
@@ -859,6 +861,13 @@ by the other schemes):
   available; `None` measures it from the detection image itself. A run with
   neither a weight map nor a positive measured value raises rather than
   evaluating the faint limit against zero noise.
+- `psf_wings_norm_after_zeroing` (*bool*, default `False`): normalize a
+  `"psf_wings"` template after the pixels of neighbouring segments are zeroed,
+  not before. The wing light on a neighbour's segment is then counted once.
+  `flux_<i>_total` becomes the default one times the default's `ee_tmpl`;
+  `ap_flux_est3_<i>` does not change. Sizes are in {doc}`templates`,
+  *Normalization order*. Set it before the fit, not for a photometry pass only.
+  No effect with `extend_wings_background_only=False`.
 - `wren_ee_fraction` (*float*, default `0.95`): encircled-energy fraction
   setting the support cap of a `"wren"` template.
 - `wren_fit_snrlo_psf` (*float*, default `10.0`): core-weight onset of

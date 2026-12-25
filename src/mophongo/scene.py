@@ -1493,6 +1493,9 @@ class Scene:
         shifted templates. A scene with no member passing the anchor cuts
         falls back to flux-only and leaves its templates unshifted (logged as
         a warning); one anchor is enough to solve the default order-0 shift.
+        In a scene made only of saturated templates every member anchors one
+        rigid order-0 shift; with ``config.astrom_saturated_shift`` False it is
+        solved flux-only with no anchors.
         """
         cfg = config or self.config or FitConfig()
         if self.image is None or self.weights is None:
@@ -1528,11 +1531,22 @@ class Scene:
         sat_scene = bool(self.templates) and all(
             getattr(t, "is_saturated", False) for t in self.templates
         )
+        # With FitConfig.astrom_saturated_shift False such a scene gets no
+        # shift at all: it is solved flux-only and has no anchors. A saturated
+        # group is often a bright galaxy shredded into blended fragments,
+        # whose MIRI light need not follow its F444W fragments; in the Abell
+        # 2744 run4 fits many of these shifts did not converge and ran to
+        # 4-14 fit pixels.
+        sat_no_shift = sat_scene and not getattr(cfg, "astrom_saturated_shift", True)
         if sat_scene:
-            self.is_bright = np.ones(len(self.templates), dtype=bool)
+            self.is_bright = np.full(len(self.templates), not sat_no_shift, dtype=bool)
 
         # flux-only path
-        if (not cfg.fit_astrometry_joint) or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0:
+        if (
+            (not cfg.fit_astrometry_joint)
+            or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0
+            or sat_no_shift
+        ):
             sol = SceneFitter.solve(A, b, config=cfg, **kwargs)
         else:
             # first guess solution from diagonal-only solution

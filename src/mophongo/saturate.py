@@ -944,8 +944,15 @@ def repair_saturated_holes(
                     dpsf, ra, dec, sub_wcs,
                     filter=psf_filter, pixfrac=psf_pixfrac, kernel=psf_kernel,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                # the PSF of the previous position does not fit this center
+                logger.warning("hole %d: final PSF drizzle failed: %s", hid, exc)
+                fit_rows.append(_failed_row(
+                    hid, yc0, xc0, r_eq, r_in, r_out, "final PSF drizzle failed",
+                    significance=sig, buffer_snr=buffer_snr,
+                    shift=tuple(shift_total),
+                ))
+                continue
 
         final = fit_psf_donut(
             sci_cut, wht_cut, psf_cut,

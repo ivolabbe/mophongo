@@ -111,3 +111,30 @@ def test_a_nan_pixel_does_not_switch_the_repair_off(tmp_path: Path) -> None:
     assert np.isfinite(res["sky"])
     assert res["fits"]["ok"].tolist() == [True]
     assert res["sci"][hole].sum() == pytest.approx(truth[hole].sum(), rel=0.01)
+
+
+def test_a_failed_final_drizzle_is_a_failed_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F113: when the PSF drizzle at the converged center failed, the core was filled from
+    the PSF of the previous position and the row said 'ok'.
+    """
+    from mophongo import saturate
+
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    hole = _radius() <= 3
+    sci, wht = _images(STAR * _psf_at(dpsf, C + 0.8, C), hole)
+    drizzle, calls = saturate._drizzle_psf_on_cut, []
+
+    def _fail_after_the_loop(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:  # one shift iteration, then the final drizzle
+            raise OSError("no PSF")
+        return drizzle(*args, **kwargs)
+
+    monkeypatch.setattr(saturate, "_drizzle_psf_on_cut", _fail_after_the_loop)
+    res = _repair(sci, wht, dpsf, max_shift_iter=1)
+
+    assert res["fits"]["ok"].tolist() == [False]
+    assert res["fits"]["status"].tolist() == ["final PSF drizzle failed"]
+    assert (res["sci"][hole] == 0).all() and (res["wht"][hole] == 0).all()

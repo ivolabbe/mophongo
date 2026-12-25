@@ -875,7 +875,7 @@ _KERNEL_PSF_SOURCE = "region-map-index, lo-on-detection-grid"
 # or the FLAG_SATURATED_* flagging change their output, so caches written by
 # the older code are rebuilt instead of replayed. Caches from before this key
 # existed count as version 1.
-REPAIR_CACHE_VERSION = "2"
+REPAIR_CACHE_VERSION = "3"
 
 
 def _stamp_provenance(prm: PSFRegionMap, **fields: Any) -> None:

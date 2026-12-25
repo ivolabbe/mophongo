@@ -134,3 +134,39 @@ def test_load_then_phot_on_a_fit_without_sky_file(tmp_path):
     pipe.rerun_photometry()
     np.testing.assert_array_equal(pipe.images[1], alone.images[1])
     assert np.allclose(pipe.table["aper_1"], 2.0)
+
+
+def test_downsample_masks_and_apertures_are_on_the_fit_grid(tmp_path):
+    """With ``multi_resolution_method: downsample`` the fit grid is the native one, 6 x coarser here.
+
+    The sources are isolated: no other segment is in an aperture, so ap_res is the whole residual
+    sum. The catalog aperture asked for is the one measured in.
+    """
+    fit = {"multi_resolution_method": "downsample", "fit_sky": False,
+           "phot": {"aperture_catalog": 1.6}}
+    pipe = pipeline.Pipeline.from_config(_config(_mock(tmp_path), fit=fit))
+    table, residuals = pipe.run()
+    assert residuals[0].shape == (40, 40)
+    np.testing.assert_allclose(table["aper_1"], 1.6, rtol=1e-3)
+    np.testing.assert_allclose(
+        table["ap_res_1"], table["ap_flux_1"] - table["ap_model_1"], atol=1e-3)
+
+
+def test_downsample_masks_a_neighbor_segment(tmp_path):
+    """The neighbor's segment is still left out of the residual sum on the native grid."""
+    fit = {"multi_resolution_method": "downsample", "fit_sky": False,
+           "phot": {"aperture_catalog": 4.0}}
+    pipe = pipeline.Pipeline.from_config(_config(_mock(tmp_path), fit=fit))
+    table, residuals = pipe.run()
+    seg = pipe.segmap[3::6, 3::6]
+    yy, xx = np.mgrid[:40, :40]
+    checked = 0
+    for row in table:
+        x, y = (row["x"] - 2.5) / 6, (row["y"] - 2.5) / 6
+        disk = np.hypot(xx - x, yy - y) < 4.0 / 2 / 0.6 + 1
+        others = disk & (seg != 0) & (seg != row["id"])
+        differs = abs(row["ap_res_1"] - (row["ap_flux_1"] - row["ap_model_1"])) > 1e-3
+        if differs:
+            assert others.any()
+            checked += 1
+    assert checked > 0

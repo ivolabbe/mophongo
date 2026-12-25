@@ -6080,7 +6080,13 @@ class Pipeline:
                 "the photometry: mophongo run <config> psfs phot",
                 idx, n, len(cat), 100.0 * n / max(len(cat), 1), r_ee_pix, cfg.phot.aperture_ee,
             )
-        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix)
+        # On the downsample path the fit grid is the band's own, k times coarser than
+        # the reference grid of the segmap, the hi-res templates and r_cat.
+        k = self.fit_bin_factors[-1] if cfg.multi_resolution_method == "downsample" else 1
+        segmap = self.segmap
+        if k > 1 and segmap is not None:
+            segmap = segmap[k // 2 :: k, k // 2 :: k]
+        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix * k)
         pscale_img = self._pixel_scale_arcsec(
             self.wcs[idx] if self.wcs is not None else None
         ) or np.nan
@@ -6102,8 +6108,8 @@ class Pipeline:
             # to claim, and inside a shared aperture they would be.
             res_omega = res_patch
             other_px = None  # other sources' segment pixels in the patch, if any
-            if self.segmap is not None:
-                seg_patch = self.segmap[tmpl.slices_original]
+            if segmap is not None:
+                seg_patch = segmap[tmpl.slices_original]
                 if seg_patch.shape == res_patch.shape:
                     mine = (seg_patch == int(tmpl.id)) | (seg_patch == int(pid))
                     other = (seg_patch != 0) & ~mine
@@ -6128,9 +6134,10 @@ class Pipeline:
             def _raw(r_pix: float) -> float:
                 return _sum_in(patch, r_pix)
 
-            r_cat_pix = r_cat_by_id.get(int(pid))
-            if not (r_cat_pix is not None and np.isfinite(r_cat_pix) and r_cat_pix > 0):
-                r_cat_pix = r_ee_pix
+            r_cat_ref = r_cat_by_id.get(int(pid))  # reference pixels
+            if not (r_cat_ref is not None and np.isfinite(r_cat_ref) and r_cat_ref > 0):
+                r_cat_ref = r_ee_pix * k
+            r_cat_pix = r_cat_ref / k  # fit pixels
             # The rule: the larger of the two. Below the catalog's aperture
             # floor the EE aperture takes over; above it the band is measured
             # in the catalog's own aperture, which is what leaves cor as a
@@ -6181,7 +6188,7 @@ class Pipeline:
             t_hi = hi_by_id.get(int(tmpl.id))
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
-                ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
+                ap_f = self._aperture_sum_on_template(t_hi, r_cat_ref)
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
                     ee_hi = float(ee_psf_hi.get(int(pid), 1.0))
                     cor = (ap_f / num_hi * ee_hi) / (den / num * ee)

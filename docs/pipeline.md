@@ -467,6 +467,9 @@ drizzled ePSFs.
   counted from 0. Give an odd side, with the PSF on the middle pixel. An
   even side has its center between the four middle pixels: the stamp is
   resampled by half a pixel onto an odd one, with a warning.
+- A file on finer pixels than the target grid is summed over the target
+  pixels, as binning the image does; its values are taken to be integrated
+  over the file's own pixels.
 - The hi-res PSF goes onto the hi-res grid. The lo-res PSF goes onto the
   lo-res grid, unless its file is sampled finer than the lo-res pixel: then
   it goes onto the hi-res grid. Give the lo-res PSF that way, integrated over

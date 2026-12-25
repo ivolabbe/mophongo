@@ -2384,11 +2384,13 @@ class Pipeline:
         corner between the four middle pixels. The stamp returned has an odd side with the
         PSF on its middle pixel, so an even file is resampled also at the same scale.
         Resampling is cubic about the center and keeps the sum, which is the
-        throughput. ``psf.size`` crops the stamp.
+        throughput. A target pixel larger than the file's gets the sum over its area,
+        as when the image is binned; the file's values are taken to be integrated over
+        the file's own pixels. ``psf.size`` crops the stamp.
         """
         from astropy.io import fits
         from astropy.wcs.utils import proj_plane_pixel_scales
-        from scipy.ndimage import map_coordinates
+        from scipy.ndimage import map_coordinates, spline_filter
 
         hdr_m = fits.getheader(mosaic)
         wcs_m = WCS(hdr_m).celestial
@@ -2414,8 +2416,17 @@ class Pipeline:
             n = 2 * int(np.floor(half_arcsec / scale_m)) + 1
             c_in = (np.array(stamp.shape) - 1) / 2.0
             g = (np.arange(n) - (n - 1) / 2.0) * scale_m / scale_p
-            yy, xx = np.meshgrid(g + c_in[0], g + c_in[1], indexing="ij")
-            out = map_coordinates(stamp, [yy, xx], order=3, mode="constant", cval=0.0)
+            # A coarser pixel sums the file over its area: m x m samples, spaced so that they add
+            # the second moment of the larger pixel, (r^2 - 1) / 12. For an integer ratio r this
+            # is the r x r block sum.
+            r = max(scale_m / scale_p, 1.0)
+            m = int(np.ceil(r - 1e-3))
+            step = np.sqrt((r**2 - 1) / (m**2 - 1)) if m > 1 else 0.0
+            sub = (np.arange(m) - (m - 1) / 2.0) * step
+            coef = spline_filter(stamp, order=3)  # once, not for each of the m x m samples
+            out = sum(map_coordinates(coef, np.meshgrid(g + c_in[0] + dy, g + c_in[1] + dx, indexing="ij"),
+                                      order=3, mode="constant", cval=0.0, prefilter=False)
+                      for dy in sub for dx in sub)
             stamp = out * (total / out.sum()) if out.sum() != 0 else out
             logger.info("%s: resampled PSF from %.4f to %.4f arcsec/pix (%dx%d)",
                         Path(path).name, scale_p, scale_m, n, n)

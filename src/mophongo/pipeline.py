@@ -1965,6 +1965,33 @@ class Pipeline:
         )
         return scene.astrom_converged
 
+    def _handle_scene_cuts(
+        self, ifilt: int, scenes: list[Scene], templates: list[Template],
+        weight: np.ndarray | None, config: "_FitConfig",
+    ) -> None:
+        """Mark the sources next to a scene cut, and correct them if the config asks.
+
+        Always measures ``Template.scene_leak``; ``config.scene_cut_overlap`` then solves
+        the cut scenes again (:func:`mophongo.scene.solve_cut_scenes`).
+        """
+        from .scene import measure_scene_leaks, solve_cut_scenes
+
+        leak = np.abs(measure_scene_leaks(scenes, templates))
+        n_off = int(np.sum(leak > 0.3))
+        if n_off:
+            logger.log(
+                logging.INFO if config.scene_cut_overlap else logging.WARNING,
+                "[Scenes] %d of %d template(s) hold light of a neighbor scene: flux off by "
+                "more than 0.3 errors (largest %.1f), see scene_leak_%d%s",
+                n_off, leak.size, float(np.nanmax(leak)), ifilt,
+                "" if config.scene_cut_overlap else "; scene_cut_overlap=true corrects them",
+            )
+        if config.scene_cut_overlap:
+            if weight is None:
+                weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
+            n = solve_cut_scenes(scenes, templates, self.images[ifilt], weight, config)
+            logger.info("[Scenes] %d of %d scene(s) solved again across their cuts", n, len(scenes))
+
     def _solve_frozen_scene(self, id_scene: int, ids: np.ndarray,
                             config: "_FitConfig", ifilt: int):
         """Extract, convolve and solve one frozen source set. Restores state.
@@ -5257,6 +5284,9 @@ class Pipeline:
         # int16, not int8: astropy writes an int8 column as a FITS logical,
         # and -1 comes back as True.
         cat[f"flag_astrom_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
+        # Expected flux offset from the light of other scenes, in flux errors
+        # (scene.measure_scene_leaks): 0 away from scene cuts and without a template.
+        cat[f"scene_leak_{idx}"] = np.zeros(len(cat), dtype=np.float32)
         # Anchor weight from FitConfig.astrom_robust: 1.0 when the pass is off,
         # declined, or found nothing to downweight; 0.0 for a rejected anchor.
         # Always written, so an A/B pair of runs differs in the column values
@@ -5293,6 +5323,7 @@ class Pipeline:
         # minimum rather than a mean, because the question the column answers
         # is whether any part of this source was thrown out of the shift fit.
         astrom_w_of_parent: dict[int, float] = {}
+        leak_of_parent: dict[int, float] = {}  # the largest of a parent's templates
         for k, (tmpl, pid, fl, er, ep) in enumerate(
             zip(templates, parent_ids, fluxes, errs, err_pred)
         ):
@@ -5302,6 +5333,9 @@ class Pipeline:
                 scene_of_parent.setdefault(pid, int(scene_ids[k]))
             aw = float(getattr(tmpl, "astrom_weight", 1.0))
             astrom_w_of_parent[pid] = min(astrom_w_of_parent.get(pid, 1.0), aw)
+            leak_of_parent[pid] = max(
+                leak_of_parent.get(pid, 0.0), float(getattr(tmpl, "scene_leak", 0.0)), key=abs
+            )
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
@@ -5349,6 +5383,7 @@ class Pipeline:
             cat[f"err_pred_{idx}_total"][ci] = err_pred_total_sum[pid]
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
+            cat[f"scene_leak_{idx}"][ci] = leak_of_parent.get(pid, 0.0)
             sid = scene_of_parent.get(pid, -1)
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:
@@ -6777,6 +6812,9 @@ class Pipeline:
                     len(unconverged), len(scenes), niter_scene, tol_txt,
                     ", ".join(f"scene {s.id} ({s.astrom_step:.3f} pix)" for s in slow[:5]),
                 )
+
+            with self._phase("scene cuts"):
+                self._handle_scene_cuts(ifilt, scenes, templates, weights_i, config)
 
             # Every shifted template holds its pre-shift pixels so that each
             # pass resamples the original instead of compounding the cubic

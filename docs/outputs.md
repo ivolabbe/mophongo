@@ -123,6 +123,17 @@ copied through.
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
 
+`scene_leak_<i>`
+: The flux offset expected from the light of other scenes under this source, in
+  units of `err_<i>`; `0` away from scene cuts and for sources with no
+  template. A crowded field is cut into scenes through blends, and a saturated
+  star has a scene of its own. The sources at a cut or under the star's wings
+  come out wrong, most of them too bright: distrust fluxes with absolute values
+  above about 0.3. With sources closer than one FWHM the column
+  overestimates the offset (by a factor 2 at 0.7 FWHM).
+  With `FitConfig.scene_cut_overlap` the fluxes are corrected, and the column
+  holds the offset that was removed.
+
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from
   `FitConfig.astrom_robust`: `1.0` when the robust pass is off, declined the

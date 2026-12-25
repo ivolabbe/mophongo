@@ -893,6 +893,9 @@ Scenes:
   partner, and a merge that would leave the scene wider than this is refused.
   `np.inf` disables all three. The size cap above bounds a scene's template
   count and leaves its shape free; this bounds the shape.
+- `scene_cut_overlap` (*bool*, default `False`): solve scenes that the two
+  limits above cut through a blend once more, together with the sources across
+  the cut (see {doc}`fitting`).
 - `scene_minimum_anchors` (*int*, default `10`): minimum number of bright
   anchors per scene. Also the gate below which `astrom_robust` declines to
   judge a scene, which raises it to `max(scene_minimum_anchors, 2p)` for a

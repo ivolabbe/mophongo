@@ -94,7 +94,7 @@ Config runs fit one band, so columns end in `_1`; units are the fitted mosaic's 
 | `flux_1_total`, `err_1_total` | total: amplitude over the stamp's encircled energy `ee_psf_lo_1` |
 | `ap_flux_est3_1`, `ap_err_est3_1` | Estimator 3, a total on the detection catalog's convention; the mMIRI `f_`, `e_` |
 | `aper_1` | aperture diameter actually used, arcsec |
-| `flag_astrom_1` | 0 scene astrometry converged, 1 not converged, -1 no template |
+| `flag_astrom_1` | 0 scene astrometry converged, 1 not converged (fitted at zero shift), -1 no shift fitted or no template |
 | `scene_1`, `FLAG_SATURATED_*` | scene id; saturation flags copied from the input catalog |
 
 `ap_flux_est3_1` is NaN unless `fit.phot.totcor_col` or the three Kron columns are set.

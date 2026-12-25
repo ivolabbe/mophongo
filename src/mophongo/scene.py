@@ -1207,6 +1207,8 @@ def generate_scenes(
         Move saturated/repaired templates into singleton scenes. Their PSF
         wings extend far beyond their segment and would corrupt the flux
         solution of every neighbor caught in the same coupling graph.
+        The neighbors' scenes then have no template for the star and take
+        its light, unless ``FitConfig.subtract_saturated_stars`` is on.
     normal : tuple, optional
         ``(ATA, ATb)`` of all templates, if the caller has built it already.
 

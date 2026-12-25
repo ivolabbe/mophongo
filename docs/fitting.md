@@ -220,6 +220,17 @@ shift. These scenes never pass through the merge step, so they are exempt
 from `minimum_bright` by construction. All parameters and defaults are
 documented in the {doc}`api` reference.
 
+No other scene has a template for such a star, so the sources under its wings
+take its light: in a mock `flux_<i>_total` is 2.1 times the truth at 0.3 to
+0.85 arcsec from the star and 1.25 times at 0.85 to 1.35.
+`FitConfig.subtract_saturated_stars` (default `False`) solves the star scenes
+first and takes their fitted models off the image while the rest is solved
+(1.13 and 1.06 times, as in a joint fit). It is off because `ap_flux_est3_<i>`
+went from 0.73 to 0.53 times the truth inside 0.85 arcsec in that mock: its
+catalog aperture correction is too low beside the star, and the star's light
+hid that. With an unbiased correction it goes from 1.62 to 1.04 times.
+`Pipeline.refit_scene` ignores the option.
+
 ```python
 from mophongo.fit import FitConfig
 from mophongo.scene import generate_scenes
@@ -565,6 +576,7 @@ page.
 | `scene_coupling_thresh` | `float` | `1e-3` | Leakage score above which templates share a scene. |
 | `scene_max_size` | `int \| None` | `1000` | Soft cap on templates per scene, enforced by local threshold-raising. `None` disables. |
 | `scene_max_merge_radius` | `float` | `1500.0` | The scene length scale (pixels): scenes wider than this are split, underfilled scenes look no further for a merge partner, and a merge that would exceed it is refused. `np.inf` disables all three. |
+| `subtract_saturated_stars` | `bool` | `False` | Solve the scenes of saturated stars first and take their models off the image while the other scenes are solved. Corrects `flux_<i>_total` near the star, lowers `ap_flux_est3_<i>`. |
 | `generate_scene_catalog` | `bool` | `False` | Write `scene_catalog_<i>.ecsv` and exit without fitting. |
 
 Aperture fields (the `phot` block: `aperture_diam`, `aperture_ee`,

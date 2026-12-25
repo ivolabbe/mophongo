@@ -893,6 +893,9 @@ Scenes:
   partner, and a merge that would leave the scene wider than this is refused.
   `np.inf` disables all three. The size cap above bounds a scene's template
   count and leaves its shape free; this bounds the shape.
+- `subtract_saturated_stars` (*bool*, default `False`): take the fitted models
+  of saturated stars off the image while the scenes under their wings are
+  solved (see {doc}`fitting`).
 - `scene_minimum_anchors` (*int*, default `10`): minimum number of bright
   anchors per scene. Also the gate below which `astrom_robust` declines to
   judge a scene, which raises it to `max(scene_minimum_anchors, 2p)` for a

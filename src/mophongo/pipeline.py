@@ -6750,11 +6750,39 @@ class Pipeline:
                 "[Scenes] solving %d scene(s), up to %d astrometric pass(es) "
                 "each (tol %s)", len(scenes), niter_scene, tol_txt,
             )
+            # A saturated star has a scene of its own, so no other scene has a
+            # template for the light in its wings. With subtract_saturated_stars
+            # the stars are solved first, brightest first, and their fitted models
+            # are off the image while the other scenes are solved. The pixels are
+            # put back afterwards: the residual, the apertures and the figures
+            # need the real image.
+            star_scenes: list[Scene] = []
+            if config.subtract_saturated_stars:
+                star_scenes = sorted(
+                    (s for s in scenes if all(t.is_saturated for t in s.templates)),
+                    key=lambda s: -float(np.max(s.b)),
+                )
+                logger.info(
+                    "[Scenes] %d saturated star(s) solved first and taken off the image "
+                    "for the other scenes", len(star_scenes),
+                )
+            star_ids = {s.id for s in star_scenes}
             unconverged: list[Scene] = []
-            for scn in scenes:
-                scn.set_band(images[ifilt], weights_i, config=config)
-                if self._refine_scene_astrometry(scn, config) is False:
-                    unconverged.append(scn)
+            star_pixels: list[tuple[tuple[slice, slice], np.ndarray]] = []
+            try:
+                for scn in star_scenes + [s for s in scenes if s.id not in star_ids]:
+                    if any(_bbox_overlaps(scn.bbox, s.bbox) for s in star_scenes if s is not scn):
+                        scn.A, scn.b = None, None  # built on the image with the stars in it
+                    scn.set_band(images[ifilt], weights_i, config=config)
+                    if self._refine_scene_astrometry(scn, config) is False:
+                        unconverged.append(scn)
+                    if scn.id in star_ids:
+                        sl = _slices_from_bbox(scn.bbox)
+                        star_pixels.append((sl, images[ifilt][sl].copy()))
+                        images[ifilt][sl] -= scn.model_image()
+            finally:
+                for sl, pixels in reversed(star_pixels):
+                    images[ifilt][sl] = pixels
 
             niters = [s.astrom_niter for s in scenes]
             logger.info(

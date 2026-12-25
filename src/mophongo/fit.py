@@ -332,6 +332,13 @@ class FitConfig:
     # length its shift field assumes, tight enough to break up the dendritic
     # cases. np.inf disables all three, the behaviour before 2026-08-13.
     scene_max_merge_radius: float = 1500.0
+    # A saturated star has a scene of its own, so the scenes under its wings have no
+    # template for its light, and their fluxes take it. True solves the star scenes
+    # first and takes their fitted models off the image while the others are solved.
+    # Off by default: it corrects flux_<i>_total, but in a mock whose catalog aperture
+    # correction is too low beside the star, ap_flux_est3_<i> moved further below the
+    # truth inside 0.85 arcsec (docs/fitting.md).
+    subtract_saturated_stars: bool = False
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
     # Fit one constant sky level per scene together with the fluxes, instead of
     # subtracting the smooth background map (group_sky.py). For confused images

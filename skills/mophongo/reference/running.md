@@ -97,6 +97,7 @@ Every subcommand takes the config JSON or the run's `out_dir`.
 | `mophongo psf <map or config> <ra> <dec>` | `-o OUT`, `--map-kind {psf_hi,psf_lo,kernel}`, `--pixel-scale` |
 | `mophongo stamps <config> <id> [id ...]` | `--ifilt`, `--half-size`, `-o OUT_DIR` |
 | `mophongo diag <config> <id> [id ...]` | `--ifilt`, `--style {subphot,stages}`, `--size`, `--half-size`, `-o OUT_DIR` |
+| `mophongo astrometry <out_dir>` (or a directory of out_dirs, or a config) | `--ifilt`, `-o OUT_DIR`; lists scenes whose shift disagrees with their neighbors, no refit |
 | `mophongo config <out.json>` | `--force` to overwrite |
 | `mophongo-repair <sci> <wht>` | `--filter`, `--csv`, `--psf-dir`, `--psf-pattern`, `--no-build-psf`, `--catalog`, `--segmap`, `--flux-frac`, `--merge`, `--out-dir`, `--mode {repair,subtract}`, `--plots`, ... (`docs/repair.md`) |
 

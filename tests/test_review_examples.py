@@ -316,6 +316,18 @@ def test_catalog_staged_on_ozstar_counts_as_staged(tmp_path: Path,
     assert mmc.is_staged(staged)
 
 
+
+def test_configs_need_a_staged_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a staged catalog the generator stops: the release Kron columns leave
+    ``use_circle = 1`` sources without a total (est3 NaN)."""
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    monkeypatch.setattr(mmc, "STAGE", tmp_path)
+    monkeypatch.setattr(mmc, "FRED_CATALOGS", tmp_path / "fred_catalogs_stage.tsv")
+    cat = tmp_path / "MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"
+    files = mmc.FieldFiles(*(tmp_path / n for n in ("sci", "wht", "csv", "seg")), cat)
+    with pytest.raises(FileNotFoundError, match="stage_catalogs.py"):
+        mmc.band_configs(mmc.RELEASES[0], files)
+
 # ----------------------------------------------------------- run_bcgsub.sh (F205)
 
 #: Stands in for the venv python: records its arguments, and for the

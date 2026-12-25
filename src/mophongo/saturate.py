@@ -1038,6 +1038,24 @@ def repair_saturated_holes(
                 fit_mode = "donut+pedestal"
                 final = buf
 
+        # A dead pixel on a bright galaxy passes the buffer filter. The fit then
+        # walks from that pixel to the nucleus, which has good data, and needs
+        # a pedestal or ends at the shift limit. A star at the onset of
+        # saturation can also lie off its hole, but follows the PSF.
+        ys, xs = np.nonzero(binary_fill_holes(hole_mask_cut))
+        off_hole = float(np.hypot(ys - cy, xs - cx).min())
+        if off_hole > 1.5 and (
+            fit_mode == "donut+pedestal"
+            or np.hypot(*shift_total) > 0.99 * shift_cap
+        ):
+            fit_rows.append(_failed_row(
+                hid, yc0, xc0, r_eq, r_in, r_out,
+                f"center {off_hole:.1f} px off the hole - not saturation",
+                significance=sig, buffer_snr=buffer_snr,
+                shift=tuple(shift_total),
+            ))
+            continue
+
         cumshift_mag = float(np.hypot(*shift_total))
 
         # Comparison: amplitude-only fit at the original hole centroid

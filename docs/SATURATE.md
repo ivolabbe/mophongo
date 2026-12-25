@@ -106,6 +106,11 @@ For each detected hole:
   `fit_mode = "donut+pedestal"`. **Only `A·ψ` is replaced/subtracted —
   the pedestal stays in the image.**
 
+* A fitted centre more than 1.5 px off the hole, with a pedestal or at
+  the shift cap, is a galaxy with a dead pixel near its nucleus: no action,
+  status `"center … off the hole - not saturation"`. A star at the onset
+  of saturation can also lie off its hole, but needs no pedestal.
+
 ### 5. Bad-fit guard
 
 If `Σ|residual| / Σ|A·ψ|` over the donut exceeds `max_resid_frac = 1.0`,

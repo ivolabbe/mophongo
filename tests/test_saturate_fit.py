@@ -138,3 +138,34 @@ def test_a_failed_final_drizzle_is_a_failed_repair(
     assert res["fits"]["ok"].tolist() == [False]
     assert res["fits"]["status"].tolist() == ["final PSF drizzle failed"]
     assert (res["sci"][hole] == 0).all() and (res["wht"][hole] == 0).all()
+
+
+def test_a_dead_pixel_on_a_galaxy_is_not_a_saturated_star(tmp_path: Path) -> None:
+    """UTIL-02: the fit walked from the dead pixel to the nucleus and the galaxy was repaired."""
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    halo = np.exp(-0.5 * _radius() ** 2 / 5.0**2)
+    galaxy = STAR * _psf_at(dpsf, C, C) + 2 * STAR * halo / halo.sum()
+    dead = np.zeros((SIZE, SIZE), bool)
+    dead[C + 1, C + 2] = True
+    sci, wht = _images(galaxy, dead)
+
+    res = _repair(sci, wht, dpsf)
+
+    assert res["fits"]["ok"].tolist() == [False]
+    assert "off the hole" in res["fits"]["status"][0]
+    np.testing.assert_array_equal(res["sci"], sci)
+    np.testing.assert_array_equal(res["wht"], wht)
+
+
+def test_a_star_with_its_hole_off_center_is_repaired(tmp_path: Path) -> None:
+    """The onset of saturation: a small hole beside the center of a clean star stays a repair."""
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    truth = STAR * _psf_at(dpsf, C, C)
+    hole = np.zeros((SIZE, SIZE), bool)
+    hole[C + 1, C + 2] = True
+
+    sci, wht = _images(truth, hole)
+    res = _repair(sci, wht, dpsf)
+
+    assert res["fits"]["ok"].tolist() == [True]
+    assert res["sci"][C + 1, C + 2] == pytest.approx(truth[C + 1, C + 2], rel=0.01)

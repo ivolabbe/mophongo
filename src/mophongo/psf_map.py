@@ -481,33 +481,24 @@ class PSFRegionMap:
         ``psf_key_1``/``psf_key_2`` (``psf_key_1`` only for a Polygon). The
         result carries no ``psfs``; the caller fills them in.
         """
-        import geopandas as gpd
-        from shapely.geometry import Polygon
-
-        overlays = []
+        geoms, keys = self.regions.geometry.to_numpy(), self.regions["psf_key"].to_numpy()
         if isinstance(other, PSFRegionMap):
-            # Overlay with another PSFRegionMap
-            for i, reg1 in self.regions.iterrows():
-                for j, reg2 in other.regions.iterrows():
-                    intersection = _polygonal(reg1.geometry.intersection(reg2.geometry))
-                    if not intersection.is_empty:
-                        overlays.append({
-                            "geometry": intersection,
-                            "psf_key_1": reg1.psf_key,
-                            "psf_key_2": reg2.psf_key
-                        })
+            # Only regions whose bounding boxes meet can overlap: a few in a thousand of
+            # all pairs. In the order of the regions of this map, then of the other's.
+            other_geoms = other.regions.geometry.to_numpy()
+            i, j = STRtree(other_geoms).query(geoms)
+            order = np.lexsort((j, i))
+            i, j = i[order], j[order]
+            overlays = shapely.intersection(geoms[i], other_geoms[j])
+            parents = {"psf_key_1": keys[i], "psf_key_2": other.regions["psf_key"].to_numpy()[j]}
         elif isinstance(other, Polygon):
-            # Overlay with a single Polygon
-            for i, reg1 in self.regions.iterrows():
-                intersection = _polygonal(reg1.geometry.intersection(other))
-                if not intersection.is_empty:
-                    overlays.append({
-                        "geometry": intersection,
-                        "psf_key_1": reg1.psf_key
-                    })
+            overlays = shapely.intersection(geoms, other)
+            parents = {"psf_key_1": keys}
         else:
             raise TypeError("overlay_with: 'other' must be a PSFRegionMap or a shapely Polygon.")
-        if not overlays:
+        overlays = np.array([_polygonal(g) for g in overlays], dtype=object)
+        overlap = ~shapely.is_empty(overlays)
+        if not overlap.any():
             other_name = other.name if isinstance(other, PSFRegionMap) else "the polygon"
             raise ValueError(
                 f"overlay_with: {self.name!r} and {other_name!r} do not overlap; check "
@@ -518,7 +509,10 @@ class PSFRegionMap:
         # footprints of the map they came from, and a frame built without one
         # writes a GeoJSON with no projection -- which pyogrio warns about, and
         # which `from_geojson` then reads back as CRS-less.
-        overlay_gdf = gpd.GeoDataFrame(overlays, crs=getattr(self.regions, "crs", None))
+        overlay_gdf = gpd.GeoDataFrame(
+            {"geometry": overlays[overlap], **{name: k[overlap] for name, k in parents.items()}},
+            crs=getattr(self.regions, "crs", None),
+        )
         overlay_gdf = overlay_gdf[overlay_gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].reset_index(drop=True)
         overlay_gdf["psf_key"] = overlay_gdf.index  # Assign new unique keys
 

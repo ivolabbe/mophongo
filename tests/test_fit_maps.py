@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -49,6 +50,7 @@ class _GaussDrizzlePSF:
         self.driz_pscale = float(proj_plane_pixel_scales(grid)[0] * 3600)
         self.driz_footprint = Polygon(WCS(fits.getheader(driz_image)).calc_footprint())
         self.footprint = {("exp1", 1): self.driz_footprint}
+        self.epsf_obj = SimpleNamespace(epsf={})
 
     def drizzle_params(self) -> tuple[str, float]:
         return "square", 0.75

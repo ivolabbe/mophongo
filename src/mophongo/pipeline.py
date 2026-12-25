@@ -2427,6 +2427,19 @@ class Pipeline:
             self._load_epsf(self.dpsf_lo, cfg.psf.pattern_lo, cfg.csv_lo, "lo")
             self._epsf_loaded = True
 
+    def _release_epsf(self) -> None:
+        """Drop the ePSF grids once the maps and the saturation repair are made.
+
+        Nothing in a fit or a photometry pass reads them, and a shared ``psf.dir`` holds
+        gigabytes of them; :meth:`_ensure_dpsfs` loads them again if a map is rebuilt.
+        """
+        if not getattr(self, "_epsf_loaded", False):
+            return
+        for dpsf in (self.dpsf_hi, self.dpsf_lo):
+            dpsf.epsf_obj.epsf.clear()
+        self._epsf_loaded = False
+        logger.info("released the ePSF grids; memory: %.1f GB", memory())
+
     def _missing_psf_dates(self, pattern: str, csv: str) -> list[float]:
         """Epochs this band needs for which no grid file exists.
 
@@ -3624,6 +3637,7 @@ class Pipeline:
                 self._load_fit_maps()
             else:
                 self._ensure_maps()
+            self._release_epsf()
 
         # finish construction: regular __init__ on the loaded products.
         # psfs[0] is the hi-res map, which template extension needs; it is None
@@ -7432,6 +7446,7 @@ class Pipeline:
                 self.psfs[0] = self.prm_hi  # template extension reads psfs[0]
                 self.psfs[-1] = self.prm_lo
                 self.kernels[-1] = self.prm_kern
+            self._release_epsf()
 
         images = self.images
         segmap = self.segmap

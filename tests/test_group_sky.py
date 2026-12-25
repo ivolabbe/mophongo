@@ -138,6 +138,21 @@ def test_config_runs_fit_the_sky_and_restore_it(tmp_path: Path) -> None:
         np.testing.assert_allclose(again.table[col], first.table[col], rtol=1e-4)
 
 
+def test_the_sky_is_subtracted_once_per_image(tmp_path: Path) -> None:
+    """Photometry passes in the process of the fit, or repeated on one object, see the image of the fit."""
+    path = _mock(tmp_path)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "save_stamps": True}))  # a pass after the fit reads them
+    first = _config_run(path)
+    assert np.abs(first.group_sky.map).max() > 0
+    image, obs = first.images[1].copy(), np.array(first.table["ap_flux_obs_1"])
+    loaded = pipeline.Pipeline.from_config(path)
+    for pipe in (first, loaded, loaded):  # as `mophongo run cfg.json all phot`, then two passes on one object
+        pipe.rerun_photometry()
+        np.testing.assert_array_equal(pipe.images[1], image)
+        np.testing.assert_allclose(pipe.table["ap_flux_obs_1"], obs, rtol=1e-6)
+    np.testing.assert_array_equal(loaded.load_data().load_fit().images[1], image)  # new data: subtracted again
+
+
 def test_fits_without_a_sky_file_keep_the_background_map(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A fit from before the option (no fit_sky in its config, no sky file) is restored as it was made."""
     path = _mock(tmp_path)

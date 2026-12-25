@@ -1669,6 +1669,8 @@ class Pipeline:
         self.tmpls: Templates | None = None
         self.templates_extracted: Templates | None = None
         self.templates_extended: Templates | None = None
+        # sky per scene (FitConfig.fit_sky); set when it is subtracted from the image
+        self.group_sky = None
         # derived from images/residuals on access, never stored (see _ModelImages)
         self.model_images = _ModelImages(self)
 
@@ -4742,7 +4744,8 @@ class Pipeline:
             self.all_templates = [templates]
             self.write_stamps(ifilt=ifilt)
 
-        if config.fit_sky:
+        # once only: after a run or an earlier load_fit the image has no sky left
+        if config.fit_sky and self.group_sky is None:
             from .group_sky import read_sky_map
 
             # the residual was made with the fitted sky subtracted

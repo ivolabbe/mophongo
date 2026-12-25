@@ -448,7 +448,8 @@ class Template(Cutout2D):
         wcs: WCS | None = None,
         **kwargs,
     ) -> None:
-        super().__init__(data, position, size, mode="partial", fill_value=0.0, copy=copy, wcs=wcs, **kwargs)
+        # wcs is not passed on: Cutout2D would copy it for every template (see `wcs`)
+        super().__init__(data, position, size, mode="partial", fill_value=0.0, copy=copy, **kwargs)
         # do not allow writing into a view
         #        if not copy:
         #            self.data.flags.writeable = False
@@ -532,8 +533,7 @@ class Template(Cutout2D):
         used (sky lookups, and as the parent WCS handed to a reprojection). The
         default deepcopy gives every copied template its own, which costs about
         10 kB per template next to a 40 kB stamp -- 1.3 GB for one copied set
-        on a MINERVA field. The cutout's own ``wcs`` is still copied: that one
-        is per-template and describes geometry a copy may change.
+        on a MINERVA field.
         """
         if self.wcs_original is not None:
             memo.setdefault(id(self.wcs_original), self.wcs_original)
@@ -542,6 +542,27 @@ class Template(Cutout2D):
         for key, value in self.__dict__.items():
             setattr(new, key, deepcopy(value, memo))
         return new
+
+    @property
+    def wcs(self) -> WCS | None:
+        """WCS of the cutout, made from ``wcs_original`` when it is read.
+
+        The fit reads the parent's WCS only; a stored copy costs 9 kB per template.
+        """
+        parent = self.__dict__.get("wcs_original")
+        if self._wcs is not None or parent is None:
+            return self._wcs
+        out = deepcopy(parent)
+        out.wcs.crpix -= self._origin_original_true
+        out.array_shape = self.shape
+        if parent.sip is not None:
+            crpix = parent.sip.crpix - self._origin_original_true
+            out.sip = Sip(parent.sip.a, parent.sip.b, parent.sip.ap, parent.sip.bp, crpix)
+        return out
+
+    @wcs.setter
+    def wcs(self, value: WCS | None) -> None:
+        self._wcs = value
 
     @property
     def is_deblended(self) -> bool:

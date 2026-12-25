@@ -257,6 +257,7 @@ def get_bg_and_ivar(
     dilate: int = 3,
     label: str = "",
     need_bg: bool = True,
+    mask_passes: int = 0,
 ):
     """
     Fit a smooth background on the coarse grid (mask-aware), subtract it,
@@ -289,6 +290,11 @@ def get_bg_and_ivar(
         the calibrated weights are wanted: on a mosaic-sized input the
         background alone is another 3.5 GB, and its median is logged here
         anyway. ``bg_img`` is then ``None``.
+    mask_passes
+        How often the source mask is made again on the image minus the
+        background, to release sky that the first mask took for a source.
+        The first mask is cut against one median of the whole image, so it
+        covers the high end of a sky gradient. 0 keeps that one mask.
 
     Returns
     -------
@@ -377,6 +383,23 @@ def get_bg_and_ivar(
     #    convert sigma to coarse pixels
     bg_sigma_bin = max(float(step), 8.0)
     bg_img_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=bg_sigma_bin, truncate=3.0)
+
+    # 5b) make the mask again on the image minus that background, which releases
+    #     the high end of a gradient. A later mask can only release blocks of the
+    #     first one: a mask free to grow swallowed the crowded core of Abell 2744,
+    #     where the background is then extrapolated from over-subtracted holes.
+    first_bgmask = bgmask
+    for _ in range(mask_passes if np.any(pos) else 0):
+        det_pass = np.zeros_like(det)
+        det_pass[pos] = (s_bin - bg_img_bin)[pos] * np.sqrt(w_bin[pos], dtype=np.float32)
+        det_pass -= np.median(det_pass[pos])
+        sigma_pass = np.median(np.abs(det_pass[pos])) * np.float32(1.4826)
+        source = coarse_source_mask(
+            det_pass, sigma_pass, detect_thresh=detect_thresh, faint_thresh=faint_thresh,
+            dilate=dilate, min_npixels_bright=min_npixels_bright, min_npixels_faint=min_npixels_faint,
+        )
+        bgmask = first_bgmask | (pos & ~source)
+        bg_img_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=bg_sigma_bin, truncate=3.0)
 
     # 6) subtract bg and re-measure σ on bg pixels
     s_bin_bsub = s_bin - bg_img_bin

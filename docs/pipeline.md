@@ -341,6 +341,12 @@ Optional fields:
   passed to {func}`mophongo.catalog.get_bg_and_ivar`, which calibrates the
   weights on the scatter around that background. The background itself is
   subtracted only with `"fit_sky": false`.
+- `bg_mask_passes` (*int*, default `0`): how often the source mask of that
+  background is made again on the low-resolution image minus the background
+  (3 is enough). The one mask of `0` takes the high end of a sky gradient for
+  sources and leaves that sky in. Use it for a mosaic with a gradient or
+  diffuse light, such as Abell 2744; where the sky is flat it can take a
+  little too much (UDS F770W, see {doc}`catalog`).
 - `footprint_filter` (*bool*, default `True`): keep only catalog sources
   where `wht_lo > 0`.
 - `trial` (*dict | None*, default `None`): trial patch for fast

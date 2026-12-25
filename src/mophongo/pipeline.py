@@ -328,6 +328,9 @@ class RunConfig:
     # reload. Set None for a per-run cache in out_dir/repaired/.
     repair_cache_path: str | None = ".."
     bg_filter_sigma: float = 64.0  # get_bg_and_ivar background filter
+    # How often get_bg_and_ivar makes its source mask again on the lo-res image
+    # minus the background, to release the high end of a sky gradient. 0: one mask.
+    bg_mask_passes: int = 0
     footprint_filter: bool = True  # keep only sources with wht_lo > 0
     # Trial patch for fast iteration: ``{"center": [ra, dec], "radius": 1.5}``
     # (degrees, arcmin), optionally ``"margin"`` in arcsec. ``None`` = full
@@ -3183,6 +3186,7 @@ class Pipeline:
             bg, ivar = self._bg_and_ivar_boxed(
                 sci_lo, wht_lo, box_lo,
                 bg_filter_sigma=cfg.bg_filter_sigma,
+                mask_passes=cfg.bg_mask_passes,
                 label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}"
                       f"{' (1/rms^2)' if cfg.wht_lo_kind == 'rms' else ''}",
             )

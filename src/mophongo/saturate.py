@@ -21,8 +21,8 @@ Notes
   applies the recovered shift, and re-drizzles the PSF stamp at the refined
   center until the shift converges.
 - The PSF beyond the empirical stamp is unknown; pixels outside PSF support
-  are excluded from the fit. If ``r_in`` exceeds the PSF half-width, the
-  source is skipped.
+  are excluded from the fit. ``r_out`` ends at the untapered part of the PSF
+  grid; if ``r_in`` exceeds it, the source is skipped.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from scipy.ndimage import (
     find_objects,
     label as nd_label,
 )
+from shapely.geometry import Point
 
 from .psf import DrizzlePSF
 from .utils import get_slice_wcs
@@ -564,6 +565,29 @@ def _native_psf_drz_size(
     return int(np.ceil(native_pix * flt_pscale / drz_pscale))
 
 
+def _psf_grid_radius(
+    dpsf: DrizzlePSF, ra: float, dec: float, pattern: str | None,
+) -> float:
+    """Radius in drizzle pixels inside which the PSF at a position is untapered.
+
+    The grids go to zero over their last 4 native pixels when they are loaded
+    (``edge_taper_pixels``). The smallest grid of the exposures at the position
+    counts; the selection is that of :meth:`DrizzlePSF.get_psf`.
+    """
+    pattern = pattern if pattern is not None else dpsf.epsf_obj.filter_pattern
+    radii = []
+    for key in dpsf.flt_keys:
+        if not dpsf.footprint[key].contains(Point(ra, dec)):
+            continue
+        hdr = dpsf.hdrs[key]
+        mjd = float(hdr.get("mjd-avg", hdr.get("MJD-AVG", 0.0)) or 0.0) or None
+        cube = dpsf.epsf_obj.epsf.get(dpsf._resolve_epsf_key(pattern, key[0], mjd))
+        if cube is None:  # no grid: the PSF drizzle reports it and fails the star
+            continue
+        radii.append((min(cube.shape[:2]) / 4 / 2 - 4.0) * get_wcs_pscale(dpsf.wcs[key]))
+    return min(radii) / dpsf.driz_pscale if radii else float("inf")
+
+
 def repair_saturated_holes(
     sci: np.ndarray,
     wht: np.ndarray,
@@ -872,6 +896,19 @@ def repair_saturated_holes(
             ra, dec = (float(v) for v in sub_wcs.pixel_to_world_values(cx, cy))
         except Exception:
             ra, dec = (float(v) for v in wcs.pixel_to_world_values(xc0, yc0))
+
+        # Beyond the PSF grid the model has no light: the ring then holds star
+        # light that a pedestal takes up, and the amplitude comes out too low.
+        r_psf = _psf_grid_radius(dpsf, ra, dec, psf_filter)
+        if r_in >= r_psf:
+            logger.warning("hole %d: radius %.0f px exceeds the PSF grid (%.0f px); "
+                           "not repaired", hid, r_in, r_psf)
+            fit_rows.append(_failed_row(
+                hid, yc0, xc0, r_eq, r_in, r_out, "hole exceeds PSF grid",
+                significance=sig, buffer_snr=buffer_snr,
+            ))
+            continue
+        r_out = min(r_out, r_psf)
 
         psf_cut: np.ndarray | None = None
         n_iter = 0

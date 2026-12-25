@@ -220,3 +220,51 @@ def test_the_edge_of_the_field_is_not_a_fragment(tmp_path: Path) -> None:
     assert row["ok"] and (res["wht"][hole] > 0).all()
     ring = _radius() <= 5 + 2 * np.sqrt(2)  # the dilated hole may reach over the edge
     assert (res["wht"][outside & ~ring] == 0).all()
+
+
+class _WingedEPSF(_FakeEPSF):
+    """Gaussian core plus broad wings; optionally on a small grid with the loader's edge taper."""
+
+    def __init__(self, native_size: int | None = None) -> None:
+        super().__init__()
+        self.half = None if native_size is None else native_size / 2.0
+        if native_size is not None:
+            n = 4 * native_size + 1
+            self.epsf = OrderedDict({"TEST": np.ones((n, n, 1), dtype=np.float32)})
+
+    def eval_ePSF(self, psf_xy, dx, dy, extended_data=None) -> np.ndarray:
+        wing = (1.0 + (dx**2 + dy**2) / 36.0) ** -1.5 / (2.0 * np.pi * 36.0)
+        psf = 0.5 * super().eval_ePSF(psf_xy, dx, dy) + 0.5 * wing
+        if self.half is not None:
+            edge = (self.half - np.maximum(np.abs(dx), np.abs(dy))) / 4.0
+            psf = psf * 0.5 * (1.0 - np.cos(np.pi * np.clip(edge, 0.0, 1.0)))
+        return psf.astype(np.float32)
+
+
+@pytest.mark.parametrize("r_hole", [16, 25])
+def test_a_large_hole_is_fitted_inside_the_psf_grid_only(tmp_path: Path, r_hole: int) -> None:
+    """UTIL-03 = F181: the ring reached the tapered edge of the PSF grid and beyond, where a
+    pedestal took up the wings of the star, and the amplitude was far too low.
+    """
+    star = 1e8
+    truth = star * _psf_at(_dpsf(tmp_path, _WingedEPSF()), C, C)
+    sci, wht = _images(truth, _radius() <= r_hole)
+    dpsf = _dpsf(tmp_path, _WingedEPSF(native_size=64))  # untapered to 28 px
+
+    row = _repair(sci, wht, dpsf, min_buffer_snr=1.0)["fits"][0]
+
+    assert row["ok"] and row["fit_mode"] == "donut"
+    assert row["amplitude"] == pytest.approx(star, rel=0.01)
+    assert row["r_out"] < 28.2
+
+
+def test_a_hole_larger_than_the_psf_grid_is_left_alone(tmp_path: Path) -> None:
+    """UTIL-03 = F181: the module says such a source is skipped; it was repaired."""
+    truth = 1e8 * _psf_at(_dpsf(tmp_path, _WingedEPSF()), C, C)
+    sci, wht = _images(truth, _radius() <= 30)
+    dpsf = _dpsf(tmp_path, _WingedEPSF(native_size=64))
+
+    res = _repair(sci, wht, dpsf, min_buffer_snr=1.0)
+
+    assert res["fits"]["status"].tolist() == ["hole exceeds PSF grid"]
+    np.testing.assert_array_equal(res["sci"], sci)

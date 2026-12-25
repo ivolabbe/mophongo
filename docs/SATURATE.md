@@ -82,6 +82,9 @@ For each detected hole:
 
 ### 3. Joint amplitude + sub-pixel shift fit
 
+* **PSF grid limit**: `r_out` ends where the edge taper of the smallest ePSF
+  grid at the position starts (`fov / 2` minus 4 native px). A hole with
+  `r_in` beyond that is skipped with status `"hole exceeds PSF grid"`.
 * **Drizzle** the STPSF onto the cutout WCS at the current `(RA, Dec)`.
 * **Linearised LSQ** on the donut `[r_in, r_out]` with `bad_mask =
   dilated_mask`, solving

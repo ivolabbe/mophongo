@@ -241,6 +241,14 @@ class PsfConfig:
     # CRDS convention).
     file_hi: str | None = None
     file_lo: str | None = None
+    # How the mosaics were drizzled: the pixfrac and the drizzle kernel, which
+    # set the width of the model PSFs. None reads the PIXFRAC and KERNEL cards
+    # of sci_hi / sci_lo; a value here goes before the card. With neither, the
+    # run stops: nothing is assumed.
+    pixfrac_hi: float | None = None
+    pixfrac_lo: float | None = None
+    driz_kernel_hi: str | None = None
+    driz_kernel_lo: str | None = None
 
 
 @dataclass
@@ -2172,7 +2180,8 @@ class Pipeline:
         cfg = self.run_config
         if self.dpsf_hi is None:
             self.dpsf_hi = DrizzlePSF(
-                driz_image=str(cfg.sci_hi), csv_file=str(cfg.csv_hi)
+                driz_image=str(cfg.sci_hi), csv_file=str(cfg.csv_hi),
+                kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
             )
             # Lo-res stamps go onto the detection grid that sci_lo nests in. On
             # sci_lo's own grid the kernel step resized them k-fold, which changed
@@ -2182,6 +2191,7 @@ class Pipeline:
             self.dpsf_lo = DrizzlePSF(
                 driz_image=str(cfg.sci_lo), csv_file=str(cfg.csv_lo),
                 grid_image=str(cfg.sci_hi),
+                kernel=cfg.psf.driz_kernel_lo, pixfrac=cfg.psf.pixfrac_lo,
             )
             logger.info(
                 "exposures behind the mosaics: hi %d, lo %d",
@@ -2546,12 +2556,16 @@ class Pipeline:
         with self._phase("epsf grids"):
             self._ensure_dpsfs()
         cfg = self.run_config
+        # a map that does not record its drizzle parameters is rebuilt: which ones made
+        # it cannot be told once the mosaic header has changed
+        kern_hi, pixfrac_hi = self.dpsf_hi.drizzle_params()
+        kern_lo, pixfrac_lo = self.dpsf_lo.drizzle_params()
         want_hi = {"pattern": cfg.psf.pattern_hi, "psf_size": float(cfg.psf.size or 0.0),
-                   "blur_fwhm": 0.0}
+                   "blur_fwhm": 0.0, "driz_kernel": kern_hi, "pixfrac": pixfrac_hi}
         want_lo = {"pattern": cfg.psf.pattern_lo, "psf_size": float(cfg.psf.size or 0.0),
                    "blur_fwhm": float(self._blur_fwhm() or 0.0),
                    # maps without it hold stamps on the lo-res grid: rebuild them
-                   "grid": "detection"}
+                   "grid": "detection", "driz_kernel": kern_lo, "pixfrac": pixfrac_lo}
         if self.f_psf_hi.exists() and self.f_psf_lo.exists() and not overwrite:
             with self._phase("psf maps") as phase:
                 cached_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))
@@ -2567,8 +2581,10 @@ class Pipeline:
                     self._anchor_psf_maps(cached_hi, cached_lo, write=True)
                     self.prm_hi, self.prm_lo = cached_hi, cached_lo
                     logger.info(
-                        "loaded cached PSF maps from %s (psf_size=%.3g, blur=%.3g)",
+                        "loaded cached PSF maps from %s (psf_size=%.3g, blur=%.3g, "
+                        "pixfrac hi=%.3g lo=%.3g)",
                         self.out_dir, want_lo["psf_size"], want_lo["blur_fwhm"],
+                        pixfrac_hi, pixfrac_lo,
                     )
                     return self
             logger.warning(
@@ -2884,6 +2900,8 @@ class Pipeline:
             "catalog": str(cfg.catalog),
             "version": REPAIR_CACHE_VERSION,
         }
+        if cfg.psf.pixfrac_hi is not None or cfg.psf.driz_kernel_hi is not None:
+            prov["drizzle"] = f"{cfg.psf.driz_kernel_hi} {cfg.psf.pixfrac_hi}"
         for key in ("sci_hi", "wht_hi", "segmap", "catalog"):
             prov[key + "_mtime"] = str(int(Path(prov[key]).stat().st_mtime))
         return prov
@@ -3194,6 +3212,7 @@ class Pipeline:
                         driz_image=str(cfg.sci_hi),
                         info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
                               self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
+                        kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
                     )
                     try:
                         self._load_epsf(stamp_dpsf, pattern_halo, cfg.csv_hi, "halo")

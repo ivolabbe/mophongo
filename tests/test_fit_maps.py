@@ -42,12 +42,16 @@ def _header(n: int, pscale: float) -> fits.Header:
 class _GaussDrizzlePSF:
     """The DrizzlePSF attributes the map steps read."""
 
-    def __init__(self, driz_image: str, csv_file: str | None = None, grid_image: str | None = None) -> None:
+    def __init__(self, driz_image: str, csv_file: str | None = None, grid_image: str | None = None,
+                 kernel: str | None = None, pixfrac: float | None = None) -> None:
         self.band = "hi" if Path(driz_image).name == "hi.fits" else "lo"
         grid = WCS(fits.getheader(grid_image or driz_image))
         self.driz_pscale = float(proj_plane_pixel_scales(grid)[0] * 3600)
         self.driz_footprint = Polygon(WCS(fits.getheader(driz_image)).calc_footprint())
         self.footprint = {("exp1", 1): self.driz_footprint}
+
+    def drizzle_params(self) -> tuple[str, float]:
+        return "square", 0.75
 
     def get_psf_radec(self, positions, size: float = 4.0, **kw) -> np.ndarray:
         return np.repeat(_gauss(FWHM[self.band], self.driz_pscale, size)[None], len(positions), 0)

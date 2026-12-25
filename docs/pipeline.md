@@ -445,6 +445,13 @@ their defaults.
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
   per-filter value keyed by `filter_lo`; a number applies that value; `None`
   applies no broadening.
+- `pixfrac_hi`, `pixfrac_lo` (*float | None*, default `None`): drizzle pixfrac
+  of the mosaics. The model PSFs are drizzled with it, so a wrong value changes
+  every flux (F560W: 0.75 in place of 1.0 makes point sources 2% low). `None`
+  reads the `PIXFRAC` card of `sci_hi` and `sci_lo`; a value here goes before
+  the card, with a warning when they differ. With neither, the run stops.
+- `driz_kernel_hi`, `driz_kernel_lo` (*str | None*, default `None`): the drizzle
+  kernel of the mosaics, in the same way (`KERNEL` card).
 
 ### PSFs from image files (any facility)
 
@@ -951,11 +958,12 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
   `psf_key_2`); nothing is drizzled again.
 
 Each cached map carries provenance columns recording what produced it. PSF
-maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
+maps record the STDPSF `pattern`, `psf_size`, `blur_fwhm`, `driz_kernel` and
+`pixfrac`; the kernel map
 records `kernel_method`, `kernel_reg`, and `psf_size`. On reload,
 `build_psfs` compares the cached provenance against the current config and
-rebuilds when any field disagrees (a map written before provenance existed
-also counts as stale), and then removes the kernel map matched between the old
+rebuilds when any field disagrees or is missing (a map from before the field
+was recorded), and then removes the kernel map matched between the old
 ones. `build_kernels` reuses a cached map only when its recorded method and
 `psf_size` match the requested ones: the matching method changes the
 flux scale at the percent level, so a map built another way is rebuilt rather

@@ -429,6 +429,9 @@ def test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece(
     assert configs["a2744_f770w"]["fit"]["template_min_snr"] == 5.0
     assert configs["a2744_f770w"]["wht_hi"]            # the cut needs the detection weight map
     assert configs["a2744_f770w_bcgfit"]["fit"]["template_min_snr"] == 0.0
+    # the staged mosaics have no PIXFRAC and KERNEL cards: both configs state them
+    for c in configs.values():
+        assert (c["psf"]["pixfrac_lo"], c["psf"]["driz_kernel_lo"]) == (0.75, "square")
 
     nocut = muc.band_configs(rel, 0.5, (3.58, -30.4), min_snr=0)
     assert {c["fit"]["template_min_snr"] for c in nocut} == {0.0}

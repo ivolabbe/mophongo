@@ -2325,6 +2325,10 @@ class DrizzlePSF:
         ``driz_wcs`` and ``driz_pscale`` then describe that grid, while
         ``driz_image`` still gives the drizzle ``KERNEL``/``PIXFRAC`` and
         ``driz_footprint``.
+    kernel, pixfrac : str and float, optional
+        Drizzle kernel and pixfrac ``driz_image`` was made with. ``None`` reads
+        the ``KERNEL``/``PIXFRAC`` cards of its header; see
+        :meth:`drizzle_params`.
     flt_files, full_flt_weight
         Accepted for backward compatibility; currently unused (exposure
         files come from the CSV, and per-frame weights come from the
@@ -2349,6 +2353,8 @@ class DrizzlePSF:
         csv_file=None,
         epsf_obj=None,
         grid_image=None,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
     ):
 
         import warnings
@@ -2378,6 +2384,12 @@ class DrizzlePSF:
         self.driz_pscale = get_wcs_pscale(self.driz_wcs)
         self.driz_wcs.pscale = self.driz_pscale
         self.driz_footprint = Polygon(self.driz_wcs.calc_footprint())
+        self.kernel, self.pixfrac = kernel, pixfrac
+        for card, value in (("KERNEL", kernel), ("PIXFRAC", pixfrac)):
+            in_header = self.driz_header.get(card)
+            if None not in (value, in_header) and value != in_header:
+                logger.warning("%s: PSFs drizzled with %s=%s as configured; the mosaic header says %s",
+                               driz_image, card, value, in_header)
         self.grid_image = grid_image
         if grid_image is not None:
             self.driz_wcs = WCS(fits.getheader(grid_image))
@@ -2392,6 +2404,37 @@ class DrizzlePSF:
         self.r_circ: float | None = None
         self.r_ee: float | None = None
         self.ee_fraction_request: float | None = None
+
+    def drizzle_params(
+        self, kernel: str | None = None, pixfrac: float | None = None
+    ) -> tuple[str, float]:
+        """Drizzle kernel and pixfrac the mosaic was made with.
+
+        Each value is the argument, else the one given to the constructor, else
+        the mosaic's ``KERNEL`` or ``PIXFRAC`` card.
+
+        Raises
+        ------
+        ValueError
+            If a value is given nowhere. A wrong pixfrac changes the width of
+            the model PSF and with it every fitted flux, so none is assumed.
+        """
+        out = []
+        for card, arg, own in (("KERNEL", kernel, self.kernel),
+                               ("PIXFRAC", pixfrac, self.pixfrac)):
+            value = own if arg is None else arg
+            if value is None:
+                value = self.driz_header.get(card)
+            if value is None:
+                raise ValueError(
+                    f"{self.driz_image}: no {card} card in the header and no value given, so the "
+                    "PSF cannot be drizzled the way the mosaic was. Set psf.pixfrac_lo and "
+                    "psf.driz_kernel_lo (or _hi for the detection mosaic) in the run config, or "
+                    "pixfrac= and kernel= of DrizzlePSF, or write the card into the mosaic. The "
+                    "values are those of the drizzle step (STScI pipeline: PIXFRAC of the i2d file)."
+                )
+            out.append(value)
+        return str(out[0]), float(out[1])
 
     def load_jwst_stdpsf(self, *args, edge_taper_pixels: float | None = 4.0, **kwargs):
         """Load JWST STDPSF grids through the DrizzlePSF interface.
@@ -2705,8 +2748,8 @@ class DrizzlePSF:
         filter : str, optional
             ePSF key or regex; ``None`` reuses the pattern given at load time.
         pixfrac : float, optional
-            Drizzle pixfrac, used exactly as passed; the mosaic header
-            override (``KERNEL``/``PIXFRAC``) is applied by the callers
+            Drizzle pixfrac, used exactly as passed; the mosaic's own values
+            (:meth:`drizzle_params`) are looked up by the callers
             :meth:`get_psf_radec` and :meth:`register`, not here.
         kernel : str, optional
             Drizzle kernel, used exactly as passed (see ``pixfrac``).
@@ -2859,8 +2902,8 @@ class DrizzlePSF:
         size_quantum_arcsec: float = 0.160,
         parity: str = "even",
         verbose: bool = False,
-        kernel: str = "square",
-        pixfrac: float = 0.75,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
     ) -> np.ndarray:
         """Return a cube of drizzled PSFs evaluated at given coordinates.
 
@@ -2905,6 +2948,9 @@ class DrizzlePSF:
             ``(RA, Dec)``. ``"any"`` keeps the requested size as-is.
         verbose : bool, optional
             Emit progress information if ``True``.
+        kernel, pixfrac : str and float, optional
+            Drizzle parameters; ``None`` uses the mosaic's own
+            (:meth:`drizzle_params`).
 
         Returns
         -------
@@ -2932,6 +2978,9 @@ class DrizzlePSF:
         ``Pipeline._drizzle_lo_blurred``, which pushes flux out of the stamp —
         must re-measure with :func:`stamp_encircled_energy` on the final cube.
         """
+        kernel, pixfrac = self.drizzle_params(kernel, pixfrac)
+        logger.info("drizzling %d PSF(s) for %s: kernel=%s, pixfrac=%.3g",
+                    len(positions), self.driz_image, kernel, pixfrac)
         if size is None:
             if ee_fraction is None:
                 size_pix = None
@@ -2991,8 +3040,8 @@ class DrizzlePSF:
                 dec=dec,
                 filter=filter,
                 wcs_slice=cutout.wcs,
-                kernel=self.driz_header["KERNEL"] if "KERNEL" in self.driz_header else kernel,
-                pixfrac=self.driz_header["PIXFRAC"] if "PIXFRAC" in self.driz_header else pixfrac,
+                kernel=kernel,
+                pixfrac=pixfrac,
                 verbose=verbose,
                 #                npix=size // 2,
             )
@@ -3131,8 +3180,8 @@ class DrizzlePSF:
         max_iterations: int = 3,
         convergence_threshold: float = 0.05,
         verbose: bool = False,
-        kernel: str = "square",
-        pixfrac: float = 0.75,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
     ) -> tuple[tuple[float, float], np.ndarray, np.ndarray]:
         """Register a PSF model to match the data centroid.
 
@@ -3150,6 +3199,9 @@ class DrizzlePSF:
             Convergence threshold in pixels.
         verbose : bool, optional
             If ``True`` emit progress information through the logger.
+        kernel, pixfrac : str and float, optional
+            Drizzle parameters; ``None`` uses the mosaic's own
+            (:meth:`drizzle_params`).
 
         Returns
         -------
@@ -3163,6 +3215,7 @@ class DrizzlePSF:
 
         if max_iterations < 1:
             raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
+        kernel, pixfrac = self.drizzle_params(kernel, pixfrac)
         cutout = self.get_driz_cutout(ra, dec, size=size, recenter=True)
 
         xi, yi = cutout.input_position_cutout
@@ -3174,8 +3227,8 @@ class DrizzlePSF:
                 dec=di,
                 filter=filter,
                 wcs_slice=cutout.wcs,
-                kernel=self.driz_header["KERNEL"] if "KERNEL" in self.driz_header else kernel,
-                pixfrac=self.driz_header["PIXFRAC"] if "PIXFRAC" in self.driz_header else pixfrac,
+                kernel=kernel,
+                pixfrac=pixfrac,
                 verbose=verbose,
             )
 

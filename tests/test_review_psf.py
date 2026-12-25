@@ -75,8 +75,9 @@ def _make_dpsf(
     flt_wcs = _make_wcs(size, input_pscale)
     flt_wcs.expweight = 1.0
     path = tmp_path / "synthetic_driz.fits"
-    fits.writeto(path, np.zeros((size, size), dtype=np.float32), driz_wcs.to_header(),
-                 overwrite=True)
+    header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
+    fits.writeto(path, np.zeros((size, size), dtype=np.float32), header, overwrite=True)
     key = ("synthetic_flt.fits", 1)
     info = ([key], {key: flt_wcs}, {key: Polygon(flt_wcs.calc_footprint())},
             {key: fits.Header()})

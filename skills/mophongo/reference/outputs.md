@@ -67,6 +67,8 @@ blend; on mocks the scatter is 1.00 (isolated) and 0.96 (pairs) times the error 
 
 Header cards: `EEBOX<i>`, `PSFSZ<i>`, `EECIRC<i>`, `RCIRC<i>` (PSF stamps actually used);
 `TABVER`, `PHOTVER`, `PHOTCFG` (table version, code version and `fit.phot` of the pass);
+`PHOTWHT`, `PHOTWKND`, `PHOTCAT`, `PHOTTRIA` (weight map, its kind, catalog and trial patch of the
+pass), `PHOTDIFF` (inputs of the pass that differ from the fit's, `none` if all agree);
 `EEANC<i>`, `EESCL<i>` (PSF scale anchor and factor, `psf.ee_anchor`).
 
 ## The mMIRI value-added catalog

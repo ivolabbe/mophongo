@@ -699,8 +699,18 @@ What it writes:
 
 - Each table says what it is in its header: `TABVER` is its version number,
   and `PHOTVER` and `PHOTCFG` are the code version and the `fit.phot` settings
-  its aperture columns were written with. The config copy in the output
-  directory still describes the fit.
+  its aperture columns were written with. `PHOTWHT`, `PHOTWKND`, `PHOTCAT` and
+  `PHOTTRIA` name the weight map, its kind, the catalog and the trial patch
+  the pass read. The config copy in the output directory still describes the
+  fit.
+- The config of the pass is compared with that copy, by file name. Each of
+  `trial`, `sci_hi`, `sci_lo`, `segmap`, `catalog`, `wht_lo`, `wht_lo_kind`,
+  `fit.fit_sky`, `psf.file_hi` and `psf.file_lo` that differs is logged as a
+  warning that says what it does to the table, and is named in the card
+  `PHOTDIFF` (`none` when all agree). The pass measures the fit's templates and
+  residual, so these should be the fit's: set them as in the copy and redo the
+  pass. A new `catalog` can be meant (a new aperture-to-total); its ids must be
+  those of the fit. A file replaced under the same name is not noticed.
 
 With a stamps file the fitted templates are read back as they were. Without
 one they are rebuilt through the fit's own template path, with the fitted

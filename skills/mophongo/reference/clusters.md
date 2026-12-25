@@ -117,7 +117,7 @@ In the fit's own run, never a new one:
 ```bash
 export OZSTAR_RUN=run3
 $P submit.py setup                                 # moves the run's clone to origin/main
-$P ozify.py ../minerva/uds_f770w.json              # every band to redo
+$P ozify.py ../minerva/uds_f770w.json --r-trial 0  # every band to redo; run3 is full field
 $P submit.py push uds_f770w
 $P submit.py run uds_f770w --step phot --time 01:00:00
 $P submit.py fetch uds_f770w --psf

@@ -600,3 +600,21 @@ def test_miri_exposure_enters_the_psf_only_where_the_mosaic_has_its_data(tmp_pat
     # a MIRI subarray and every other detector have data on the whole array
     assert len(frames_in_psf(imager, row("jw2_mirimage_cal.fits", 150, 300, (512, 512)))) == 2
     assert len(frames_in_psf(imager, row("jw2_nrcalong_cal.fits", 150, 300, (2048, 2048)))) == 2
+
+
+def test_the_psf_of_a_region_is_taken_inside_it():
+    """The centroid of a concave or two-part region lies in another region, where other exposures overlap."""
+    import geopandas as gpd
+    from shapely.geometry import MultiPolygon, Point, box
+
+    from mophongo.pipeline import Pipeline
+    from mophongo.psf_map import PSFRegionMap
+
+    ell = Polygon([(0, 0), (40, 0), (40, 4), (4, 4), (4, 40), (0, 40)])
+    pair = MultiPolygon([box(100, 0, 110, 10), box(130, 0, 140, 10)])
+    square = box(100, 100, 110, 110)
+    assert not ell.contains(ell.centroid) and not pair.contains(pair.centroid)
+    prm = PSFRegionMap(regions=gpd.GeoDataFrame({"psf_key": [0, 1, 2]}, geometry=[ell, pair, square]))
+    points = [Point(p) for p in Pipeline._centroids(prm)]
+    assert ell.contains(points[0]) and pair.contains(points[1])
+    assert points[2].equals(square.centroid)                   # unchanged where the centroid is inside

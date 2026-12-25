@@ -80,9 +80,11 @@ TEMPLATE_MIN_SNR = 5.0
 #: How the model PSFs of the MIRI mosaics are drizzled. The staged mosaics have
 #: no PIXFRAC and no KERNEL card, and a run does not guess them. 0.75 is what
 #: every A2744 catalog so far was fitted with. The delivered mosaics (v0.2 and
-#: v0.3, all bands) say PIXFRAC = 1.0, so 0.75 makes the model PSFs too narrow;
-#: 1.0 raises the ap_flux_est3_1 of a point source by 1.9% (F560W) to 0.1%
-#: (F2100W, F2550W). Change it with a new catalog version.
+#: v0.3, all bands) say PIXFRAC = 1.0. Do not set 1.0 alone: with the default
+#: broadening (psf.blur_fwhm, 0.08 arcsec) the model is then too broad for real
+#: A2744 stars. They ask for 0.014 arcsec in F560W and 0.036 in F770W at 1.0, and
+#: with today's values a star's fitted flux is 3.3 +- 0.6% (F560W) and 1.8 +- 0.7%
+#: (F770W) above its aperture flux. Change both with a new catalog version.
 MIRI_DRIZZLE = {"pixfrac_lo": 0.75, "driz_kernel_lo": "square"}
 
 #: Config keys this generator sets. Everything else is the template's.

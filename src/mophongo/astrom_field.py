@@ -1,4 +1,4 @@
-"""Post-run check of the scene astrometric shifts against the field of their neighbors.
+r"""Post-run check of the scene astrometric shifts against the field of their neighbors.
 
 Every scene of a band fits its own astrometric shift
 (:meth:`~mophongo.pipeline.Pipeline._refine_scene_astrometry`). Most scenes agree

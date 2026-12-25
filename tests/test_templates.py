@@ -152,6 +152,38 @@ def test_pruned_templates_carry_the_outside_weight_flag(caplog):
     assert not kept[0].flag & Template.FLAG_OUTSIDE_WEIGHT
 
 
+def test_outside_weight_flag_does_not_pass_to_the_next_band():
+    """A source outside band 1 and inside band 2 is fitted in band 2 without the flag.
+
+    The bands share the hi-res templates, so the bit that band 1 set reached band 2's rows.
+    """
+    import numpy as np
+
+    from mophongo.templates import Template, Templates
+
+    image = np.zeros((40, 40))
+    segmap = np.zeros((40, 40), dtype=np.int32)
+    for label, x in enumerate((10, 30), start=1):
+        segmap[18:23, x - 2 : x + 3] = label
+    image[segmap > 0] = 1.0
+    hires = Templates()
+    hires.extract_templates(image, segmap, [(10.0, 20.0), (30.0, 20.0)])
+
+    left_only = np.ones((40, 40))
+    left_only[:, 20:] = 0.0
+    kernel = np.zeros((5, 5))
+    kernel[2, 2] = 1.0
+    flags = []
+    for weight in (left_only, np.ones((40, 40))):
+        band = Templates()  # as Pipeline._convolved_templates does per band
+        band.original_shape = hires.original_shape
+        band._templates = list(hires._templates)
+        band.prune_outside_weight(weight)
+        flags.append({int(t.id): t.flag for t in band.convolve_templates(kernel, inplace=False)})
+    assert set(flags[0]) == {1} and set(flags[1]) == {1, 2}
+    assert not flags[1][2] & Template.FLAG_OUTSIDE_WEIGHT
+
+
 def test_prune_outside_weight_is_subset_invariant():
     """A template's verdict must not depend on the company it keeps.
 

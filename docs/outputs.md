@@ -769,8 +769,9 @@ would carry no information. It is a *per-band* judgement, unlike
 `FLAG_NO_COVERAGE`, which describes the detection image and is therefore the
 same for all bands -- a source can be pruned from F1800W and fitted in F770W.
 Because the template is dropped, the flag never reaches a row of that band's
-outputs; it stays on the hi-res template the pruned copy came from, and the
-count (with the ids at debug level) goes to the log. `FLAG_HAS_NAN` is set
+outputs; it stays on the hi-res template the pruned copy came from until a
+later band covers the source, and the count (with the ids at debug level) goes
+to the log. `FLAG_HAS_NAN` is set
 by `extract_templates` when a stamp outside the `"psf_wings"` scheme holds
 non-finite pixels: they are set to zero before the unit-sum normalisation.
 Config-driven runs already zero non-finite detection pixels in the region

@@ -1608,6 +1608,8 @@ class Templates:
         keep, dropped = [], []
         for tmpl in self._templates:
             if tmpl.wcover > atol:
+                # the bit may be left from an earlier band that did not cover it
+                tmpl.flag &= ~Template.FLAG_OUTSIDE_WEIGHT
                 keep.append(tmpl)
             else:
                 # Flag before dropping. The template objects are shared with

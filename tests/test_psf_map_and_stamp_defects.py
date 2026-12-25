@@ -108,3 +108,15 @@ def test_stamps_are_written_before_the_regions(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         _map(2).to_file(tmp_path / "m.geojson")
     assert not (tmp_path / "m.geojson").exists()
+
+
+def test_largest_grid_wins_when_an_epoch_has_two():
+    """Not the string order, in which FOV11 comes before FOV6 (F230)."""
+    d = object.__new__(DrizzlePSF)
+    d.epsf_obj = EffectivePSF()
+    for fovs in ((4, 8), (6, 11)):
+        keys = {f"STDPSF_MIRI_F770W_MJD60000_FOV{f}_GRID9_OS4": f for f in fovs}
+        d.epsf_obj.epsf = OrderedDict((k, None) for k in keys)
+        d.epsf_obj.epsf_meta = {k: {"mjd": 60000.0, "fov": float(f)} for k, f in keys.items()}
+        key = d._resolve_epsf_key(r"STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4", "x_mirimage_cal.fits", 60003.0)
+        assert keys[key] == max(fovs)

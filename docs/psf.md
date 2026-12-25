@@ -180,7 +180,8 @@ resolved per exposure: a literal `NRC..` token is replaced by the NIRCam
 detector decoded from the exposure filename (so one pattern covers all
 detectors), the pattern is matched against the loaded grid names, and when
 several epochs match, the grid whose `MJD-AVG` is nearest the exposure's
-`mjd-avg` is chosen. Loading one grid per observation date therefore gives
+`mjd-avg` is chosen; of two grids of one epoch, the one with the larger field
+of view. Loading one grid per observation date therefore gives
 each exposure the wavefront model of its own epoch.
 
 ### Stamps and stamp sizes

@@ -55,3 +55,21 @@ def test_integer_bad_value_keeps_float_columns(tmp_path):
     for col in ("flux_1", "err_1", "flux_1_total", "throughput_1", "ap_flux_1", "cor_1"):
         assert table[col].dtype.kind == "f", col
     assert np.any(np.asarray(table["flux_1"]) % 1 != 0)
+
+
+def test_nonpositive_kron_flux_gives_no_total_correction(tmp_path, caplog):
+    """Rebuilt from the Kron columns, a flux <= 0 is no total: totcor_cat and est3 stay unset."""
+    path = _mock(tmp_path)
+    cat = Table.read(tmp_path / "cat.fits")
+    cat["f_kron"], cat["f_aper"], cat["r_kron"] = 150.0, 100.0, 0.6
+    cat["f_kron"][:2] = [-5.0, 0.0]
+    cat.write(tmp_path / "cat.fits", overwrite=True)
+    phot = {"kron_flux_col": "f_kron", "aper_flux_col": "f_aper", "kron_radius_col": "r_kron"}
+    pipe = pipeline.Pipeline.from_config(_config(path, fit={"phot": phot}))
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        table, _ = pipe.run()
+    for col in ("totcor_cat", "ap_flux_est3_1", "ap_flux_cat_1"):
+        assert np.all(np.isnan(table[col][:2])), col
+        assert np.all(table[col][2:] > 0), col
+    assert "2 of 12 sources" in _messages(caplog)
+    assert "2 'f_kron' <= 0 or empty" in _messages(caplog)

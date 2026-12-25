@@ -5816,7 +5816,7 @@ class Pipeline:
                 f_kron = float(row[cfg.phot.kron_flux_col])
                 f_aper = float(row[cfg.phot.aper_flux_col])
                 r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
-                if (np.isfinite(f_kron) and np.isfinite(f_aper) and f_aper > 0
+                if (np.isfinite(f_kron) and f_kron > 0 and np.isfinite(f_aper) and f_aper > 0
                         and np.isfinite(r_kron) and r_kron > 0):
                     r_pix = float(cfg.phot.kron_k) * r_kron / pscale
                     cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
@@ -5841,7 +5841,7 @@ class Pipeline:
                 n_bad += 1
                 if col is None and rebuild:
                     f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
-                    why["kron_flux"] += not np.isfinite(f_kron)
+                    why["kron_flux"] += not (np.isfinite(f_kron) and f_kron > 0)
                     why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
                     why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
@@ -5854,7 +5854,7 @@ class Pipeline:
                        "where the F444W flux or an aperture sum is not positive)")
             else:
                 cause = "rebuilt from the Kron columns: " + ", ".join([
-                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' empty",
+                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' <= 0 or empty",
                     f"{why['aper_flux']} '{cfg.phot.aper_flux_col}' <= 0 or empty",
                     f"{why['kron_radius']} '{cfg.phot.kron_radius_col}' empty",
                 ])

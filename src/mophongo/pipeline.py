@@ -4812,7 +4812,8 @@ class Pipeline:
             templates: Fitted templates with their amplitudes and errors.
             psf: PSF map of the fitted band.
             idx: Fitted image index.
-            throughput: Filter-mean stamp sum, written as ``throughput_<idx>``.
+            throughput: Filter-mean stamp sum, written as ``throughput_<idx>`` and
+                used, as in the fit, where a stamp has no finite positive sum.
         """
         hi_by_id = {}
         if getattr(self, "tmpls", None) is not None:
@@ -4822,6 +4823,7 @@ class Pipeline:
         var_total: defaultdict[int, float] = defaultdict(float)
         var_pred_total: defaultdict[int, float] = defaultdict(float)
         change = []
+        n_fallback = 0
         for tmpl in templates:
             # the position the fit used: the source on the grid of the template image
             ref, w = hi_by_id.get(int(tmpl.id)), self.wcs[0] if self.wcs is not None else None
@@ -4831,6 +4833,9 @@ class Pipeline:
             if w is not None:
                 ra, dec = (float(v) for v in w.wcs_pix2world(*ref.position_original, 0))
             ee = psf.get_ee_box(ra, dec)
+            if not np.isfinite(ee) or ee <= 0.0:
+                ee = throughput
+                n_fallback += 1
             old = float(getattr(tmpl, "ee_psf_lo", np.nan))
             if np.isfinite(old) and old > 0:
                 change.append(ee / old)
@@ -4847,6 +4852,12 @@ class Pipeline:
             cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
             cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
             cat[f"throughput_{idx}"][row] = throughput
+        if n_fallback:
+            logger.warning(
+                "filter %d: the PSF stamp of %d of %d templates has no finite positive sum; "
+                "their flux_%d_total uses the filter-mean EE %.5f",
+                idx, n_fallback, len(templates), idx, throughput,
+            )
         if change:
             change = np.asarray(change)
             logger.info(

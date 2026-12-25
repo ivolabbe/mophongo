@@ -180,3 +180,18 @@ def test_fwhm_fallback_aperture_has_the_documented_diameter(tmp_path, psf_scale)
     pipe = pipeline.Pipeline.from_config(_config(path, fit={"phot": {"aperture_ee": None}}))
     table, _ = pipe.run()
     np.testing.assert_allclose(table["aper_1"], 1.5 * 1.2, rtol=0.03)
+
+
+@pytest.mark.parametrize("bad", [0.0, np.nan])
+def test_refresh_totals_falls_back_to_the_filter_mean(tmp_path, monkeypatch, caplog, bad):
+    """A PSF stamp without a finite positive sum: the pass uses the filter mean, as the fit does."""
+    cfg = _config(_mock(tmp_path))
+    pipe = pipeline.Pipeline.from_config(cfg)
+    pipe.run_all()
+    again = pipeline.Pipeline.from_config(cfg)
+    monkeypatch.setattr(pipeline.PSFRegionMap, "get_ee_box", lambda self, ra, dec: bad)
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        again.rerun_photometry()
+    np.testing.assert_allclose(again.table["flux_1_total"], pipe.table["flux_1_total"], rtol=1e-5)
+    np.testing.assert_allclose(again.table["err_1_total"], pipe.table["err_1_total"], rtol=1e-5)
+    assert "12 of 12 templates" in _messages(caplog)

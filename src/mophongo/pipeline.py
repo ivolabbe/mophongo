@@ -4823,6 +4823,82 @@ class Pipeline:
                 change.size, float(np.median(change)), float(change.min()), float(change.max()),
             )
 
+    def _check_pass_inputs(self, cat: Table) -> str:
+        """Warn where the inputs of a photometry pass are not those of the fit it redoes.
+
+        The pass measures the fit's templates and residual, but reads the
+        images, segmap, weight map and catalog anew from its own config, cut
+        to that config's trial patch. The fit's config is the snapshot
+        :meth:`run` left in ``out_dir`` (:meth:`save_config`). File names are
+        compared, not paths, since ``ozify.py`` points every input at
+        ``<base>/data``. A difference never stops the pass: the table it
+        replaces is archived, and the pass is cheap to redo.
+
+        Args:
+            cat: Table of the fit, for the number of sources affected.
+
+        Returns:
+            The keys that differ, for the ``PHOTDIFF`` header card: comma
+            separated, ``"none"``, or ``"not checked"`` without a snapshot.
+        """
+        cfg = self.run_config
+        try:
+            text = self.f_config.read_text()
+            fit = RunConfig.from_json(self.f_config)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "inputs of this photometry pass not checked against the fit's: "
+                "cannot read its config snapshot %s (%s)", self.f_config, exc,
+            )
+            return "not checked"
+        # a snapshot without the key is from before 2026-12-24, when every fit
+        # subtracted the background map; RunConfig would fill in its own default
+        fit_sky = bool(fit.fit["fit_sky"]) and '"fit_sky"' in text
+
+        def file(path: str | None) -> str | None:
+            return Path(path).name if path else None
+
+        n = len(cat)
+        lost = int(np.sum(~np.isin(np.asarray(cat["id"]), np.asarray(self.catalog["id"]))))
+        every = f"all {n} sources"
+        # load_data drops the sources outside the footprint of its weight map
+        dropped = (f"; {lost} of {n} sources ({100.0 * lost / max(n, 1):.1f}%) are not in the catalog "
+                   "of the pass and get no ap_flux_cat and ap_flux_est3" if lost else "")
+        errors = (f"the aperture errors (ap_err_*) of {every} use the pixel noise of the new map, and "
+                  f"stay unset where it has no data{dropped}")
+        maps = ("the pass keeps the PSF maps of the run directory and ignores this file, so "
+                "the totals still rest on the fit's PSF")
+        checks = [
+            ("trial", fit.trial_geometry(), cfg.trial_geometry(),
+             f"{lost} of {n} sources ({100.0 * lost / max(n, 1):.1f}%) are not in the catalog of the "
+             f"pass and get no ap_flux_cat and ap_flux_est3; the aperture errors of {every} are "
+             "calibrated on the new patch, and stay unset outside it"),
+            ("sci_hi", file(fit.sci_hi), file(cfg.sci_hi),
+             "the templates are the fit's, cut from its own image, unless the stamps file is missing"),
+            ("sci_lo", file(fit.sci_lo), file(cfg.sci_lo),
+             "the fluxes still come from the residual of the fit; only ap_flux_obs and the noise "
+             f"scale of {every} follow the new image"),
+            ("segmap", file(fit.segmap), file(cfg.segmap),
+             f"the neighbor mask of ap_res and ap_flux_est3 changes, for up to {every}"),
+            ("catalog", file(fit.catalog), file(cfg.catalog),
+             f"ap_flux_cat and ap_flux_est3 of {every} take their aperture-to-total from the new "
+             f"catalog by id, which is right only if its ids are the fit's{dropped}"),
+            ("wht_lo", file(fit.wht_lo), file(cfg.wht_lo), errors),
+            ("wht_lo_kind", fit.wht_lo_kind, cfg.wht_lo_kind, errors),
+            ("fit_sky", fit_sky, bool(self.config.fit_sky),
+             f"ap_flux_obs of {every} has another sky subtracted than the residual of the fit"),
+            ("psf.file_hi", file(fit.psf.file_hi), file(cfg.psf.file_hi), maps),
+            ("psf.file_lo", file(fit.psf.file_lo), file(cfg.psf.file_lo), maps),
+        ]
+        differ = [c for c in checks if c[1] != c[2]]
+        for key, old, new, effect in differ:
+            logger.warning(
+                "photometry pass: %s is %r, the fit used %r: %s. To fix, set it as in %s and "
+                "redo the pass (mophongo run <config> phot), or refit",
+                key, new, old, effect, self.f_config,
+            )
+        return ", ".join(c[0] for c in differ) or "none"
+
     def rerun_photometry(self, ifilt: int = 1) -> "Pipeline":
         """Redo the aperture photometry of a finished run without refitting.
 
@@ -4849,6 +4925,12 @@ class Pipeline:
         record the code version and the ``fit.phot`` settings its aperture
         columns were written with.
 
+        The config of the pass is compared with the fit's snapshot
+        (:meth:`_check_pass_inputs`): each input that differs is logged as a
+        warning and named in the header card ``PHOTDIFF``. ``PHOTWHT``,
+        ``PHOTWKND``, ``PHOTCAT`` and ``PHOTTRIA`` record the weight map, its
+        kind, the catalog and the trial patch of the pass.
+
         Args:
             ifilt: Fitted image index (1-based, as elsewhere).
 
@@ -4860,6 +4942,7 @@ class Pipeline:
         self.load_fit(ifilt)
         config = self.config
         cat = self.table
+        differ = self._check_pass_inputs(cat)
         templates = self.all_templates[0]
 
         # psfcor_<i> is the name cor_<i> had before it became a joint PSF and
@@ -4909,6 +4992,14 @@ class Pipeline:
             source_version(), "mophongo that wrote the aperture columns"
         )
         cat.meta["PHOTCFG"] = (str(config.phot), "settings of the aperture pass")
+        # what this pass read beside the fit's products: the weight map of the
+        # aperture errors, the catalog of the catalog-side columns, the patch
+        rc = self.run_config
+        cat.meta["PHOTWHT"] = (Path(rc.wht_lo).name, "weight map of the aperture errors")
+        cat.meta["PHOTWKND"] = (rc.wht_lo_kind, "wht_lo_kind of that map")
+        cat.meta["PHOTCAT"] = (Path(rc.catalog).name, "catalog of the aperture pass")
+        cat.meta["PHOTTRIA"] = (json.dumps(rc.trial) if rc.trial else "none", "trial patch")
+        cat.meta["PHOTDIFF"] = (differ, "inputs unlike the fit's")
         logger.info("aperture pass settings: %s", config.phot)
 
         # No table is ever overwritten: the one being replaced is archived under

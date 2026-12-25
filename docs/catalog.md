@@ -260,7 +260,8 @@ Required columns:
 : Must equal the segmentation label at the source position. The pipeline
   extracts each template at `(x, y)`, takes the segment label found there as
   the template id, and matches fitted fluxes back to catalog rows through
-  `id` — a mismatch silently attaches fluxes to the wrong rows.
+  `id`. A row whose position lies on another row's segment gets no template
+  and is counted in a warning, which names the first 20.
 
 `x`, `y` : `float`
 : Source position in **0-indexed** pixel coordinates on the high-resolution

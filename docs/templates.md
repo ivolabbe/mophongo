@@ -165,7 +165,10 @@ call {meth}`~mophongo.templates.Templates.extract_templates` directly with an
 extraction entry point: it cuts one stamp per source from the detection
 image, keyed by the segmentation label under each `(x, y)` position, and
 normalizes each to unit sum. Positions that are non-finite, out of bounds, or
-fall on segmentation background are skipped silently.
+fall on segmentation background are skipped silently. With `ids` (the catalog
+id of each position, which the pipeline passes) a position that lies on
+another source's segment is skipped as well, and a warning names both ids of
+the first 20; without `ids` it would give that source a second template.
 
 ```python
 tmpls = Templates()

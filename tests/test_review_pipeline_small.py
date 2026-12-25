@@ -46,3 +46,12 @@ def test_psf_size_cards_use_the_scale_of_the_stamps(tmp_path):
     again = pipeline.Pipeline.from_config(cfg).rerun_photometry()
     assert again.table.meta["PSFSZ1"][0] == pytest.approx(side, rel=1e-5)
     assert again.table.meta["RCIRC1"][0] == pytest.approx(side / 2, rel=1e-5)
+
+
+def test_integer_bad_value_keeps_float_columns(tmp_path):
+    """``"bad_value": -99`` in a JSON config is an int; the columns made from it must stay float."""
+    pipe = pipeline.Pipeline.from_config(_config(_mock(tmp_path), fit={"bad_value": -99}))
+    table, _ = pipe.run()
+    for col in ("flux_1", "err_1", "flux_1_total", "throughput_1", "ap_flux_1", "cor_1"):
+        assert table[col].dtype.kind == "f", col
+    assert np.any(np.asarray(table["flux_1"]) % 1 != 0)

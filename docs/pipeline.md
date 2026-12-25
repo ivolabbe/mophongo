@@ -463,7 +463,10 @@ drizzled ePSFs.
 - The stamp's scale comes from its `PIXSCALE` card (arcsec), else its
   celestial WCS, else it is taken to be the mosaic's. A stamp on another
   scale is resampled (cubic, about its center) and keeps its sum, which is
-  the throughput; `psf.size` crops it.
+  the throughput; `psf.size` crops it. The center is pixel `(n - 1) / 2`,
+  counted from 0. Give an odd side, with the PSF on the middle pixel. An
+  even side has its center between the four middle pixels: the stamp is
+  resampled by half a pixel onto an odd one, with a warning.
 - The hi-res PSF goes onto the hi-res grid. The lo-res PSF goes onto the
   lo-res grid, unless its file is sampled finer than the lo-res pixel: then
   it goes onto the hi-res grid. Give the lo-res PSF that way, integrated over

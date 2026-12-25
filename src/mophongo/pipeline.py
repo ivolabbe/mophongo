@@ -232,7 +232,7 @@ class PsfConfig:
     # Spatially constant PSFs read from image files, for facilities without
     # STDPSF grids or grizli per-frame WCS tables (Roman, Euclid, HST, Spitzer,
     # WISE, ground-based imaging). Each file is a centered stamp in the primary
-    # HDU; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
+    # HDU, best with an odd side; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
     # WCS, and is otherwise taken to be the band's mosaic scale. Stamps on
     # another scale are resampled onto the mosaic grid. The stamp sum is the PSF
     # throughput (encircled energy inside the stamp), so normalize the file to
@@ -2380,6 +2380,9 @@ class Pipeline:
         the model by half a detection pixel (k = 2) and changes its shape: +3.6% flux at
         a 6x nesting, +0.7% at 3x (tests/test_image_psf.py mock); at 2x, -1.1% to -0.3%
         without the astrometry fit and +0.6% to 0.0% with it (TODO.md).
+        The center of the file is ``(n - 1) / 2``: its middle pixel, or for an even side the
+        corner between the four middle pixels. The stamp returned has an odd side with the
+        PSF on its middle pixel, so an even file is resampled also at the same scale.
         Resampling is cubic about the center and keeps the sum, which is the
         throughput. ``psf.size`` crops the stamp.
         """
@@ -2402,7 +2405,11 @@ class Pipeline:
         total = float(stamp.sum())
         if finer is not None and scale_p < scale_m * (1 - 1e-3):
             scale_m = float(np.mean(proj_plane_pixel_scales(WCS(fits.getheader(finer)).celestial)) * 3600.0)
-        if abs(scale_p / scale_m - 1.0) > 1e-3:
+        even = any(side % 2 == 0 for side in stamp.shape)
+        if even:
+            logger.warning("%s: even-sided PSF stamp %s; its center is taken to be between the middle pixels "
+                           "and it is resampled onto an odd side, which blurs a sharp PSF. Give an odd side", Path(path).name, stamp.shape)
+        if even or abs(scale_p / scale_m - 1.0) > 1e-3:
             half_arcsec = (min(stamp.shape) - 1) / 2 * scale_p
             n = 2 * int(np.floor(half_arcsec / scale_m)) + 1
             c_in = (np.array(stamp.shape) - 1) / 2.0

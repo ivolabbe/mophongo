@@ -2461,6 +2461,15 @@ class Pipeline:
                 stamp = stamp[cy - half:cy + half + 1, cx - half:cx + half + 1]
         return stamp.astype(np.float64), scale_m, wcs_out
 
+    def _drop_kernel_map(self) -> None:
+        """Remove the kernel map; it was matched between the PSF maps about to be replaced.
+
+        In a seeded run directory this removes the link, not the map it points to.
+        """
+        for path in (self.f_kernel, self.f_kernel.with_suffix(".fits")):
+            path.unlink(missing_ok=True)
+        self.prm_kern = None
+
     def _build_image_psf_maps(self) -> "Pipeline":
         """PSF maps with one region (the mosaic footprint) per band, from ``psf.file_*``."""
         from shapely.geometry import Polygon
@@ -2495,6 +2504,7 @@ class Pipeline:
                                   blur_fwhm=float(self._blur_fwhm() or 0.0) if band == "lo" else 0.0)
                 prm.to_file(self.f_psf_hi if band == "hi" else self.f_psf_lo)
                 maps[band] = prm
+            self._drop_kernel_map()
             self.prm_hi, self.prm_lo = maps["hi"], maps["lo"]
         if cfg.psf.ee_anchor != "none":
             logger.info("psf.ee_anchor=%r does not apply to PSF image files; stamps used as given",
@@ -2556,6 +2566,7 @@ class Pipeline:
             _stamp_provenance(prm_hi, **want_hi)
             _stamp_provenance(prm_lo, **want_lo)
             self._anchor_psf_maps(prm_hi, prm_lo, write=False)
+            self._drop_kernel_map()
             prm_hi.to_file(self.f_psf_hi)
             prm_lo.to_file(self.f_psf_lo)
             self.prm_hi, self.prm_lo = prm_hi, prm_lo
@@ -2583,7 +2594,9 @@ class Pipeline:
                 regularized, it is optimized once on a representative region.
 
         A cached map records the method and regularization that produced it and
-        is reused only when the method matches; otherwise it is rebuilt. The
+        is reused only when the method and ``psf.size`` match; otherwise it is
+        rebuilt. :meth:`build_psfs` removes it whenever it writes new PSF maps,
+        so a kernel never outlives the PSF pair it was matched between. The
         matching method is worth a few percent in the flux scale
         (docs/ENCIRCLED_ENERGY.pdf), so silently reusing a map built another way
         would apply a correction the run did not ask for.
@@ -2597,11 +2610,13 @@ class Pipeline:
                 cached_reg = _provenance(cached, "kernel_reg")
                 cached_reg = float("nan") if cached_reg is None else float(cached_reg)
                 cached_source = _provenance(cached, "kernel_psf_source")
+                want_size = float(self.run_config.psf.size or 0.0)
                 misfit = None
                 if self.prm_hi is not None and self.prm_lo is not None:
                     misfit = _kernel_misfit(self.prm_hi, self.prm_lo, cached)
                 if (cached_method is not None and str(cached_method) == method
-                        and str(cached_source) == _KERNEL_PSF_SOURCE and misfit is None):
+                        and str(cached_source) == _KERNEL_PSF_SOURCE and misfit is None
+                        and _provenance_matches(cached, {"psf_size": want_size}) is None):
                     phase.from_disk()
                     self.prm_kern = cached
                     logger.info(
@@ -2610,10 +2625,11 @@ class Pipeline:
                     )
                     return self
             logger.warning(
-                "cached kernel map %s was built with method=%s from %s; this run "
-                "wants %s from %s%s, so it is being rebuilt",
+                "cached kernel map %s was built with method=%s from %s at psf_size=%s; "
+                "this run wants %s from %s at psf_size=%.3g%s, so it is being rebuilt",
                 self.f_kernel, cached_method or "unrecorded",
-                cached_source or "unrecorded", method, _KERNEL_PSF_SOURCE,
+                cached_source or "unrecorded", _provenance(cached, "psf_size"),
+                method, _KERNEL_PSF_SOURCE, want_size,
                 f", and {misfit}" if misfit else "",
             )
 

@@ -938,8 +938,9 @@ maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
 records `kernel_method`, `kernel_reg`, and `psf_size`. On reload,
 `build_psfs` compares the cached provenance against the current config and
 rebuilds when any field disagrees (a map written before provenance existed
-also counts as stale). `build_kernels` reuses a cached map only when its
-recorded method matches the requested one: the matching method changes the
+also counts as stale), and then removes the kernel map matched between the old
+ones. `build_kernels` reuses a cached map only when its recorded method and
+`psf_size` match the requested ones: the matching method changes the
 flux scale at the percent level, so a map built another way is rebuilt rather
 than silently reused. Passing `overwrite=True` to either step forces a
 rebuild. Reading a finished fit rebuilds nothing ({doc}`psf_maps`).

@@ -2490,6 +2490,19 @@ class Pipeline:
             self._load_epsf(self.dpsf_lo, cfg.psf.pattern_lo, cfg.csv_lo, "lo")
             self._epsf_loaded = True
 
+    def _release_epsf(self) -> None:
+        """Drop the ePSF grids once the maps and the saturation repair are made.
+
+        Nothing in a fit or a photometry pass reads them, and a shared ``psf.dir`` holds
+        gigabytes of them; :meth:`_ensure_dpsfs` loads them again if a map is rebuilt.
+        """
+        if not getattr(self, "_epsf_loaded", False):
+            return
+        for dpsf in (self.dpsf_hi, self.dpsf_lo):
+            dpsf.epsf_obj.epsf.clear()
+        self._epsf_loaded = False
+        logger.info("released the ePSF grids; memory: %.1f GB", memory())
+
     def _missing_psf_dates(self, pattern: str, csv: str) -> list[float]:
         """Epochs this band needs for which no grid file exists.
 
@@ -3383,6 +3396,42 @@ class Pipeline:
             r"_MJD\d+_FOV30_GRID1_OS4"
         )
 
+    def _load_halo_dpsf(self, pattern: str) -> tuple[Any, str]:
+        """The PSF of the halo model of the saturation repair, with its grids loaded.
+
+        Large-FOV grids for the halo model (halo + spikes); the core fit keeps the
+        MJD-matched ``psf.pattern_hi`` ePSFs and the halo is grafted outside their
+        support. Same two-PSF split as the original standalone repair flow.
+
+        Returns:
+            The ``DrizzlePSF`` and ``pattern``; ``None`` and ``""`` where the grids are
+            not to be had, and ``None`` where ``pattern`` is ``psf.pattern_hi`` itself.
+        """
+        from .psf import DrizzlePSF
+
+        cfg = self.run_config
+        if not pattern or pattern == cfg.psf.pattern_hi:
+            return None, pattern
+        dpsf = DrizzlePSF(
+            driz_image=str(cfg.sci_hi),
+            info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
+                  self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
+            kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
+        )
+        try:
+            self._load_epsf(dpsf, pattern, cfg.csv_hi, "halo")
+        except (FileNotFoundError, ValueError) as exc:
+            # Missing grids with autobuild off, or a pattern the autobuild grammar cannot
+            # parse (e.g. a legacy-order spelling): degrade to the psf.pattern_hi reach
+            # instead of failing the run — the repair itself is unaffected.
+            logger.warning(
+                "halo PSF grids unavailable for %r (%s); flag reach "
+                "limited to the psf.pattern_hi field of view",
+                pattern, exc,
+            )
+            return None, ""
+        return dpsf, pattern
+
     def _load_detection_ivar(
         self, sci_hi: np.ndarray, wht_hi: np.ndarray | None = None
     ) -> np.ndarray | None:
@@ -3514,35 +3563,7 @@ class Pipeline:
             with self._phase("saturation repair") as phase:
                 from .repair import repair_in_memory
 
-                self._ensure_dpsfs(load_epsf=True)
-                # Large-FOV grids for the halo model (halo + spikes); the core
-                # fit keeps the MJD-matched psf.pattern_hi ePSFs and the halo is
-                # grafted outside their support. Same two-PSF split as the
-                # original standalone repair flow.
                 pattern_halo = cfg.repair_psf_pattern or self._repair_halo_pattern()
-                stamp_dpsf = None
-                if pattern_halo and pattern_halo != cfg.psf.pattern_hi:
-                    from .psf import DrizzlePSF
-
-                    stamp_dpsf = DrizzlePSF(
-                        driz_image=str(cfg.sci_hi),
-                        info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
-                              self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
-                        kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
-                    )
-                    try:
-                        self._load_epsf(stamp_dpsf, pattern_halo, cfg.csv_hi, "halo")
-                    except (FileNotFoundError, ValueError) as exc:
-                        # Missing grids with autobuild off, or a pattern the
-                        # autobuild grammar cannot parse (e.g. a legacy-order
-                        # spelling): degrade to the psf.pattern_hi reach instead of
-                        # failing the run — the repair itself is unaffected.
-                        logger.warning(
-                            "halo PSF grids unavailable for %r (%s); flag reach "
-                            "limited to the psf.pattern_hi field of view",
-                            pattern_halo, exc,
-                        )
-                        stamp_dpsf, pattern_halo = None, ""
                 _check_map_grid("wht_hi", self.resolve_wht_hi(), "sci_hi", wcs_hi)
                 wht0 = _read_image(self.resolve_wht_hi(), box_hi)
                 if cfg.repair_cache_path:
@@ -3562,6 +3583,17 @@ class Pipeline:
                     cached = self._load_repair_cache(
                         cache_path, prov, tmpl_hi, wht0, segmap, cat
                     )
+                if cached is None:
+                    # only now the ePSF grids, gigabytes of them: a cached repair needs none
+                    self._ensure_dpsfs(load_epsf=True)
+                    wanted = pattern_halo
+                    stamp_dpsf, pattern_halo = self._load_halo_dpsf(wanted)
+                    if pattern_halo != wanted:  # no halo grids: a repair made without them will do
+                        prov = self._repair_provenance(pattern_halo)
+                        if cfg.repair_reuse:
+                            cached = self._load_repair_cache(
+                                cache_path, prov, tmpl_hi, wht0, segmap, cat
+                            )
                 if cached is not None:
                     phase.from_disk()
                     tmpl_hi, wht_hi_repaired, cat = cached[0], cached[1], cached[2]
@@ -3688,6 +3720,7 @@ class Pipeline:
                 self._load_fit_maps()
             else:
                 self._ensure_maps()
+            self._release_epsf()
 
         # finish construction: regular __init__ on the loaded products.
         # psfs[0] is the hi-res map, which template extension needs; it is None
@@ -3812,6 +3845,20 @@ class Pipeline:
                 self.f_residual.name, exc,
             )
             return np.zeros(image.shape, dtype=image.dtype)
+
+    def _residual_box(self, scenes: Sequence["Scene"], k: int) -> tuple[int, int, int, int] | None:
+        """Pixels of the fit grid where a trial run's image or model is not zero; None for a full field.
+
+        The trial box, out to whole sky blocks (8 native pixels of ``k`` fit pixels, the unit in
+        which ``fit_sky`` subtracts the sky), and the scenes that reach beyond it.
+        """
+        if self.trial_box_lo is None:
+            return None
+        y0, y1, x0, x1 = self.trial_box_lo
+        b = 8 * k
+        y0, y1, x0, x1 = zip((y0 // 8 * b, -(-y1 // 8) * b - 1, x0 // 8 * b, -(-x1 // 8) * b - 1),
+                             *(s.bbox for s in scenes))
+        return min(y0), max(y1) + 1, min(x0), max(x1) + 1
 
     def _residual_memmap(self, shape: tuple[int, int]) -> np.memmap:
         """Create ``f_residual`` at full size and map its data section.
@@ -7479,6 +7526,7 @@ class Pipeline:
                 self.psfs[0] = self.prm_hi  # template extension reads psfs[0]
                 self.psfs[-1] = self.prm_lo
                 self.kernels[-1] = self.prm_kern
+            self._release_epsf()
 
         images = self.images
         segmap = self.segmap
@@ -7709,8 +7757,12 @@ class Pipeline:
                 res[sl] += s.model_image()  # adds models in place
               # then subtract from image to get residual, in place:
               # `images - res` would hold a third full-field array while the
-              # model is still alive
-              np.subtract(images[ifilt], res, out=res)
+              # model is still alive. A trial run writes its own part of the frame
+              # only: elsewhere both are zero, and the file stays sparse there
+              upsampled = config.multi_resolution_method == "upsample"
+              sl = _box_slice(self._residual_box(
+                  scenes, self.fit_bin_factors[-1] if upsampled else 1))
+              np.subtract(images[ifilt][sl], res[sl], out=res[sl])
 
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]

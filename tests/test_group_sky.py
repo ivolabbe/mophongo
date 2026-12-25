@@ -16,7 +16,7 @@ from mophongo.fit import FitConfig
 from mophongo.psf import PSF
 from mophongo.scene_fitter import build_normal
 from mophongo.templates import Templates
-from test_image_psf import _mock
+from test_image_psf import _mock, _wcs
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 SHAPE = (400, 400)
@@ -210,6 +210,26 @@ def test_config_runs_fit_the_sky_and_restore_it(tmp_path: Path) -> None:
     again = pipeline.Pipeline.from_config(path).rerun_photometry()
     for col in ("ap_flux_obs_1", "ap_flux_1"):
         np.testing.assert_allclose(again.table[col], first.table[col], rtol=1e-4)
+
+
+@pytest.mark.parametrize("fit_sky", [True, False])
+def test_trial_residual_is_image_minus_model_in_the_whole_frame(tmp_path: Path, fit_sky: bool) -> None:
+    """A trial run subtracts in its own box only: nothing outside the box is left out."""
+    path = _mock(tmp_path, n_lo=100)
+    cfg = json.loads(path.read_text())
+    cfg["trial"] = {"center": [float(v) for v in _wcs(100, 0.6).wcs_pix2world(69.9, 47.04, 0)], "radius": 0.31, "margin": 0.0}
+    path.write_text(json.dumps(cfg))
+    pipe = _config_run(path, fit_sky=fit_sky)
+    image, model = pipe.images[1], np.zeros(pipe.images[1].shape, dtype=">f4")
+    for s in pipe.scenes:
+        model[s.bbox[0]: s.bbox[1] + 1, s.bbox[2]: s.bbox[3] + 1] += s.model_image()
+    np.testing.assert_array_equal(pipe.residuals[0], image - model)
+    y0, y1, x0, x1 = pipe._residual_box(pipe.scenes, 6)
+    assert (y1 - y0) * (x1 - x0) < 0.5 * image.size
+    b = 6 * np.array(pipe.trial_box_lo)
+    outside = np.ones(image.shape, bool)
+    outside[b[0]: b[1], b[2]: b[3]] = False
+    assert np.any(model[outside])  # a source at the edge: its template reaches beyond the box
 
 
 def test_the_sky_is_subtracted_once_per_image(tmp_path: Path) -> None:

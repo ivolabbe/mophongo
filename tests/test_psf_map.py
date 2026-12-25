@@ -4,9 +4,9 @@ import pytest
 import shapely.geometry as sgeom
 from shapely import union_all
 from astropy.wcs import WCS
-from shapely.affinity import translate
+from shapely.affinity import rotate, translate
 
-from mophongo.psf_map import PSFRegionMap
+from mophongo.psf_map import PSFRegionMap, _polygonal
 
 
 base = sgeom.box(0, 0, 1, 1)
@@ -112,22 +112,34 @@ def test_overlay_keeps_the_polygon_of_a_mixed_intersection(other_is_map: bool) -
     assert over.regions.geometry.iloc[0].area == pytest.approx(100 * ARCSEC**2, rel=1e-6)
 
 
+def _dithered_band(rng: np.random.Generator, n: int, width: float, height: float, name: str) -> PSFRegionMap:
+    fps = {}
+    for k in range(n):
+        b = sgeom.box(0, 0, width * ARCSEC, height * ARCSEC)
+        b = rotate(b, float(rng.choice([0.0, 7.0, 33.0])), origin="center")
+        fps[f"{name}{k}"] = translate(b, *(rng.uniform(0, 60, 2) * ARCSEC))
+    return PSFRegionMap.from_footprints(fps, crs=None, name=name)
+
+
+def test_overlay_is_that_of_every_pair_in_order() -> None:
+    """The spatial index leaves out no pair and keeps the order: saved kernel maps are matched by row."""
+    rng = np.random.default_rng(2)
+    hi, lo = _dithered_band(rng, 12, 60.0, 60.0, "hi"), _dithered_band(rng, 8, 40.0, 55.0, "lo")
+    want = [(g, a, b) for g1, a in zip(hi.regions.geometry, hi.regions.psf_key)
+            for g2, b in zip(lo.regions.geometry, lo.regions.psf_key)
+            if (g := _polygonal(g1.intersection(g2))).area > 0]
+    got = hi.overlay_with(lo).regions
+    assert 50 < len(want) < 0.5 * len(hi.regions) * len(lo.regions)
+    assert list(zip(got.psf_key_1, got.psf_key_2)) == [w[1:] for w in want]
+    assert list(got.psf_key) == list(range(len(want)))
+    assert [g.wkb for g in got.geometry] == [w[0].wkb for w in want]
+
+
 def test_overlay_of_two_maps_covers_their_common_area() -> None:
     """The kernel map of two dithered bands leaves nothing of their common area without a kernel, except slivers
     below the 0.5" snap grid (finding F171: 5% of the A2744 F770W overlap had no kernel region)."""
-    from shapely.affinity import rotate
-
     rng = np.random.default_rng(1)
-
-    def band(n: int, width: float, height: float, name: str) -> PSFRegionMap:
-        fps = {}
-        for k in range(n):
-            b = sgeom.box(0, 0, width * ARCSEC, height * ARCSEC)
-            b = rotate(b, float(rng.choice([0.0, 7.0, 33.0])), origin="center")
-            fps[f"{name}{k}"] = translate(b, *(rng.uniform(0, 60, 2) * ARCSEC))
-        return PSFRegionMap.from_footprints(fps, crs=None, name=name)
-
-    hi, lo = band(12, 130.0, 130.0, "hi"), band(8, 74.0, 113.0, "lo")
+    hi, lo = _dithered_band(rng, 12, 130.0, 130.0, "hi"), _dithered_band(rng, 8, 74.0, 113.0, "lo")
     both = union_all(list(hi.regions.geometry)).intersection(union_all(list(lo.regions.geometry)))
     hole = both.difference(union_all(list(hi.overlay_with(lo).regions.geometry)))
     assert hole.area / both.area < 5e-3

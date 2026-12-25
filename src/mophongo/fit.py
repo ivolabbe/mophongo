@@ -81,6 +81,13 @@ class PhotConfig:
     # Catalog aperture: a diameter, or the name of a table column holding one
     aperture_catalog: float | str | None = None
     units: str = "arcsec"  # "arcsec" or "pix", for both apertures above
+    # Scale the template's sum in the catalog aperture up for the area that
+    # other segments cover, as aperpy (sep) scaled the catalog's aperture flux.
+    # est3 colors of blended sources then agree with the catalog's bands, and
+    # their totals take over the catalog's own excess
+    # (docs/TOTAL_CORRECTIONS.md, section 6). Only for catalogs measured that
+    # way: MINERVA, UNCOVER v5.5.
+    aperture_neighbor_scaling: bool = False
 
     # Catalog-side aperture-to-total, `totcor_cat`: total flux over the flux in
     # the catalog aperture, both on the detection catalog's own convention.

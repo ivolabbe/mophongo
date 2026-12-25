@@ -806,6 +806,12 @@ Apertures: all of these live in the `phot` block of `fit`, e.g.
   diameters, or `None`.
 - `units` (*str*, default `"arcsec"`): units of the aperture settings
   above, `"arcsec"` or `"pix"`.
+- `aperture_neighbor_scaling` (*bool*, default `False`): scale the template's
+  sum in the catalog aperture up for the area that other segments cover, as
+  aperpy (sep) scales the catalog's aperture flux. The `ap_flux_est3` colors of
+  blended sources then agree with the catalog's bands, and their totals take
+  over the catalog's own excess. Only for catalogs measured that way (MINERVA,
+  UNCOVER v5.5). See `docs/TOTAL_CORRECTIONS.md`, section 6.
 - `totcor_col` (*str | None*, default `None`): name of the input catalog's
   aperture-to-total column (`tot_cor` in the UNCOVER and MINERVA SUPER
   catalogs). Read as given into `totcor_cat`; no Kron column is needed.

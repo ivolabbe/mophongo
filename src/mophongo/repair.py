@@ -219,10 +219,10 @@ def drizzled_psf_stamp(
     sub.pixel_shape = (npix, npix)
     sub.pscale = get_wcs_pscale(sub)
     ra, dec = (float(v) for v in wcs.pixel_to_world_values(cx, cy))
+    kernel, pixfrac = dpsf.drizzle_params()
     stamp = np.asarray(dpsf.get_psf(
         ra=ra, dec=dec, filter=psf_pattern, wcs_slice=sub,
-        pixfrac=float(dpsf.driz_header.get("PIXFRAC", 0.75)),
-        kernel=str(dpsf.driz_header.get("KERNEL", "square")),
+        pixfrac=pixfrac, kernel=kernel,
     ), dtype=np.float64)
     stamp[stamp < 0] = 0.0
     total = float(stamp.sum())

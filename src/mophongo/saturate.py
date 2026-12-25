@@ -86,12 +86,7 @@ def _drizzle_psf_on_cut(
     kernel: str | None = None,
 ) -> np.ndarray:
     """Drizzle the ePSF onto a cutout WCS aligned with the science cutout."""
-    px = pixfrac if pixfrac is not None else float(
-        dpsf.driz_header.get("PIXFRAC", 0.75)
-    )
-    kn = kernel if kernel is not None else str(
-        dpsf.driz_header.get("KERNEL", "square")
-    )
+    kn, px = dpsf.drizzle_params(kernel, pixfrac)
     psf = dpsf.get_psf(
         ra=float(ra), dec=float(dec),
         filter=filter, wcs_slice=sub_wcs,
@@ -685,7 +680,7 @@ def repair_saturated_holes(
         ``min(400, native ePSF field of view)``.
     psf_filter, psf_pixfrac, psf_kernel
         Forwarded to :meth:`DrizzlePSF.get_psf`. ``None`` falls back to
-        the dpsf defaults (drizzle-header ``PIXFRAC``/``KERNEL``).
+        the mosaic's own values (:meth:`DrizzlePSF.drizzle_params`).
     sky_sample
         Number of valid pixels sampled to estimate sky and sky_noise
         (``mad_std``). 0 → use all pixels.
@@ -710,6 +705,8 @@ def repair_saturated_holes(
     """
     if mode not in ("repair", "subtract"):
         raise ValueError(f"mode must be 'repair' or 'subtract', got {mode!r}")
+    # once, before the loop, which logs and skips a hole whose PSF fails
+    psf_kernel, psf_pixfrac = dpsf.drizzle_params(psf_kernel, psf_pixfrac)
     if holes is None:
         holes = find_wht_holes(wht, eps_wht=eps_wht, merge_radius=merge_radius)
 

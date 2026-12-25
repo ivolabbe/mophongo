@@ -107,7 +107,10 @@ Beyond 0.5 arcsec they agree to 0.5%; inside 0.2 arcsec they differ by up to
 
 A `DrizzlePSF` needs two inputs. The drizzled mosaic (`driz_image`) supplies
 the output WCS, the pixel scale and, through its `KERNEL` and `PIXFRAC`
-header keywords, the drizzle parameters. The per-exposure WCS table
+header keywords, the drizzle parameters. For a mosaic without these keywords,
+pass `kernel=` and `pixfrac=` (`psf.driz_kernel_lo` and `psf.pixfrac_lo` in a
+run config): nothing is assumed, and drizzling stops with an error when a
+value is missing. The per-exposure WCS table
 (`csv_file`, a `*_wcs.csv`) holds one row per exposure that entered the
 mosaic: file name and extension, the WCS keywords with SIP distortion,
 exposure time and observation dates. Its format and how to generate it from
@@ -186,8 +189,8 @@ a small cutout instead. It uses the drizzle kernel and `pixfrac` exactly as
 passed.
 
 {meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` returns a `(N, size, size)`
-cube of drizzled PSFs at a list of `(ra, dec)` positions, reading the drizzle
-kernel and `pixfrac` from the mosaic header. It is what the pipeline calls
+cube of drizzled PSFs at a list of `(ra, dec)` positions, with the drizzle
+kernel and `pixfrac` of the mosaic. It is what the pipeline calls
 for every region map. The stamp side is given by `size` (a float in arcsec,
 an integer in output pixels) or, when `size` is `None`, by the native ePSF
 stamp or by a requested absolute encircled-energy fraction `ee_fraction`.
@@ -249,7 +252,7 @@ rebuilt. {meth}`~mophongo.pipeline.Pipeline.build_psfs` then drizzles one
 stamp per region at the region centroid, broadens the low-resolution stamps
 (`psf.blur_fwhm`), puts both maps on the absolute scale (`psf.ee_anchor`) and
 writes them to the run directory, where later runs reuse them while the
-pattern, stamp size and broadening are unchanged.
+pattern, stamp size, broadening and drizzle parameters are unchanged.
 
 ### Broadening the MIRI model
 

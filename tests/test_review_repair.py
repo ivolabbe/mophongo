@@ -69,6 +69,7 @@ def _write_pair(sci_path: Path, wht_path: Path) -> DrizzlePSF:
     """Write the star mosaic and its weight map; return a matching DrizzlePSF."""
     sci, wht = _star_images()
     hdr = _wcs().to_header()
+    hdr["KERNEL"], hdr["PIXFRAC"] = "square", 0.75
     sci_path.parent.mkdir(parents=True, exist_ok=True)
     wht_path.parent.mkdir(parents=True, exist_ok=True)
     fits.writeto(sci_path, sci, hdr, overwrite=True)

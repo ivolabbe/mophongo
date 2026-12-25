@@ -74,6 +74,7 @@ def _make_synthetic_dpsf(
     flt_wcs = _make_test_wcs(pscale=input_pscale or driz_pscale)
     flt_wcs.expweight = 1.0
     header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
     path = tmp_path / "synthetic_driz.fits"
     fits.writeto(path, np.zeros((128, 128), dtype=np.float32), header, overwrite=True)
 

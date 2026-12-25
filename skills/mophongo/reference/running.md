@@ -29,7 +29,7 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 | `wht_hi` | `null` | derived from `sci_hi` by `_sci.fits` -> `_wht.fits`; must exist |
 | `wht_lo_kind` | `"ivar"` | `"rms"` reads `wht_lo` as 1/rms**2; use it for MIRI |
 | `filter_lo` | `""` | fallback only; the `FILTER` card of `sci_lo` is read first |
-| `psf` | block | `dir` (`data/PSF`), `pattern_hi`, `pattern_lo` (STDPSF regexes), `size` 4.0 arcsec, `autobuild` true, `provenance` `"warn"`, `ee_anchor` `"crds"`, `workers` 1, `date_mode` `"all"`, `blur_fwhm` `"default"` |
+| `psf` | block | `dir` (`data/PSF`), `pattern_hi`, `pattern_lo` (STDPSF regexes), `size` 4.0 arcsec, `autobuild` true, `provenance` `"warn"`, `ee_anchor` `"crds"`, `workers` 1, `date_mode` `"all"`, `blur_fwhm` `"default"`; `pixfrac_hi/lo`, `driz_kernel_hi/lo` `null` = the `PIXFRAC`/`KERNEL` cards of the mosaic, and the run stops when a card is missing too (A2744 MIRI: set in the config) |
 | `trial` | `null` | `{"center": [ra, dec], "radius": arcmin, "margin": arcsec}`; reads only the patch; not for release numbers |
 | `repair_saturated` | `false` | in-memory saturated-star repair at load time; the MINERVA configs set it |
 | `repair_cache_path` | `".."` | relative to `out_dir`; bands of a field share one cache |

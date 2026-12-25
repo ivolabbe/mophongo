@@ -35,6 +35,9 @@ class _StubDpsf:
         self.footprint = {"exp1": box(0.0, 0.0, 0.01, 0.01)}
         self.driz_footprint = box(0.0, 0.0, 0.01, 0.01)
 
+    def drizzle_params(self) -> tuple[str, float]:
+        return "square", 0.75
+
     def get_psf_radec(self, positions, size=None, **kw) -> np.ndarray:
         n = int(round(size / self.driz_pscale)) | 1
         return np.asarray([_gauss(n, self.fwhm / self.driz_pscale) for _ in positions])

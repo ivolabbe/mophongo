@@ -79,6 +79,7 @@ def scene(tmp_path):
     flt_wcs = _make_test_wcs()
     flt_wcs.expweight = 1.0
     header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
     sci_path = tmp_path / "test-f444w_drc_sci.fits"
     wht_path = tmp_path / "test-f444w_drc_wht.fits"
     fits.writeto(sci_path, np.zeros((SIZE, SIZE), dtype=np.float32), header)

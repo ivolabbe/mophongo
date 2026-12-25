@@ -509,11 +509,11 @@ def load_run(h5: Path, workdir: Path) -> object:
     load runs in ``workdir`` (a run directory of :func:`mophongo.photoz.run`
     holds a link to it).
     """
-    import eazy.hdf5
+    from .photoz import load_h5
 
     h5 = Path(h5).resolve()  # before the chdir: a relative h5 is relative to the caller's directory
     with contextlib.chdir(workdir):
-        return eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
+        return load_h5(h5)
 
 
 def fitted_photometry(ez: object, rows: int | slice = slice(None)) -> tuple[np.ndarray, np.ndarray]:

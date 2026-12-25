@@ -5779,6 +5779,8 @@ class Pipeline:
         ee_hi_by_id: dict[int, float] = {}
         both: list[tuple[float, float]] = []  # (rebuilt, column) where both exist
         n_bad = 0
+        # Kron-route sources without a total, by catalog input (one source can count twice)
+        why = {"kron_flux": 0, "aper_flux": 0, "kron_radius": 0}
         for row in source_cat:
             sid = int(row["id"])
             ci = id_to_row.get(sid)
@@ -5831,16 +5833,32 @@ class Pipeline:
                 tcc = rebuilt
             if not np.isfinite(tcc):
                 n_bad += 1
+                if col is None and rebuild:
+                    f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
+                    why["kron_flux"] += not np.isfinite(f_kron)
+                    why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
+                    why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
             out[sid] = tcc
             cat["totcor_cat"][ci] = tcc
         if n_bad:
+            if col is not None:
+                cause = f"column '{col}' empty or <= 0"
+                fix = (f"fill '{col}' in the catalog (MINERVA's tot_cor_cen is empty on purpose "
+                       "where the F444W flux or an aperture sum is not positive)")
+            else:
+                cause = "rebuilt from the Kron columns: " + ", ".join([
+                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' empty",
+                    f"{why['aper_flux']} '{cfg.phot.aper_flux_col}' <= 0 or empty",
+                    f"{why['kron_radius']} '{cfg.phot.kron_radius_col}' empty",
+                ])
+                fix = ("set phot.totcor_col to a catalog column with the aperture-to-total "
+                       "(MINERVA: tot_cor_cen of a staged catalog)")
             logger.warning(
-                "totcor_cat: %d of %d sources have none (%s); their ap_flux_cat "
-                "and ap_flux_est3 stay unset",
-                n_bad, len(source_cat),
-                f"column '{col}' not finite" if col is not None
-                else "non-finite Kron/aperture inputs or unusable PSF",
+                "totcor_cat: %d of %d sources (%.1f%%) have no aperture-to-total (%s); "
+                "their ap_flux_cat and ap_flux_est3 (the catalog f_<band>) stay unset. "
+                "To fill them, %s, then redo only the photometry: mophongo run <config> phot",
+                n_bad, len(source_cat), 100.0 * n_bad / len(source_cat), cause, fix,
             )
         if both:
             ratio = np.array([r / c for r, c in both])

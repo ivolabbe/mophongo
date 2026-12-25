@@ -191,6 +191,11 @@ into B.
   silently renormalize native PSF stamps and lose that information.
 - `Pipeline.run()` writes raw fitted template amplitudes as `flux_<i>` and
   throughput-corrected totals as `flux_<i>_total`.
+- Photometry problems warn, they do not stop the run (Ivo, 2026-12-22): the
+  aperture photometry is cheap to redo without refitting (`mophongo run
+  <config> phot`). The warning says how many sources are affected (count and
+  percent), which input or catalog column caused it, and how to fix it. Inputs
+  that make the fit itself wrong still raise.
 - Use standard PSF diagnostic helpers, especially
   `PSF.optimize_matching_kernel_regularization(..., diagnostic_path=...)`,
   instead of reinventing PSF diagnostic figures.

@@ -461,12 +461,13 @@ def fields_needing_stage(names: list[str]) -> dict[str, list[str]]:
     entirely: no datamover job, no CADC certificate, no transfer that fails
     because one expired ten days ago.
 
-    The listing is by filename. A partly transferred file cannot be mistaken
-    for a finished one, because ``stage.sh`` fetches to a hidden temporary name
-    and moves it into place only once it is whole.
+    The listing is by full path: a file counts only where the configs read it
+    (:func:`ozroot.input_path`), as in ``stage.sh``. A partly transferred file
+    cannot be mistaken for a finished one, because ``stage.sh`` fetches to a
+    hidden temporary name and moves it into place only once it is whole.
     """
     m = shlex.quote(ozroot.minerva_dir())
-    listing = ssh(f"find {m}/*/mosaics {m}/*/catalogs {shlex.quote(ozroot.data_dir())} -type f -printf '%f\\n' 2>/dev/null",
+    listing = ssh(f"find {m}/*/mosaics {m}/*/catalogs {shlex.quote(ozroot.data_dir())} -type f -printf '%p\\n' 2>/dev/null",
                   check=False)
     present = set(listing.split())
     need: dict[str, list[str]] = {}
@@ -477,7 +478,7 @@ def fields_needing_stage(names: list[str]) -> dict[str, list[str]]:
             need[field] = bands
             continue
         inputs = {f for m in wanted for f in m}
-        missing = inputs - present
+        missing = {f for f in inputs if ozroot.input_path(f) not in present}
         if missing:
             log.info("stage %-8s %d of %d input(s) to copy from arc",
                      field, len(missing), len(inputs))

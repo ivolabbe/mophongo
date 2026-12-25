@@ -120,3 +120,25 @@ def test_largest_grid_wins_when_an_epoch_has_two():
         d.epsf_obj.epsf_meta = {k: {"mjd": 60000.0, "fov": float(f)} for k, f in keys.items()}
         key = d._resolve_epsf_key(r"STDPSF_MIRI_F770W_MJD\d+_GRID9_OS4", "x_mirimage_cal.fits", 60003.0)
         assert keys[key] == max(fovs)
+
+
+def test_overlay_is_the_same_for_a_fresh_and_a_reloaded_map(tmp_path):
+    """The snap grid of from_footprints stayed on the polygons and snapped every later overlay (PSF-05)."""
+    rng = np.random.default_rng(4)
+
+    def band(n: int, size: float) -> PSFRegionMap:
+        fps = {}
+        for i in range(n):
+            x, y = rng.uniform(0, 60, 2) * ARCSEC
+            fps[i] = shapely.affinity.rotate(box(x, y, x + size * ARCSEC, y + size * ARCSEC), rng.uniform(0, 90))
+        return PSFRegionMap.from_footprints(fps)
+
+    fresh = band(6, 100.0), band(5, 80.0)
+    reloaded = []
+    for m, name in zip(fresh, ("hi", "lo")):
+        assert (shapely.get_precision(m.regions.geometry.values) == 0).all()
+        m.to_file(tmp_path / f"{name}.geojson")
+        reloaded.append(PSFRegionMap.from_geojson(tmp_path / f"{name}.geojson"))
+    a, b = (h.overlay_with(l).regions for h, l in (fresh, reloaded))
+    assert list(zip(a.psf_key_1, a.psf_key_2)) == list(zip(b.psf_key_1, b.psf_key_2))
+    np.testing.assert_allclose(a.geometry.area, b.geometry.area, rtol=1e-6)

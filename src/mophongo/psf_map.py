@@ -287,6 +287,11 @@ class PSFRegionMap:
         key_mapping = {old_key: new_key for new_key, old_key in enumerate(unique_keys)}
         self.regions['psf_key'] = self.regions['psf_key'].map(key_mapping)
 
+        # _preprocess left its snap grid on the polygons, and GEOS would snap every later
+        # overlay to it. A map read back from disk has no grid, so its overlay had other
+        # regions. The coordinates do not change here.
+        self.regions["geometry"] = shapely.set_precision(self.regions.geometry.values, 0.0)
+
         self._rebuild_spatial_index()
         return self
 

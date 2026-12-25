@@ -2,13 +2,14 @@
 the quick flux/error estimates that stand in for a solve."""
 
 import numpy as np
+import pytest
 import scipy.sparse as sp
 
 from mophongo.fit import FitConfig, SparseFitter
 from mophongo.psf import PSF
 from mophongo.scene import Scene
 from mophongo.scene_fitter import SceneFitter, build_normal
-from mophongo.templates import Templates
+from mophongo.templates import Template, Templates
 from utils import make_simple_data
 
 
@@ -113,3 +114,29 @@ def test_flux_and_rms_estimation():
         tmpl.flux = 42.0
     flux2, _ = fitter.flux_and_rms()
     assert np.all(flux2 == 42.0)
+
+
+@pytest.mark.parametrize("k", [1, 2, 6])
+def test_build_normal_equals_the_full_frame_products(k):
+    """Stamps that overlap, touch or cross the image edge, on native blocks of ``k`` pixels."""
+    rng = np.random.default_rng(4)
+    n = 72
+    positions = [(4, 5), (15, 9), (23, 30), (30, 33), (31, 34), (60, 66), (69, 20)]
+    image = np.kron(rng.normal(size=(n // k, n // k)), np.ones((k, k))).astype(np.float32)
+    weights = np.kron(rng.uniform(0, 2, (n // k, n // k)), np.ones((k, k))).astype(np.float32)
+    weights[:24, :24] = 0.0
+    templates = []
+    for i, xy in enumerate(positions):
+        t = Template(np.zeros((n, n), np.float32), xy, (19, 23), label=i + 1)
+        t.data = rng.uniform(size=t.data.shape).astype(np.float32)
+        templates.append(t if k == 1 else t.project_to_block_replicated_grid(k))
+
+    full = np.zeros((len(templates), n, n))
+    for f, t in zip(full, templates):
+        f[t.slices_original] = t.data[t.slices_cutout]
+    A, b, tree = build_normal(templates, image, weights)
+
+    np.testing.assert_allclose(A.toarray(), np.einsum("iyx,yx,jyx->ij", full, weights, full), rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(b, np.einsum("iyx,yx,yx->i", full, weights, image), rtol=1e-5, atol=1e-5)
+    assert np.all(A.data != 0) and A.has_canonical_format
+    assert len(tree) == len(templates)

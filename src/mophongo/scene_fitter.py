@@ -69,82 +69,57 @@ def build_normal(
     image: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[sp.csr_matrix, np.ndarray, "STRtree"]:
-    """Stateless clone of SparseFitter.build_normal_tree: returns (ATA, ATb, rtree)."""
-    from shapely.geometry import box
-    from shapely.strtree import STRtree
+    """Stateless clone of SparseFitter.build_normal_tree: returns (ATA, ATb, rtree).
+
+    Templates on native-pixel blocks (``Template._block_factor`` > 1) are constant inside
+    a block, and so must be ``image`` and ``weights``: the pipeline replicated their
+    pixels. The sums then take one pixel per block.
+    """
+    import shapely
 
     n = len(templates)
-    ata = sp.lil_matrix((n, n))
-    atb = np.zeros(n)
+    slices = [t.slices_original for t in templates]
+    bounds = np.array([(y.start, y.stop, x.start, x.stop) for y, x in slices], dtype=int).reshape(n, 4)
 
-    # diagonals + RHS + bboxes
-    boxes = []
-    for i, tmpl in enumerate(templates):
-        sl_i = tmpl.slices_original
-        cut_i = tmpl.data[tmpl.slices_cutout]
-        w_i = weights[sl_i]
-        img_i = image[sl_i]
+    k = max((t._block_factor for t in templates), default=1)
+    if any(t._block_factor != k for t in templates) or np.any(bounds % k):
+        k = 1
+    stamps = [t.data[t.slices_cutout][::k, ::k] for t in templates]  # views, no copies
+    image, weights = image[::k, ::k], weights[::k, ::k]
 
-        # diag and rhs, accumulated in float64. The operands are float32
-        # stamps and weights, and np.sum without dtype= accumulates in the
-        # input width -- so these entries carried ~7 significant digits into
-        # a float64 matrix, and the whitening, Cholesky and spsolve chain
-        # downstream inherited that. The sum is ~1e4 terms over one stamp
-        # footprint, so the wider accumulator is free.
-        wi = float(np.sum(cut_i * w_i * cut_i, dtype=np.float64))
-        bi = float(np.sum(cut_i * w_i * img_i, dtype=np.float64))
-        ata[i, i] = wi
-        atb[i] = bi
+    # Diagonal and right-hand side. The operands are float32 stamps and weights: without
+    # dtype= the sum would accumulate in float32 too, and the solve would inherit that.
+    diag, atb = np.zeros(n), np.zeros(n)
+    for i, (cut, (y0, y1, x0, x1)) in enumerate(zip(stamps, bounds // k)):
+        cw = cut * weights[y0:y1, x0:x1]
+        diag[i] = (cw * cut).sum(dtype=np.float64)
+        atb[i] = (cw * image[y0:y1, x0:x1]).sum(dtype=np.float64)
 
-        # bbox geometry
-        y0, y1, x0, x1 = tmpl.bbox
-        boxes.append(box(x0, y0, x1, y1))
+    # off-diagonals: the pairs of overlapping stamps, and the pixel box they share
+    boxes = shapely.box(bounds[:, 2], bounds[:, 0], bounds[:, 3] - 1, bounds[:, 1] - 1)
+    tree = shapely.STRtree(boxes)
+    i, j = tree.query(boxes)
+    i, j = i[i < j], j[i < j]
+    is_start = [True, False, True, False]
+    shared = np.where(is_start, np.maximum(bounds[i], bounds[j]), np.minimum(bounds[i], bounds[j])) // k
+    use = (shared[:, 0] < shared[:, 1]) & (shared[:, 2] < shared[:, 3])
+    i, j, shared = i[use], j[use], shared[use]
+    origin = (bounds[:, [0, 2]] // k).tolist()
+    val = np.zeros(i.size)
+    for p, (a, b, (y0, y1, x0, x1)) in enumerate(zip(i, j, map(np.ndarray.tolist, shared))):
+        (ya, xa), (yb, xb) = origin[a], origin[b]
+        val[p] = (
+            stamps[a][y0 - ya : y1 - ya, x0 - xa : x1 - xa]
+            * stamps[b][y0 - yb : y1 - yb, x0 - xb : x1 - xb]
+            * weights[y0:y1, x0:x1]
+        ).sum(dtype=np.float64)
 
-    # off-diagonals via STRtree overlap queries
-    tree = STRtree(boxes)
-    for i, geom in enumerate(boxes):
-        sl_i = templates[i].slices_original
-        for j in tree.query(geom):
-            j = int(j)
-            if j <= i:
-                continue
-            inter = _slice_intersection(sl_i, templates[j].slices_original)
-            if inter is None:
-                continue
-
-            # map intersection to local cutouts
-            ti = templates[i]
-            tj = templates[j]
-            sl_i_local = (
-                slice(
-                    inter[0].start - sl_i[0].start + ti.slices_cutout[0].start,
-                    inter[0].stop - sl_i[0].start + ti.slices_cutout[0].start,
-                ),
-                slice(
-                    inter[1].start - sl_i[1].start + ti.slices_cutout[1].start,
-                    inter[1].stop - sl_i[1].start + ti.slices_cutout[1].start,
-                ),
-            )
-            sl_j = templates[j].slices_original
-            sl_j_local = (
-                slice(
-                    inter[0].start - sl_j[0].start + tj.slices_cutout[0].start,
-                    inter[0].stop - sl_j[0].start + tj.slices_cutout[0].start,
-                ),
-                slice(
-                    inter[1].start - sl_j[1].start + tj.slices_cutout[1].start,
-                    inter[1].stop - sl_j[1].start + tj.slices_cutout[1].start,
-                ),
-            )
-
-            w = weights[inter]
-            arr_i = ti.data[sl_i_local]
-            arr_j = tj.data[sl_j_local]
-            val = float(np.sum(arr_i * arr_j * w, dtype=np.float64))
-            ata[i, j] = val
-            ata[j, i] = val
-
-    return ata.tocsr(), atb, tree
+    d = np.arange(n)
+    ata = sp.csr_matrix(
+        (np.r_[diag, val, val] * k**2, (np.r_[d, i, j], np.r_[d, j, i])), shape=(n, n)
+    )
+    ata.eliminate_zeros()
+    return ata, atb * k**2, tree
 
 
 @dataclass

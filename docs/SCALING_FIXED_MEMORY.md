@@ -113,11 +113,9 @@ Attribute each pair to the single tile whose core contains the centroid of the
 pair's intersection, and every off-diagonal is accumulated exactly once. The
 resulting matrix is identical to the global build, not an approximation of it.
 
-This also disposes of a known defect: `build_normal` assembles a
-138k × 138k `lil_matrix` entry by entry from Python (`scene_fitter.py:64`,
-already in `TODO.md`) — about 400 MB of Python objects. Per-tile COO
-accumulation into `int32`/`float64` arrays replaces it, and the tiles are
-independent, so this phase parallelises trivially.
+`build_normal` makes the global matrix from COO arrays (since 2026-12-25; before,
+from a `lil_matrix` entry by entry). Per-tile accumulation does the same per tile,
+and the tiles are independent, so this phase parallelises trivially.
 
 ### Phase 2 — global partition
 

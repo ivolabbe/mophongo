@@ -446,7 +446,8 @@ their defaults.
   applies no broadening.
 - `pixfrac_hi`, `pixfrac_lo` (*float | None*, default `None`): drizzle pixfrac
   of the mosaics. The model PSFs are drizzled with it, so a wrong value changes
-  every flux (F560W: 0.75 in place of 1.0 makes point sources 2% low). `None`
+  every flux (F560W: 1.0 in place of 0.75, at the same `blur_fwhm`, raises point
+  sources by 2%). `None`
   reads the `PIXFRAC` card of `sci_hi` and `sci_lo`; a value here goes before
   the card, with a warning when they differ. With neither, the run stops.
 - `driz_kernel_hi`, `driz_kernel_lo` (*str | None*, default `None`): the drizzle

@@ -4868,12 +4868,30 @@ class Pipeline:
                              "ee_psf_hi", f"psfcor_{ifilt}")
                  if c in cat.colnames]
         cat.remove_columns(stale)
+        # load_data cut this catalog with the config of the pass, which can drop
+        # sources the fit has
+        by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
+        rows = np.array([by_id.get(int(i), -1) for i in cat["id"]], dtype=int)
+        absent = rows < 0
+        if absent.any():
+            ids = [int(i) for i in cat["id"][absent]]
+            logger.warning(
+                "%d of %d fitted sources (%.1f%%) are not in the catalog of this pass (ids %s%s): "
+                "their ap_flux_cat and ap_flux_est3 stay unset. The trial patch, wht_lo "
+                "(footprint_filter) or catalog of its config differs from the fit's. To fix, set "
+                "them as in %s and redo the pass: mophongo run <config> phot",
+                len(ids), len(cat), 100.0 * len(ids) / len(cat), ids[:10],
+                " ..." if len(ids) > 10 else "", self.f_config,
+            )
         # a fit run without a catalog aperture never copied that column over
         col = config.phot.aperture_catalog
         if isinstance(col, str) and col not in cat.colnames:
-            by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
-            rows = [by_id[int(i)] for i in cat["id"]]
-            cat[col] = self.catalog[col][rows]
+            if absent.any():
+                # NaN: measured in the encircled-energy aperture (aper_<i>)
+                cat[col] = np.nan
+                cat[col][~absent] = self.catalog[col][rows[~absent]]
+            else:
+                cat[col] = self.catalog[col][rows]
 
         psf = self.psfs[ifilt] if self.psfs is not None else None
         throughput = _filter_psf_throughput(

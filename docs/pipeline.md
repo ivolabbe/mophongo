@@ -677,6 +677,12 @@ What it writes:
 - The columns the fit produced are not touched: `flux`, `err`, `err_pred`, the
   `_total` columns, and the scene and astrometry columns. The `SCENES`
   extension is carried over.
+- A fitted source that the catalog of the pass lacks (another trial patch,
+  footprint or catalog than the fit's) gets no `ap_flux_cat` and
+  `ap_flux_est3`. Its raw aperture flux is measured in the catalog aperture
+  that the fit table holds, or in the encircled-energy aperture when the table
+  holds none. Its `ap_err` stays unset where the pass has no weight, as outside
+  a trial patch. A warning counts these sources and names up to ten ids.
 - Tables are versioned and never overwritten. `<name>_fit_table.fits` is
   always the current one. The table a pass replaces is archived beside it as
   `<name>_fit_table.v<N>.fits`: `v1` is the table the fit wrote, `v2` the

@@ -121,3 +121,16 @@ def test_phot_after_all_in_one_process_without_stamps(tmp_path, fit_sky):
     redone = Table.read(tmp_path / "out" / "imgpsf_fit_table.fits", hdu=1)
     for col in ("flux_1", "flux_1_total", "ap_flux_1", "ap_err_1", "ap_flux_corr_1", "ap_flux_obs_1"):
         np.testing.assert_allclose(redone[col], fit[col], rtol=1e-5, err_msg=col)
+
+
+def test_load_then_phot_on_a_fit_without_sky_file(tmp_path):
+    """A fit from before fit_sky has no sky file; ``load phot`` must do what ``phot`` alone does."""
+    path = _mock(tmp_path)
+    pipeline.Pipeline.from_config(_config(path, fit={"fit_sky": False}, save_stamps=True)).run_all()
+    cfg = _config(path, fit={"fit_sky": True})
+    alone = pipeline.Pipeline.from_config(cfg).rerun_photometry()
+    pipe = pipeline.Pipeline.from_config(cfg).load_data()
+    pipe.config.phot.aperture_diam = 2.0  # a setting changed after the load is kept
+    pipe.rerun_photometry()
+    np.testing.assert_array_equal(pipe.images[1], alone.images[1])
+    assert np.allclose(pipe.table["aper_1"], 2.0)

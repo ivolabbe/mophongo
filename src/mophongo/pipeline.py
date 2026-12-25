@@ -4680,17 +4680,24 @@ class Pipeline:
                 f"{self.f_fit_table.name} and {self.f_residual.name} — run() "
                 "and write_outputs() first"
             )
-        if self.images is None and self.run_config.fit["fit_sky"] and not self.f_sky.exists():
+        loaded_config = None
+        fit_sky = self.run_config.fit["fit_sky"] if self.images is None else self.config.fit_sky
+        if fit_sky and not self.f_sky.exists() and getattr(self, "group_sky", None) is None:
             # fits before 2026-12-24 had no such option and left no sky file
             logger.warning(
                 "no %s: this fit subtracted the background map, so the same is done "
                 'here (as with "fit_sky": false)', self.f_sky.name,
             )
             self.run_config.fit["fit_sky"] = False
+            if self.images is not None:
+                # loaded with only the median of the background taken off: load again
+                loaded_config, self.images = replace(self.config, fit_sky=False), None
         # data first: load_data() finishes construction via __init__, which
         # resets the product lists that load_outputs() fills
         if self.images is None:
             self.load_data()
+            if loaded_config is not None:
+                self.config = loaded_config
         if ifilt <= 0 or ifilt >= len(self.images):
             raise ValueError("ifilt must be between 1 and len(images)-1")
         config = self.config

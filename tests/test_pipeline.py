@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.join(current, "..", "src"))
 sys.path.insert(0, current)
 
 import numpy as np
+import pytest
 import matplotlib.pyplot as plt
 from astropy.stats import mad_std
 from astropy.table import Table
@@ -313,9 +314,11 @@ def test_pipeline_flux_recovery(tmp_path):
     assert len(loaded) == len(table)
 
 
-def test_write_stamps_variable_size_single_file(tmp_path):
+@pytest.mark.parametrize("run", [1 << 24, 20_000, 1])  # all stamps, a few, one at a time
+def test_write_stamps_variable_size_single_file(tmp_path, monkeypatch, run):
     from astropy.io import fits
 
+    monkeypatch.setattr(pipeline, "_STAMP_RUN", run)
     images, segmap, catalog, psfs, _truth_img, wht = make_simple_data(
         seed=12, nsrc=12, size=101, ndilate=2, peak_snr=2.0
     )

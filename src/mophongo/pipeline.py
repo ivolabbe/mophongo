@@ -23,7 +23,7 @@ from copy import copy, deepcopy
 import logging
 import numpy as np
 from collections import defaultdict
-from collections.abc import Sequence as _SequenceABC
+from collections.abc import Iterator, Sequence as _SequenceABC
 
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -100,6 +100,22 @@ def human_bytes(n: float, binary: bool = True) -> str:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= step
     return f"{size:.1f} {units[-1]}"
+
+
+#: Template pixels written to or read from a stamps file at a time (64 MiB)
+_STAMP_RUN = 1 << 24
+
+
+def _stamp_runs(offset: np.ndarray) -> Iterator[tuple[int, int]]:
+    """Runs ``(i, j)`` of consecutive templates with at most ``_STAMP_RUN`` pixels, or one larger template.
+
+    Template ``k`` has the pixels ``offset[k]`` to ``offset[k + 1]`` of its band.
+    """
+    i = 0
+    while i < len(offset) - 1:
+        j = max(i + 1, int(np.searchsorted(offset, offset[i] + _STAMP_RUN, side="right")) - 1)
+        yield i, j
+        i = j
 
 
 def _ignore_hierarch_warnings() -> None:
@@ -4921,11 +4937,10 @@ class Pipeline:
         # what both readers want anyway.
         #
         # Offsets come from the shapes recorded above, so each dataset is
-        # created at its final size and every stamp is written straight into
-        # its own slot. Collecting the flattened stamps in a list and
-        # concatenating held a full extra copy of every stamp -- 12 GB on a
-        # MINERVA field -- at the very end of the run, on top of the two
-        # template sets that are still alive here.
+        # created at its final size and written in runs of _STAMP_RUN pixels.
+        # Collecting all flattened stamps first held a full extra copy of every
+        # stamp -- 12 GB on a MINERVA field -- at the very end of the run, on
+        # top of the two template sets that are still alive here.
         hdr = self._stamps_header(ifilt, len(conv))
         offs = {}
         for tag in ("hi", "lo"):
@@ -4939,30 +4954,19 @@ class Pipeline:
                     continue
                 value = hdr[key]
                 h5.attrs[key] = value if isinstance(value, (int, float, str)) else str(value)
-            pixels = {}
-            for tag in ("hi", "lo"):
-                grp = h5.create_group(f"tmpl_{tag}")
-                total = int(offs[tag][-1])
-                # chunks bounded independently of stamp size: a 1 Mi-element
-                # chunk is 4 MiB, and a stamp spans at most a few of them
-                # uncompressed: gzip-1 bought 26% on a full field (11.2 ->
+            for tag, tmpls in (("hi", [hi_by_id.get(int(t.id)) for t in conv]), ("lo", conv)):
+                grp, off = h5.create_group(f"tmpl_{tag}"), offs[tag]
+                # Uncompressed: gzip-1 bought 26% on a full field (11.2 ->
                 # 8.3 GiB) for 206 s of the 1112 s run, and these files are
                 # working products read back by the diagnostics, not archive.
-                # Chunked anyway, so a single-source read still touches only
-                # its own chunks.
-                pixels[tag] = grp.create_dataset(
-                    "pixels", shape=(total,), dtype="f4",
-                    chunks=(min(1 << 20, max(total, 1)),),
-                )
-                grp.create_dataset("offset", data=offs[tag], dtype="i8")
-            for i, t_lo in enumerate(conv):
-                t_hi = hi_by_id.get(int(t_lo.id))
-                for tag, t in (("hi", t_hi), ("lo", t_lo)):
-                    o0, o1 = int(offs[tag][i]), int(offs[tag][i + 1])
-                    if o1 > o0:
-                        pixels[tag][o0:o1] = np.asarray(
-                            t.data, dtype=np.float32
-                        ).ravel()
+                # Not chunked: file writes are then megabytes with any HDF5
+                # version, and a single source is read on its own.
+                pixels = grp.create_dataset("pixels", shape=(int(off[-1]),), dtype="f4")
+                grp.create_dataset("offset", data=off, dtype="i8")
+                for i, j in _stamp_runs(off):
+                    flat = [t.data.ravel() for t in tmpls[i:j] if t is not None]
+                    if flat:
+                        pixels[off[i] : off[j]] = np.concatenate(flat, dtype=np.float32)
             src = h5.create_group("sources")
             for name, values in rows.items():
                 arr = np.asarray(values)
@@ -4987,29 +4991,30 @@ class Pipeline:
         """
         path = Path(path)
         if h5py.is_hdf5(path):
-            return Pipeline._read_stamps_h5(path)
+            return list(Pipeline._iter_stamps_h5(path))
         # a stamps file written before the HDF5 switch
         logger.info("reading legacy FITS stamps %s", path.name)
         return Pipeline._read_stamps_fits(path)
 
     @staticmethod
-    def _read_stamps_h5(path: Path) -> list[dict]:
-        out: list[dict] = []
+    def _iter_stamps_h5(path: Path) -> Iterator[dict]:
+        """The per-source dicts of an HDF5 stamps file; the arrays are views into one run of stamps."""
+
+        def stamps(grp: h5py.Group) -> Iterator[np.ndarray]:
+            off = grp["offset"][:]
+            for i, j in _stamp_runs(off):
+                flat = np.asarray(grp["pixels"][off[i] : off[j]], dtype=np.float32)
+                yield from (flat[off[k] - off[i] : off[k + 1] - off[i]] for k in range(i, j))
+
         with h5py.File(path, "r") as h5:
-            src = h5["sources"]
-            cols = {name: src[name][:] for name in src}
-            pix = {tag: h5[f"tmpl_{tag}"]["pixels"] for tag in ("hi", "lo")}
-            off = {tag: h5[f"tmpl_{tag}"]["offset"][:] for tag in ("hi", "lo")}
-            n = len(next(iter(cols.values()))) if cols else 0
-            for i in range(n):
-                rec = {name: values[i] for name, values in cols.items()}
-                for tag in ("hi", "lo"):
-                    flat = pix[tag][off[tag][i] : off[tag][i + 1]]
-                    rec[f"tmpl_{tag}"] = np.asarray(flat, dtype=np.float32).reshape(
-                        int(rec[f"ny_{tag}"]), int(rec[f"nx_{tag}"])
-                    )
-                out.append(rec)
-        return out
+            cols = {name: ds[:] for name, ds in h5["sources"].items()}
+            for *values, hi, lo in zip(
+                *cols.values(), stamps(h5["tmpl_hi"]), stamps(h5["tmpl_lo"]), strict=True
+            ):
+                rec = dict(zip(cols, values))
+                rec["tmpl_hi"] = hi.reshape(int(rec["ny_hi"]), int(rec["nx_hi"]))
+                rec["tmpl_lo"] = lo.reshape(int(rec["ny_lo"]), int(rec["nx_lo"]))
+                yield rec
 
     @staticmethod
     def _read_stamps_fits(path: Path) -> list[dict]:
@@ -5072,7 +5077,8 @@ class Pipeline:
                 hdr = dict(h5.attrs)
         else:
             hdr = dict(fits.getheader(path))
-        src = Pipeline.read_stamps(path)
+        # one source at a time: a list would hold every stamp twice until the end
+        src = Pipeline._iter_stamps_h5(path) if h5py.is_hdf5(path) else Pipeline.read_stamps(path)
         if True:
             if int(hdr.get("IFILT", ifilt)) != int(ifilt):
                 raise ValueError(
@@ -5085,35 +5091,15 @@ class Pipeline:
                     f"stamps file {path.name} grids do not match the loaded "
                     "images; stale file? Delete it to regenerate."
                 )
-            # The stamps are written last, and only with save_stamps, so a
-            # later fit in this out_dir that stopped in the figure loop or ran
-            # without stamps leaves an earlier fit's file beside its own
-            # tables. The template table is written early, from the same
-            # templates in the same order.
-            ttab = getattr(self, "template_table", None)
-            if ttab is not None and not (
-                len(ttab) == len(src)
-                and np.array_equal([int(r["id"]) for r in src],
-                                   np.asarray(ttab["id"], int))
-                and np.allclose([float(r["flux"]) for r in src],
-                                np.asarray(ttab["flux"], float),
-                                rtol=1e-5, atol=0, equal_nan=True)
-            ):
-                raise ValueError(
-                    f"stamps file {path.name} does not match "
-                    f"{self.f_templates.name}; written by an earlier fit? "
-                    "Delete it to regenerate."
-                )
             buf_hi = np.zeros(shape_hi, dtype=np.float32)
             buf_lo = np.zeros(shape_lo, dtype=np.float32)
             hi_templates: list[Template] = []
             lo_templates: list[Template] = []
             for row in src:
                 sid = int(row["id"])
-                ny, nx = int(row["ny_hi"]), int(row["nx_hi"])
-                if ny and nx:
+                if row["tmpl_hi"].size:
                     t_hi = Template.from_stamp(
-                        np.array(row["tmpl_hi"], dtype=np.float32).reshape(ny, nx),
+                        row["tmpl_hi"],
                         (int(row["x0_hi"]), int(row["y0_hi"])),
                         (float(row["xs_hi"]), float(row["ys_hi"])),
                         shape_hi,
@@ -5123,9 +5109,8 @@ class Pipeline:
                     )
                     t_hi.flag = int(row["flag_hi"])
                     hi_templates.append(t_hi)
-                ny, nx = int(row["ny_lo"]), int(row["nx_lo"])
                 t_lo = Template.from_stamp(
-                    np.array(row["tmpl_lo"], dtype=np.float32).reshape(ny, nx),
+                    row["tmpl_lo"],
                     (int(row["x0_lo"]), int(row["y0_lo"])),
                     (float(row["xs_lo"]), float(row["ys_lo"])),
                     shape_lo,
@@ -5148,6 +5133,24 @@ class Pipeline:
                     [float(row["shift_x"]), float(row["shift_y"])], dtype=float
                 )
                 lo_templates.append(t_lo)
+            # The stamps are written last, and only with save_stamps, so a
+            # later fit in this out_dir that stopped in the figure loop or ran
+            # without stamps leaves an earlier fit's file beside its own
+            # tables. The template table is written early, from the same
+            # templates in the same order.
+            ttab = getattr(self, "template_table", None)
+            if ttab is not None and not (
+                len(ttab) == len(lo_templates)
+                and np.array_equal([t.id for t in lo_templates], np.asarray(ttab["id"], int))
+                and np.allclose([t.flux for t in lo_templates],
+                                np.asarray(ttab["flux"], float),
+                                rtol=1e-5, atol=0, equal_nan=True)
+            ):
+                raise ValueError(
+                    f"stamps file {path.name} does not match "
+                    f"{self.f_templates.name}; written by an earlier fit? "
+                    "Delete it to regenerate."
+                )
 
         tmpls = Templates()
         tmpls.original_shape = shape_hi

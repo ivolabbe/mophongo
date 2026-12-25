@@ -21,6 +21,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np
 import pytest
+from astropy.nddata import Cutout2D
 from astropy.wcs import WCS
 
 from mophongo.templates import Template
@@ -139,3 +140,17 @@ def test_cutout_wcs_stays_consistent_with_the_parent():
         from_cutout = t.wcs.wcs_pix2world(*t.input_position_cutout, 0)
         assert _sep_arcsec(np.asarray(from_parent, float),
                            np.asarray(from_cutout, float)) < 1e-6
+
+
+@pytest.mark.parametrize("sip", [False, True])
+def test_cutout_wcs_equals_the_one_of_cutout2d(sip):
+    """``wcs`` is made on access; it has the values that Cutout2D stores."""
+    parent = _tan_wcs(rot_deg=20.0, sip=sip)
+    for pos in (SRC, (3.0, 395.0)):  # inside, and padded past the edge
+        tmpl = Template(np.zeros((SIZE, SIZE), np.float32), pos, (41, 40), wcs=parent, label=1)
+        want = Cutout2D(np.zeros((SIZE, SIZE)), pos, (41, 40), wcs=parent, mode="partial").wcs
+        assert tmpl.wcs.to_header(relax=True) == want.to_header(relax=True)
+        assert tmpl.wcs.array_shape == want.array_shape
+        if sip:
+            assert np.array_equal(tmpl.wcs.sip.crpix, want.sip.crpix)
+    assert Template(np.zeros((9, 9)), (4, 4), (3, 3)).wcs is None

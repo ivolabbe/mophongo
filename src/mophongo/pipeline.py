@@ -3749,6 +3749,20 @@ class Pipeline:
             )
             return np.zeros(image.shape, dtype=image.dtype)
 
+    def _residual_box(self, scenes: Sequence["Scene"], k: int) -> tuple[int, int, int, int] | None:
+        """Pixels of the fit grid where a trial run's image or model is not zero; None for a full field.
+
+        The trial box, out to whole sky blocks (8 native pixels of ``k`` fit pixels, the unit in
+        which ``fit_sky`` subtracts the sky), and the scenes that reach beyond it.
+        """
+        if self.trial_box_lo is None:
+            return None
+        y0, y1, x0, x1 = self.trial_box_lo
+        b = 8 * k
+        y0, y1, x0, x1 = zip((y0 // 8 * b, -(-y1 // 8) * b - 1, x0 // 8 * b, -(-x1 // 8) * b - 1),
+                             *(s.bbox for s in scenes))
+        return min(y0), max(y1) + 1, min(x0), max(x1) + 1
+
     def _residual_memmap(self, shape: tuple[int, int]) -> np.memmap:
         """Create ``f_residual`` at full size and map its data section.
 
@@ -7648,8 +7662,12 @@ class Pipeline:
                 res[sl] += s.model_image()  # adds models in place
               # then subtract from image to get residual, in place:
               # `images - res` would hold a third full-field array while the
-              # model is still alive
-              np.subtract(images[ifilt], res, out=res)
+              # model is still alive. A trial run writes its own part of the frame
+              # only: elsewhere both are zero, and the file stays sparse there
+              upsampled = config.multi_resolution_method == "upsample"
+              sl = _box_slice(self._residual_box(
+                  scenes, self.fit_bin_factors[-1] if upsampled else 1))
+              np.subtract(images[ifilt][sl], res[sl], out=res[sl])
 
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]

@@ -140,3 +140,17 @@ def test_build_normal_equals_the_full_frame_products(k):
     np.testing.assert_allclose(b, np.einsum("iyx,yx,yx->i", full, weights, image), rtol=1e-5, atol=1e-5)
     assert np.all(A.data != 0) and A.has_canonical_format
     assert len(tree) == len(templates)
+
+
+@pytest.mark.parametrize("which", ["image", "weights"])
+def test_build_normal_refuses_data_that_vary_inside_a_block(which):
+    """One pixel per block stands for all of them, so a mask at the fine scale must not pass."""
+    t = Template(np.zeros((72, 72), np.float32), (30, 33), (19, 23), label=1)
+    t.data = np.ones_like(t.data)
+    data = {"image": np.ones((72, 72), np.float32), "weights": np.ones((72, 72), np.float32)}
+    templates = [t.project_to_block_replicated_grid(2)]
+    data["image"][0, 1] = 5.0  # no template there
+    build_normal(templates, **data)
+    data[which][33, 31] = 0.0
+    with pytest.raises(ValueError, match=which):
+        build_normal(templates, **data)

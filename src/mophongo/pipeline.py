@@ -4833,8 +4833,9 @@ class Pipeline:
         variance), runs :meth:`_add_aperture_photometry` again, and rewrites
         ``<name>_fit_table.fits``.
 
-        Only the aperture columns, ``totcor_cat`` and the total-flux columns
-        are replaced. The totals are the fitted amplitudes over ``ee_psf_lo``,
+        Only the aperture columns, ``totcor_cat``, the catalog aperture
+        (``phot.aperture_catalog``) and the total-flux columns are replaced.
+        The totals are the fitted amplitudes over ``ee_psf_lo``,
         and that is taken from the PSF map as it is now: the scale of the
         stamps can change after a fit (``psf.ee_anchor``), the amplitudes
         cannot. The other columns the fit produced (``flux``, ``err``,
@@ -4875,6 +4876,7 @@ class Pipeline:
             rows = [by_id[int(i)] for i in cat["id"]]
             cat[col] = self.catalog[col][rows]
 
+        self._refresh_catalog_aperture(cat, col)
         psf = self.psfs[ifilt] if self.psfs is not None else None
         throughput = _filter_psf_throughput(
             psf,
@@ -4938,6 +4940,43 @@ class Pipeline:
             version, previous.name,
         )
         return self
+
+    def _refresh_catalog_aperture(self, cat: Table, col: str | float | None) -> None:
+        """Take the catalog aperture of the fitted sources from the catalog of this pass.
+
+        ``totcor_cat`` is read from that catalog and corrects the flux in its
+        aperture, so the copy of the column that the fit left in its table must
+        not be used with it. A source that the catalog no longer has keeps the
+        fit's value; it gets no ``totcor_cat`` either. A catalog without the
+        column leaves all values of the fit, with a warning.
+
+        Args:
+            cat: The fit table, changed in place.
+            col: ``phot.aperture_catalog``; only a column name does something.
+        """
+        if not isinstance(col, str):
+            return
+        if col not in self.catalog.colnames:
+            logger.warning(
+                "the catalog of this pass has no column %s: the pass measures in the apertures "
+                "of the fit, for which its total correction may not have been made", col,
+            )
+            return
+        by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
+        known = np.flatnonzero([int(i) in by_id for i in cat["id"]])
+        rows = [by_id[int(i)] for i in cat["id"][known]]
+        new = np.ma.filled(np.ma.asarray(self.catalog[col], dtype=float), np.nan)[rows]
+        old = np.ma.filled(np.ma.asarray(cat[col], dtype=float), np.nan)[known]
+        changed = ~np.isclose(new, old, rtol=1e-5, atol=0.0, equal_nan=True)
+        if changed.any():
+            cat[col][known[changed]] = new[changed]
+            logger.warning(
+                "the catalog aperture %s of %d of %d sources (%.1f%%) is not the one in the fit "
+                "table (median %.3g, was %.3g): the pass measures in the new one, for which the "
+                "catalog's total correction was made",
+                col, int(changed.sum()), len(cat), 100.0 * changed.mean(),
+                np.nanmedian(new[changed]), np.nanmedian(old[changed]),
+            )
 
     @contextmanager
     def log_run(self, path: str | Path | None = None):

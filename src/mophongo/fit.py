@@ -357,6 +357,14 @@ class FitConfig:
                 f"astrom_centroid must be 'centroid' or 'correlation', got "
                 f"{self.astrom_centroid!r}"
             )
+        # The joint scene solve always reads the order of the polynomial basis.
+        poly = self.astrom_kwargs.get("poly") or {}
+        if "order" not in poly:
+            logger.warning(
+                "astrom_kwargs has no poly order: the scene astrometry uses order 0, one "
+                "constant shift per scene"
+            )
+            self.astrom_kwargs = {**self.astrom_kwargs, "poly": {"order": 0, **poly}}
         if not self.fit_astrometry_joint and self.fit_astrometry_niter > 0:
             logger.warning(
                 "fit_astrometry_joint=False: the scene solve fits fluxes only and "

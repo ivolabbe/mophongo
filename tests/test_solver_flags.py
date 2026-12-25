@@ -115,3 +115,18 @@ def test_a_non_positive_inverse_diagonal_has_no_error(n, caplog):
 
     assert np.all(np.isnan(err[:2])) and np.all(err[2:] == 1.0)
     assert "2 of" in caplog.text
+
+
+@pytest.mark.parametrize("kwargs", [{"gp": {"length_scale": 300}}, {"poly": {"box_size": 5}}])
+def test_astrom_kwargs_without_a_poly_order_uses_order_zero(kwargs, caplog):
+    given = {k: dict(v) for k, v in kwargs.items()}
+
+    cfg = FitConfig(astrom_kwargs=kwargs)
+
+    assert "no poly order" in caplog.text
+    assert kwargs == given, "the caller's dict must not change"
+    assert cfg.astrom_kwargs == {**given, "poly": {"order": 0, **given.get("poly", {})}}
+    image = np.zeros((60, 60), dtype=np.float32)
+    image[15:26, 15:26] += 1000 * _gauss(11)
+    t = _fit(image, np.ones_like(image), [(20.0, 20.0)], astrom_kwargs=kwargs)      # KeyError: 'poly'
+    np.testing.assert_allclose(t["flux_1"][0], 1000, rtol=1e-3)

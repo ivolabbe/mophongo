@@ -476,3 +476,32 @@ def test_aperture_truth_is_centered_on_the_painted_source(monkeypatch, tmp_path)
     for diam, col in ((0.32, "flux_aper_D032_f770w"), (0.7, "flux_aper_D070_f770w")):
         exact = CircularAperture(xy, r=0.5 * diam / pscale).do_photometry(painted, method="exact")[0]
         np.testing.assert_allclose(np.asarray(truth[col], dtype=float), exact, rtol=5e-3)
+
+
+def test_sources_on_pixel_centers_are_painted_at_their_position(monkeypatch, tmp_path):
+    """SIM-02: the stamp of a source on a pixel center goes to the origin of
+    the cutout it was drizzled on. That origin is ``ceil`` of an integer there,
+    so a second conversion of the position could put it one pixel away."""
+
+    def fake(self, filter_name, dpsf, positions, *, filter_pattern=None, size=None, verbose=False):
+        stamps = []
+        for ra, dec in positions:  # what DrizzlePSF.get_psf_radec does, with a Gaussian PSF
+            cutout = dpsf.get_driz_cutout(ra, dec, size=12, cutout_data=np.zeros((256, 256), "u1"))
+            stamps.append(_gauss(12, 1.0, *cutout.wcs.world_to_pixel_values(ra, dec)))
+        return np.stack(stamps)
+
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p, p]}, noise_seed=42)
+    paths = mock.write()
+    mock.inject_noise_all(paths)
+    monkeypatch.setattr(mm.MockMosaic, "get_filter_psf_radec", fake)
+    xy = np.stack(np.meshgrid(np.arange(40, 216, 14), np.arange(40, 216, 14)), -1).reshape(-1, 2)
+    truth = _inject(mock, paths, xy.astype(float), ref_filter="f770w")
+    valid = np.asarray(truth["valid_f770w"])
+    assert valid.sum() > 100
+    painted = fits.getdata(paths["f770w"]["truth_fits"])
+    peak_is_on_the_source = [
+        np.unravel_index(np.argmax(painted[y - 3:y + 4, x - 3:x + 4]), (7, 7)) == (3, 3)
+        for x, y in xy[valid]
+    ]
+    assert np.mean(peak_is_on_the_source) == 1.0

@@ -322,6 +322,8 @@ def _scenario_pair(
     truth["snr_f770w"] = flux / (sig_lo * np.sqrt(4 * np.pi) * (p_lo40 / 2))
     truth["source_sigma_pix"] = size
     truth["is_point_source"] = size < 0.1
+    d32 = 0.32 / 0.04  # flux inside the 0.32" aperture of a circular Gaussian
+    truth["flux_aper_D032_f444w"] = flux * (1 - np.exp(-0.5 * (d32 / 2 / np.hypot(size, p_hi)) ** 2))
     truth["valid_f444w"] = True
     truth["valid_f770w"] = True
 
@@ -372,6 +374,20 @@ def test_scenario_judges_each_band_by_its_own_true_flux(tmp_path):
     assert res.summary["med_hi"] == pytest.approx(1.0, abs=0.02)
     assert res.summary["med_lo"] == pytest.approx(1.0, abs=0.02)
     np.testing.assert_allclose(res.source_table["flux_true_1"], ratio * res.source_table["flux_true"])
+
+
+def test_scenario_reports_the_published_estimator(tmp_path):
+    """SIM-04: the MINERVA and UNCOVER catalogs publish ap_flux_est3; the
+    scenario must compute it and judge it against the truth."""
+    paths, truth, psf_maps = _scenario_pair(tmp_path)
+    res = ver.run_pipeline_extension_scenario(
+        "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=truth, psf_maps=psf_maps,
+        source_diagnostic_count=0, full_diagnostic_highres_size=None, scene_diagnostic_count=0,
+        fit_overrides={"phot": {"aperture_diam": 0.7}},
+    )
+    assert np.isfinite(res.table["ap_flux_est3_2"]).all()
+    assert np.isfinite(res.source_table["pull_2_est3"]).all()
+    assert res.summary["med_lo_est3"] == pytest.approx(1.0, abs=0.02)
 
 
 # ---------------------------------------------------------------------------

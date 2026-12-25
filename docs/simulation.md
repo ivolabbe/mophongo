@@ -257,7 +257,10 @@ All four are frozen dataclasses; follow the links for field-level detail.
   images, output directory, and `summary`. The `summary` dict carries the
   recovery statistics downstream scripts consume: `med_hi`/`med_lo` and
   `p16_lo`/`p84_lo` (recovered/true flux medians and quantiles),
-  `pull_lo_median`/`pull_lo_std` (error-normalized pulls),
+  `pull_lo_median`/`pull_lo_std` (error-normalized pulls) of the fitted total
+  `flux_2_total`, the same for the estimator that the MINERVA and UNCOVER
+  catalogs publish, `ap_flux_est3_2` (`med_lo_est3`, `p16_lo_est3`,
+  `p84_lo_est3`, `pull_lo_est3_median`, `pull_lo_est3_std`),
   `resid_std_over_noise` (standard deviation of the low-resolution
   residual in units of each pixel's sigma, over pixels with weight; 1 for a
   noise-limited fit), plus run bookkeeping (`template_extension`,
@@ -371,7 +374,9 @@ within the 2% tolerance band at all radii.
   amplitudes as `flux_<i>_model` and totals as `flux_<i>_total`, with
   ratio and pull columns (`ratio_<i>`, `pull_<i>_pred`, `pull_<i>_cov`)
   comparing totals to the true flux of that band, `flux_true_<i>`
-  (`flux_true` is the one of the last fitted band).
+  (`flux_true` is the one of the last fitted band). `ap_flux_est3_<i>`, its
+  error, `ratio_<i>_est3` and `pull_<i>_est3` do the same for the published
+  estimator.
 - {func}`~mophongo.verification.segment_weighted_positions` — flux-weighted
   mean (x, y) per segment; used to flag truth/segment mismatches.
 - {func}`~mophongo.verification.residual_to_native` — block-sums an
@@ -406,7 +411,9 @@ segmentation dilation, astrometric iterations, background fitting, the
 diagnostic figure counts and crop sizes, the truth-matching offset cut, and
 `fit_overrides`: extra {class}`~mophongo.fit.FitConfig` keywords merged
 over the scenario defaults, e.g. a per-band `phot.aperture_diam` matching a
-production run. A `phot` override replaces the scenario's whole `phot` block.
+production run. A `phot` override replaces the scenario's whole `phot` block,
+except that `aperture_catalog` and `totcor_col`, which `ap_flux_est3` needs,
+are filled from the mock's true F444W fluxes when it names neither.
 
 ### Diagnostic figure helpers
 

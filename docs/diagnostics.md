@@ -331,10 +331,10 @@ without `--force`, since configs are hand-edited after they are generated.
 
 `psf` reads only the cached region map (`_psf_hi`, `_psf_lo`, or `_kernel`),
 so it costs nothing. The stamp is written centered on the requested
-position, inheriting the orientation and pixel scale of the mosaic the map
-was drizzled onto; the run config beside the map names that mosaic, and
-`--pixel-scale` in arcsec covers the case where there is none (a north-up
-tangent plane). The header carries the region key, the stamp's encircled
+position, with the pixel scale of the map (the detection grid, for the lo-res
+PSFs too) and the orientation of its band's mosaic; the run config beside the
+map names that mosaic, and `--pixel-scale` in arcsec covers the case where
+there is none (a north-up tangent plane). The header carries the region key, the stamp's encircled
 energy, and the map's provenance (PSF pattern, stamp size, broadening,
 kernel method and regularization).
 
@@ -343,8 +343,8 @@ kernel method and regularization).
 several ids in one invocation share that single load. `stamps` writes the
 {meth}`~mophongo.pipeline.Pipeline.source_products` dict as image extensions
 (`IMG_HI`, `SEGMAP`, `TMPL_HI`, `IMG_LO`, `TMPL_LO`, `MODEL`, `RESID`,
-`PSF_HI`, `PSF_LO`), each with the WCS of its parent grid, the fitted
-scalars in the primary header, and the fit-table row as `FITROW`.
+`PSF_HI`, `PSF_LO`), each with the WCS of its parent grid (the PSF stamps with
+the pixel scale of their region map), the fitted scalars in the primary header, and the fit-table row as `FITROW`.
 
 Every subcommand is a thin wrapper over a function in {mod}`mophongo.cli`
 (`psf_to_fits`, `source_stamps_to_fits`, `source_diagnostic_png`); the last

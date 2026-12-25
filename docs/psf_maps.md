@@ -61,7 +61,7 @@ dpsf.load_jwst_stdpsf(local_dir="data/PSF",
 # regions from the exposure footprints, clipped to the mosaic outline
 prm = PSFRegionMap.from_footprints(dpsf.footprint, name="F444W").overlay_with(dpsf.driz_footprint)
 centroids = [(c.x, c.y) for c in prm.regions.geometry.centroid]
-prm.psfs = dpsf.get_psf_radec(centroids, size=4.0)  # (n_regions, ny, nx), indexed by psf_key
+prm.psfs = dpsf.get_psf_radec(centroids, size=4.0, center=True)  # (n_regions, ny, nx), indexed by psf_key
 prm.pscale = dpsf.driz_pscale                       # arcsec per stamp pixel
 
 ra, dec = 34.30323, -5.11131
@@ -409,7 +409,9 @@ print(np.round(prm.ee_box, 3), round(prm.get_ee_box(10.0075, 0.005), 3))  # [0.9
 {meth}`mophongo.pipeline.Pipeline.build_psfs` builds one map per band. For
 each band it forms the region map from the exposure footprints of the
 band's {class}`mophongo.psf.DrizzlePSF`, clips it to the drizzled mosaic
-outline with `overlay_with`, and drizzles a PSF at every region centroid.
+outline with `overlay_with`, and drizzles a PSF at every region centroid, at
+the center of its stamp (`center=True`), so that the matching kernels carry no
+shift.
 The low-resolution cube optionally receives a Gaussian broadening (the
 `psf.blur_fwhm` run setting). Stamps keep their native sums, so a stamp sum
 is a realized encircled energy: {meth}`mophongo.pipeline.Pipeline.run` divides
@@ -464,9 +466,9 @@ FWHM; kernel maps record `kernel_method`, `kernel_reg`, and `psf_size`. On a
 later run the cached file is reloaded and its provenance compared with the
 current configuration:
 
-- a cached PSF map is reused only when pattern, size, and blur all match;
-  any disagreement (or a map predating provenance stamping) triggers a
-  rebuild, with the offending field named in the log;
+- a cached PSF map is reused only when pattern, size, and blur all match and its
+  stamps are centered (`center`, since 2026-12-25); any disagreement (or a map
+  predating provenance stamping) triggers a rebuild, with the offending field named in the log;
 - a cached kernel map is reused only when the matching method and the stamp
   size match; a method change forces a rebuild, since the method affects the
   flux scale at the percent level. `build_psfs` removes the kernel map whenever

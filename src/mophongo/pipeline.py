@@ -2542,7 +2542,7 @@ class Pipeline:
 
     def _drizzle_lo_blurred(self, positions) -> np.ndarray:
         """Lo-res PSF cube at ``positions`` with the configured broadening."""
-        cube = self.dpsf_lo.get_psf_radec(positions, **self._size_kw())
+        cube = self.dpsf_lo.get_psf_radec(positions, center=True, **self._size_kw())
         blur = self._blur_fwhm()
         if blur:
             from .mock_mosaic import gaussian_blur_psf
@@ -2704,16 +2704,18 @@ class Pipeline:
         with self._phase("epsf grids"):
             self._ensure_dpsfs()
         cfg = self.run_config
+        # "center": maps without it hold PSFs up to half a pixel off the stamp center,
+        # another offset in every region: rebuild them
         # a map that does not record its drizzle parameters is rebuilt: which ones made
         # it cannot be told once the mosaic header has changed
         kern_hi, pixfrac_hi = self.dpsf_hi.drizzle_params()
         kern_lo, pixfrac_lo = self.dpsf_lo.drizzle_params()
         want_hi = {"pattern": cfg.psf.pattern_hi, "psf_size": float(cfg.psf.size or 0.0),
-                   "blur_fwhm": 0.0, "driz_kernel": kern_hi, "pixfrac": pixfrac_hi}
+                   "blur_fwhm": 0.0, "driz_kernel": kern_hi, "pixfrac": pixfrac_hi, "center": "stamp"}
         want_lo = {"pattern": cfg.psf.pattern_lo, "psf_size": float(cfg.psf.size or 0.0),
                    "blur_fwhm": float(self._blur_fwhm() or 0.0),
                    # maps without it hold stamps on the lo-res grid: rebuild them
-                   "grid": "detection", "driz_kernel": kern_lo, "pixfrac": pixfrac_lo}
+                   "grid": "detection", "driz_kernel": kern_lo, "pixfrac": pixfrac_lo, "center": "stamp"}
         if self.f_psf_hi.exists() and self.f_psf_lo.exists() and not overwrite:
             with self._phase("psf maps") as phase:
                 cached_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))
@@ -2745,7 +2747,7 @@ class Pipeline:
         with self._phase("psf maps"):
             prm_hi, prm_lo = self._region_maps()
             prm_hi.psfs = self.dpsf_hi.get_psf_radec(
-                self._centroids(prm_hi), **self._size_kw()
+                self._centroids(prm_hi), center=True, **self._size_kw()
             )
             prm_lo.psfs = self._drizzle_lo_blurred(self._centroids(prm_lo))
             blur = self._blur_fwhm()

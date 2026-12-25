@@ -1656,6 +1656,74 @@ def test_upsampled_band_keeps_its_weight_on_the_same_grid(tmp_path):
     assert weights_again.shape == pipe.images[1].shape
 
 
+def _binned_band_pipeline(k: int = 2, **fit):
+    """A noise-free pair with the band binned by ``k``, and its true fluxes."""
+    from astropy.wcs import WCS
+    from mophongo.fit import FitConfig
+
+    size, sig_hi, sig_lo = 240, 1.3, 2.9  # reference pixels
+    yy, xx = np.mgrid[:size, :size].astype(float)
+    pos = [(i * 40 + 20.3, j * 40 + 19.6) for j in range(6) for i in range(6)]
+    truth = 100.0 + 10.0 * np.arange(len(pos))
+    hi, lo, seg = np.zeros((size, size)), np.zeros((size, size)), np.zeros((size, size), np.int32)
+    gauss = lambda r2, s: np.exp(-0.5 * r2 / s**2) / (2 * np.pi * s**2)
+    for i, ((x, y), f) in enumerate(zip(pos, truth), start=1):
+        r2 = (xx - x) ** 2 + (yy - y) ** 2
+        hi, lo = hi + f * gauss(r2, sig_hi), lo + f * gauss(r2, sig_lo)
+        seg[r2 < 7**2] = i
+    kyy, kxx = np.mgrid[-20:21, -20:21]
+    r2 = kxx**2 + kyy**2
+    psfs = [gauss(r2, sig_hi), gauss(r2, sig_lo)]
+    kernel = gauss(r2, np.sqrt(sig_lo**2 - sig_hi**2))
+    wcs = []
+    for scale in (1, k):
+        w = WCS(naxis=2)
+        w.wcs.ctype, w.wcs.crval = ["RA---TAN", "DEC--TAN"], [150.0, 2.0]
+        w.wcs.crpix = [0.5 + 0.5 / scale] * 2
+        w.wcs.cdelt = [-scale * 1e-5, scale * 1e-5]
+        wcs.append(w)
+    lo = lo.reshape(size // k, k, size // k, k).sum(axis=(1, 3))
+    x, y = np.array(pos).T
+    pipe = pipeline.Pipeline(
+        [hi, lo], seg, catalog=Table({"id": np.arange(1, len(pos) + 1), "x": x, "y": y}),
+        weights=[np.ones(hi.shape), np.ones(lo.shape)], kernels=[None, kernel], psfs=psfs,
+        wcs=wcs, config=FitConfig(extend_mode="none", fit_astrometry_niter=0, fit_sky=False, **fit),
+    )
+    return pipe, truth
+
+
+def test_second_run_on_one_pipeline_gives_the_same_fluxes():
+    """The first run puts the band on the reference grid and its WCS with it, so the second one read a bin
+    factor of 1 and did not project the templates onto the native pixels: fluxes 3% low (2 x 2) or 27% (6 x 6)."""
+    import pytest
+    from dataclasses import replace
+
+    for k in (2, 6):  # MIRI; IRAC and WISE
+        pipe, truth = _binned_band_pipeline(k)
+        first = np.array(pipe.run()[0]["flux_1"])
+        np.testing.assert_allclose(first, truth, rtol=5e-3)
+        np.testing.assert_allclose(pipe.run()[0]["flux_1"], first, rtol=1e-5)
+        assert pipe.fit_bin_factors == [k]
+        # the band is not on its native grid any more
+        with pytest.raises(ValueError, match="fresh Pipeline"):
+            pipe.run(replace(pipe.config, multi_resolution_method="downsample"))
+
+
+def test_unchanged_refit_of_a_binned_band_reproduces_the_run(tmp_path):
+    """An unchanged scene refit solves the model of the run, projected onto the native pixels."""
+    pipe, _ = _binned_band_pipeline()
+    recorded = dict(zip(*(np.asarray(pipe.run()[0][c]) for c in ("id", "flux_1"))))
+    pipe.run_config = pipeline.RunConfig(
+        name="t", out_dir=str(tmp_path), sci_hi="hi.fits", segmap="seg.fits", catalog="cat.fits",
+        sci_lo="lo.fits", wht_lo="wht.fits", csv_hi="hi.csv", csv_lo="lo.csv",
+    )
+    pipe.out_dir = tmp_path
+    for scene_id in pipe.scene_ids():
+        for t in pipe.refit_scene(int(scene_id)).variant.templates:
+            np.testing.assert_allclose(t.flux, recorded[int(t.id)], rtol=1e-5)
+    assert pipe.fit_bin_factors == [2]
+
+
 def test_convolved_templates_rejects_a_weight_on_the_wrong_grid(tmp_path):
     """The pairing is checked, not trusted."""
     import pytest as _pytest

@@ -6042,6 +6042,16 @@ class Pipeline:
         # r_ee where the catalog supplies no aperture, which makes the max
         # below a no-op rather than a special case.
         r_ee_pix = self._resolve_image_ap_radius_pix(idx, cfg)
+        if psf is None and cfg.phot.aperture_diam is None:
+            n = len({int(t.id_parent if getattr(t, "parent_id", None) is not None else t.id)
+                     for t in templates})
+            logger.warning(
+                "image %d: no PSF for this band, so the aperture of %d of %d sources (%.1f%%) is a "
+                "circle of radius %.1f fit pixels, or the catalog aperture where that is larger, and "
+                "not the one of aperture_ee=%s. To fix, load or build the PSF maps and redo only "
+                "the photometry: mophongo run <config> psfs phot",
+                idx, n, len(cat), 100.0 * n / max(len(cat), 1), r_ee_pix, cfg.phot.aperture_ee,
+            )
         r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix)
         pscale_img = self._pixel_scale_arcsec(
             self.wcs[idx] if self.wcs is not None else None

@@ -93,3 +93,17 @@ def test_missing_ee_is_counted_not_guessed_from_the_value(caplog, second):
         assert "no finite ee_psf_lo" not in _messages(caplog)
     else:
         assert "1 of 2 templates have no finite ee_psf_lo" in _messages(caplog)
+
+
+def test_missing_psf_map_is_named_when_the_aperture_falls_back(tmp_path, caplog):
+    """Without the lo-res PSF map the aperture is a fixed circle: warn how many sources, and the remedy."""
+    cfg = _config(_mock(tmp_path))
+    pipeline.Pipeline.from_config(cfg).run_all()
+    pipe = pipeline.Pipeline.from_config(cfg)
+    pipe.load_data(kernels=False)
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        pipe.rerun_photometry()
+    text = _messages(caplog)
+    assert "12 of 12 sources (100.0%)" in text
+    assert "aperture_ee=0.5" in text
+    assert "psfs phot" in text

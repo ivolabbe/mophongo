@@ -103,8 +103,9 @@ For each detected hole:
 * When triggered, refit on the *same* donut with `fit_pedestal=True`:
   `data ≈ A·ψ + C` (2-column LSQ). The constant `C` absorbs the host's
   smooth surface brightness so `A` reflects the point-source flux only.
-  `fit_mode = "donut+pedestal"`. **Only `A·ψ` is replaced/subtracted —
-  the pedestal stays in the image.**
+  `fit_mode = "donut+pedestal"`. **Only `A·ψ` is
+  replaced/subtracted**: in subtract mode the pedestal stays in the image, in
+  repair mode the filled pixels hold `A·ψ` without it.
 
 * A fitted centre more than 1.5 px off the hole, with a pedestal or at
   the shift cap, is a galaxy with a dead pixel near its nucleus: no action,
@@ -113,7 +114,8 @@ For each detected hole:
 
 ### 5. Bad-fit guard
 
-If `Σ|residual| / Σ|A·ψ|` over the donut exceeds `max_resid_frac = 1.0`,
+If `Σ|residual| / Σ|A·ψ|` over the donut (residual of the model in use,
+pedestal included) exceeds `max_resid_frac = 1.0`,
 the model can't describe the data — leaving the image untouched is safer
 than corrupting it. Row written with `ok=False, status="bad fit … no action"`.
 

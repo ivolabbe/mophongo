@@ -1037,6 +1037,11 @@ def repair_saturated_holes(
                 pedestal = float(buf["pedestal"])
                 fit_mode = "donut+pedestal"
                 final = buf
+                # the guard below must judge the model that is used
+                ring = buf["ring_mask"]
+                model_ring = A * psf_cut[ring]
+                resid_frac = float(np.sum(np.abs(sci_cut[ring] - model_ring - pedestal))
+                                   / np.sum(np.abs(model_ring)))
 
         # A dead pixel on a bright galaxy passes the buffer filter. The fit then
         # walks from that pixel to the nucleus, which has good data, and needs

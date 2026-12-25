@@ -169,3 +169,19 @@ def test_a_star_with_its_hole_off_center_is_repaired(tmp_path: Path) -> None:
 
     assert res["fits"]["ok"].tolist() == [True]
     assert res["sci"][C + 1, C + 2] == pytest.approx(truth[C + 1, C + 2], rel=0.01)
+
+
+def test_the_bad_fit_guard_judges_the_pedestal_model(tmp_path: Path) -> None:
+    """F022: the residual came from the fit without the pedestal, so a star on a smooth host
+    was rejected although the pedestal model describes the data.
+    """
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    star = STAR * _psf_at(dpsf, C, C)
+    hole = _radius() <= 5
+    sci, wht = _images(star + 10.0, hole)  # A * PSF alone leaves 3 times its own flux
+
+    res = _repair(sci, wht, dpsf)
+
+    assert res["fits"]["ok"].tolist() == [True]
+    assert res["fits"]["fit_mode"].tolist() == ["donut+pedestal"]
+    assert res["fits"]["amplitude"][0] == pytest.approx(STAR, rel=0.02)

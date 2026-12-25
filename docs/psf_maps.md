@@ -12,7 +12,8 @@ index.
 Region maps are used in two roles:
 
 - **PSF maps** (one per band): each region carries the drizzled PSF evaluated
-  at the region centroid. Built by
+  at the region centroid, or at a point inside the region when the centroid lies
+  outside it. Built by
   {meth}`mophongo.pipeline.Pipeline.build_psfs`.
 - **Kernel maps** (one per fitted band pair): each region of the
   high-resolution/low-resolution overlay carries the PSF-matching kernel for

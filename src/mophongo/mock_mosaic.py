@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 import pysiaf
+import shapely
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -919,7 +920,8 @@ class MockMosaic:
         mwcs = info["wcs"]
         texp = np.zeros((ny, nx), dtype=np.float32)
         per_frame = self._exptime_for(filter_name)
-        for poly in dpsf.footprint.values():
+        # a MIRI footprint has two parts, the imager and the Lyot field
+        for poly in shapely.get_parts(list(dpsf.footprint.values())):
             ra_c, dec_c = np.asarray(poly.exterior.coords).T
             xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
             rr, cc = sk_polygon(ypix, xpix, shape=(ny, nx))
@@ -1552,9 +1554,10 @@ class MockMosaic:
         frame_ids = sorted({str(k[0]) for k in polys})
         colors = {fid: cmap(i % 10) for i, fid in enumerate(frame_ids)}
         for key, poly in polys.items():
-            ra_c, dec_c = np.asarray(poly.exterior.coords).T
-            xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
-            ax.plot(xpix, ypix, color=colors[str(key[0])], lw=1.2, alpha=0.85)
+            for part in shapely.get_parts(poly):
+                ra_c, dec_c = np.asarray(part.exterior.coords).T
+                xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
+                ax.plot(xpix, ypix, color=colors[str(key[0])], lw=1.2, alpha=0.85)
 
         n_src = 0
         if self._truth is not None and f"valid_{filt}" in self._truth.colnames:

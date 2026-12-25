@@ -19,7 +19,7 @@ from contextlib import contextmanager
 import numpy as np
 from scipy.ndimage import shift as shift
 from dataclasses import dataclass
-from shapely.geometry import Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon
 from drizzlepac import adrizzle
 
 from astropy.io import fits
@@ -2294,6 +2294,31 @@ def stamp_encircled_energy(
 # ---------------------------------------------------------------------
 
 
+# Areas of a full-array MIRI imaging exposure (1032 x 1024 pixels) with sky data in the mosaics, as
+# (x0, x1, y0, y1) in 0-based pixels: the imager and the Lyot field. The 4QPM coronagraphs (x < 366,
+# y < 754) and the strip beside the Lyot field are masked there. Measured on the weight maps of
+# A2744, UDS, COSMOS and EGS, where one exposure covers the sky alone.
+_MIRI_FULL_SHAPE = (1032, 1024)
+_MIRI_DATA_AREAS = ((366, 1031, 0, 1023), (0, 276, 754, 1023))
+
+
+def _data_footprint(file: str, wcs: WCS) -> Polygon | MultiPolygon:
+    """Sky area of an exposure that has data in the mosaic, in degrees.
+
+    The whole array, except for a full-array MIRI image: its imager and Lyot areas.
+
+    Args:
+        file: Name of the exposure file; ``mirimage`` in it marks a MIRI image.
+        wcs: WCS of the exposure, with its ``pixel_shape``.
+    """
+    if "mirimage" not in str(file).lower() or wcs.pixel_shape != _MIRI_FULL_SHAPE:
+        return Polygon(wcs.calc_footprint())
+    return MultiPolygon([
+        Polygon(wcs.all_pix2world([[x0, y0], [x0, y1], [x1, y1], [x1, y0]], 0))
+        for x0, x1, y0, y1 in _MIRI_DATA_AREAS
+    ])
+
+
 class DrizzlePSF:
     """Drizzle ePSF models through the per-exposure WCS onto the mosaic grid.
 
@@ -2337,8 +2362,11 @@ class DrizzlePSF:
     Attributes
     ----------
     footprint : dict
-        Maps each frame key to its sky-footprint ``shapely`` Polygon.
-        Region maps are built from these footprints.
+        Maps each frame key to the sky area (``shapely`` Polygon or
+        MultiPolygon) where the exposure has data in the mosaic. For a
+        full-array MIRI image that is the imager and the Lyot field, not the
+        4QPM coronagraphs. Region maps are built from these footprints, and
+        an exposure enters a PSF only at positions inside its own.
     driz_footprint : shapely.geometry.Polygon
         Outline of the drizzled mosaic.
     """
@@ -2589,7 +2617,7 @@ class DrizzlePSF:
             flt_keys.append(key)
             hdrs[key] = hdr
             wcs_dict[key] = wcs
-            footprints[key] = Polygon(wcs.calc_footprint())
+            footprints[key] = _data_footprint(row["file"], wcs)
 
         return flt_keys, wcs_dict, footprints, hdrs
 

@@ -2538,7 +2538,11 @@ class Pipeline:
     @staticmethod
     def _centroids(prm) -> list[np.ndarray]:
         # do NOT drop any region: the PSF cube must stay index-aligned
-        return [np.squeeze(p.xy) for p in prm.regions.geometry.centroid]
+        # The centroid of a concave or multi-part region can lie outside it, where
+        # other exposures overlap: take a point inside the region then.
+        geoms = prm.regions.geometry
+        return [np.squeeze((c if g.contains(c) else g.representative_point()).xy)
+                for g, c in zip(geoms, geoms.centroid)]
 
     def _drizzle_lo_blurred(self, positions) -> np.ndarray:
         """Lo-res PSF cube at ``positions`` with the configured broadening."""

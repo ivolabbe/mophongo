@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter
 
-from mophongo.catalog import _mean_downsample, coarse_source_mask, get_bg_and_ivar
+from mophongo.catalog import _mean_downsample, coarse_source_mask, expand_to_full, get_bg_and_ivar
 
 SIZE = 512
 
@@ -366,6 +366,20 @@ def test_get_bg_and_ivar_masks_ivar_and_background_differently():
     bg_none, ivar_none = get_bg_and_ivar(sci, wht, need_bg=False)
     assert bg_none is None
     assert np.array_equal(ivar, ivar_none)
+
+
+@pytest.mark.parametrize("n", [160, 167])
+def test_background_map_is_not_displaced(n: int) -> None:
+    """A block-binned ramp comes back in place, also when the side is not a multiple of the block.
+
+    The coarse map was stretched corner to corner, which displaced it by 3.5 pixels at the
+    edges of a 160-pixel image and by 10.5 pixels at the far edge of a 167-pixel one.
+    """
+    step = 8
+    ramp = np.add.outer(np.arange(n), 2.0 * np.arange(n)).astype(np.float32)
+    full = expand_to_full(_mean_downsample(ramp, step), step, (n, n))
+    inside = slice(step // 2, n // step * step - step // 2)  # between the outermost block centers
+    np.testing.assert_allclose(full[inside, inside], ramp[inside, inside], atol=1e-3)
 
 
 # ---------------------------------------------------------------------------

@@ -465,9 +465,9 @@ def test_repair_in_memory_hybrid_when_stamp_differs(scene, monkeypatch):
     calls = []
     real_stamp = repair_mod.drizzled_psf_stamp
 
-    def spy(dpsf, pattern, *, npix=201):
+    def spy(dpsf, pattern, *, npix=201, **kw):
         calls.append((dpsf, pattern, npix))
-        return real_stamp(dpsf, pattern, npix=npix)
+        return real_stamp(dpsf, pattern, npix=npix, **kw)
 
     monkeypatch.setattr(repair_mod, "drizzled_psf_stamp", spy)
 
@@ -504,9 +504,9 @@ def test_repair_in_memory_stamp_psf_override(scene, tmp_path, monkeypatch):
     calls = []
     real_stamp = repair_mod.drizzled_psf_stamp
 
-    def spy(dpsf, pattern, *, npix=201):
+    def spy(dpsf, pattern, *, npix=201, **kw):
         calls.append((dpsf, pattern, npix))
-        return real_stamp(dpsf, pattern, npix=npix)
+        return real_stamp(dpsf, pattern, npix=npix, **kw)
 
     monkeypatch.setattr(repair_mod, "drizzled_psf_stamp", spy)
 

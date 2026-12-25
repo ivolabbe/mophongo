@@ -2500,7 +2500,8 @@ class DrizzlePSF:
            ``MJD.....`` or no MJD token at all both work.
         3. **MJD-nearest selection.** If multiple keys match and the loaded
            grids carry an ``MJD-AVG`` value, the key whose stored MJD is
-           closest to *frame_mjd* wins. If *frame_mjd* is ``None`` or none
+           closest to *frame_mjd* wins; of grids of the same epoch, the one
+           with the largest field of view. If *frame_mjd* is ``None`` or none
            of the matches have an MJD, the first match (sorted) is used.
 
         Returns
@@ -2548,15 +2549,16 @@ class DrizzlePSF:
         # 3. MJD-nearest among matches
         if frame_mjd is None:
             return matches[0]
+        meta = self.epsf_obj.epsf_meta
         scored = [
-            (abs(self.epsf_obj.epsf_meta.get(k, {}).get("mjd") - frame_mjd), k)
+            (abs(meta.get(k, {}).get("mjd") - frame_mjd), -float(meta[k].get("fov") or 0.0), k)
             for k in matches
-            if self.epsf_obj.epsf_meta.get(k, {}).get("mjd") is not None
+            if meta.get(k, {}).get("mjd") is not None
         ]
         if not scored:
             return matches[0]
         scored.sort()
-        return scored[0][1]
+        return scored[0][-1]
 
     # ---------------------------------------------------------------
     # ---------------------------------------------------------------------
@@ -2815,7 +2817,8 @@ class DrizzlePSF:
             # Include every input pixel whose drizzle drop can overlap the
             # requested output footprint. The half-pixfrac margin is in input
             # pixels; without it, small cutouts miss edge-drop flux.
-            half_out = 0.5 * max(outsci.shape)
+            # The half-diagonal: the detector can be rotated against the output grid.
+            half_out = 0.5 * np.hypot(*outsci.shape)
             input_pscale = min(get_wcs_pscale(self.wcs[key]) for key in self.flt_keys)
             npix = int(np.ceil(half_out * self.driz_pscale / input_pscale + 0.5 * pixfrac))
 
@@ -2873,7 +2876,10 @@ class DrizzlePSF:
                 flt_weight = self.wcs[key].expweight[wsly, wslx]
 
             psf_wcs = get_slice_wcs(self.wcs[key], slx, sly)
-            psf_wcs.pscale = get_wcs_pscale(self.wcs[key])
+            # The scale whose square is the pixel area: JWST pixels are not square
+            # (y/x = 1.0076 for MIRI), and drizzle scales the flux by its square.
+            psf_wcs.pscale = 3600.0 * float(
+                np.sqrt(abs(np.linalg.det(self.wcs[key].pixel_scale_matrix))))
 
             with _quiet_drizzle():
                 adrizzle.do_driz(

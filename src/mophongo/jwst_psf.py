@@ -268,15 +268,18 @@ def blend_psf(
     r = np.hypot(*np.indices(core_psf.shape) - N)
 
     mask_norm = r <= min(Rnorm_px, N)
-    scl_ext = core_psf[mask_norm].sum() / ext_cutout_data[mask_norm].sum()
-
     core_psf_out = core_psf
     if subtract_bg:
-        bgmask = ~(core_psf > np.nanpercentile(core_psf[core_psf > 0.0], bg_pct)) & (r < N - buf_px)
+        # percentile of the pixels that can enter: over the whole stamp, the faintest
+        # pixels of a smooth core all lie in the corners and the mask is empty
+        inner = r < N - buf_px
+        bgmask = ~(core_psf > np.nanpercentile(core_psf[inner & (core_psf > 0.0)], bg_pct)) & inner
         if np.any(bgmask):
             offset = np.nanmedian((core_psf - ext_cutout_data)[bgmask])
             core_psf_out = core_psf - offset
             logger.debug("blend_psf: bg offset (core-ext) = %.3g", offset)
+    # after the pedestal is gone: the halo must match the core's flux, not core plus pedestal
+    scl_ext = core_psf_out[mask_norm].sum() / ext_cutout_data[mask_norm].sum()
 
     buf_px = int(buf_px)
     R_inner = min(Rcore_px, core_psf_out.shape[0] // 2 - buf_px)
@@ -514,9 +517,11 @@ def write_stdpsf(
         detector = detector or psf_grid.meta.get("detector")
         filt = filt or psf_grid.meta.get("filter")
         meta = dict(psf_grid.meta)
+        positions = np.asarray(psf_grid.grid_xypos, dtype=float)
     else:
         cube = np.asarray(psf_grid, dtype="float32")
         meta = {}
+        positions = None
 
     if cube.ndim != 3:
         raise ValueError("psf_grid/cube must be a 3-D array (N, Y, X)")
@@ -542,6 +547,15 @@ def write_stdpsf(
         hdr["DETECTOR"] = detector
     if filt:
         hdr["FILTER"] = filt
+
+    # stpsf lists the plane positions x slowest; GriddedPSFModel has since sorted the
+    # planes x fastest and keeps the old list in its meta. Write the positions of the
+    # planes as they are stored here, (y, x) as stpsf does.
+    if positions is not None:
+        meta = {k: v for k, v in meta.items()
+                if k.lower() != "grid_xypos" and not re.fullmatch(r"det_?yx\d+", k, re.IGNORECASE)}
+        for i, (xv, yv) in enumerate(positions):
+            hdr[f"DETYX{i}"] = (str((float(yv), float(xv))), f"The #{i} PSF's (y,x) detector pixel position")
 
     for key, raw in meta.items():
         if key.lower() in {"detector", "filter"}:

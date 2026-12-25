@@ -300,6 +300,11 @@ class PSFRegionMap:
         key_mapping = {old_key: new_key for new_key, old_key in enumerate(unique_keys)}
         self.regions['psf_key'] = self.regions['psf_key'].map(key_mapping)
 
+        # _preprocess left its snap grid on the polygons, and GEOS would snap every later
+        # overlay to it. A map read back from disk has no grid, so its overlay had other
+        # regions. The coordinates do not change here.
+        self.regions["geometry"] = shapely.set_precision(self.regions.geometry.values, 0.0)
+
         self._rebuild_spatial_index()
         return self
 
@@ -335,6 +340,13 @@ class PSFRegionMap:
         if os.path.exists(psfs_file):
             # __post_init__ narrows this to float32; see the note there
             psfs = fits.getdata(psfs_file)
+            n_keys = int(regions_gdf["psf_key"].max()) + 1
+            if psfs.ndim != 3 or len(psfs) != n_keys:
+                raise ValueError(
+                    f"{psfs_file} has shape {psfs.shape}, but {geojson_path} needs {n_keys} stamps "
+                    "(one per psf_key): the two files do not belong together. A run rebuilds them when "
+                    "both are removed; a script must drizzle one stamp at each region of this map"
+                )
         else:
             logging.warning(f"No PSFs found for {geojson_path}, using None.")
 
@@ -1315,10 +1327,11 @@ class PSFRegionMap:
                 f"to_file: {filename} would be overwritten by the stamp cube "
                 f"{sidecar.name}; give the region file another extension"
             )
-        regions.to_file(filename, driver=driver)
-        # Save PSFs if present
+        # The stamps first: a job stopped between the two files must not leave the
+        # provenance columns of the regions beside the stamps of an older map.
         if self.psfs is not None:
             fits.writeto(str(sidecar), self.psfs, overwrite=True)
+        regions.to_file(filename, driver=driver)
 
 
 # ────────────────────────────────────────────────────────────────────

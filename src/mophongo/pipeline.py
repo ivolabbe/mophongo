@@ -581,6 +581,48 @@ def _check_nested_grids(
 _NEST_TOL = 0.75
 
 
+def _check_map_grid(key: str, path: str | Path, ref_key: str, wcs_ref: WCS) -> None:
+    """Raise unless a segmentation or weight map has the shape of its mosaic.
+
+    The maps are used by array index. Where the shapes agree but the map's own
+    header places its corners more than half a pixel away, warn: the header may
+    be the wrong part.
+
+    Args:
+        key: Config key of the map, for the message.
+        path: The map; its first 2-D HDU is the one :func:`_read_image` takes.
+        ref_key: Config key of the mosaic it belongs to.
+        wcs_ref: WCS of that mosaic, with its ``array_shape``.
+
+    Raises:
+        ValueError: the shapes differ.
+    """
+    from astropy.io import fits
+
+    with fits.open(path, memmap=True) as hdul:
+        header = next((h.header for h in hdul if int(h.header.get("NAXIS", 0)) == 2), None)
+    if header is None:
+        raise ValueError(f"{key}: no 2-D image HDU in {path}")
+    ny, nx = int(header["NAXIS2"]), int(header["NAXIS1"])
+    if (ny, nx) != tuple(wcs_ref.array_shape):
+        raise ValueError(
+            f"{key}: {path} has {ny} x {nx} pixels (rows x columns), {ref_key} has "
+            f"{wcs_ref.array_shape[0]} x {wcs_ref.array_shape[1]}. The map is used by pixel "
+            "index, so it must be on the grid of its mosaic."
+        )
+    wcs = WCS(header)
+    if not (wcs.has_celestial and wcs_ref.has_celestial):
+        return
+    corners = np.array([[0.0, 0.0], [nx - 1.0, ny - 1.0]])
+    off = np.abs(wcs_ref.wcs_world2pix(wcs.wcs_pix2world(corners, 0), 0) - corners).max()
+    if not off <= 0.5:
+        logger.warning(
+            "%s %s: its WCS is %.1f pixels off that of %s at a corner; the map is used by pixel "
+            "index and its WCS is ignored, so check that it was made for this mosaic",
+            key, Path(path).name, off, ref_key,
+        )
+
+
 def _trial_pixel_box(
     wcs: WCS, shape: tuple[int, int], center: tuple[float, float],
     radius_arcmin: float, margin_arcsec: float,
@@ -1212,7 +1254,8 @@ def _record_psf_ee(
     amplitudes into ``flux_<idx>_total``, so writing it alongside the circular
     numbers keeps the aperture-correction reference with the catalog that used
     it.  All values come from the final PSF stamps, i.e. post-drizzle and
-    post-broadening; nothing here is a request.
+    post-broadening; nothing here is a request. ``pscale`` [arcsec] is used for
+    a bare stamp array and for a map that does not record its own pixel scale.
 
     Keys are kept to eight characters so they survive a FITS header without
     HIERARCH, and carry their description as the card comment.
@@ -1230,6 +1273,9 @@ def _record_psf_ee(
     arr = np.asarray(arr, dtype=float)
     if arr.ndim < 2:
         return
+    # a map knows the scale of its stamps (1.0: not recorded); the band's is k times theirs
+    if isinstance(psf, PSFRegionMap) and psf.pscale != 1.0:
+        pscale = psf.pscale
 
     ee = stamp_encircled_energy(arr, float(pscale))
     cat.meta[f"PSFSZ{idx}"] = (
@@ -3273,6 +3319,8 @@ class Pipeline:
             logger.info("detection weight map %s (not read: extend_mode=%r)", path.name, mode)
             return None
 
+        if wht_hi is None:
+            _check_map_grid("wht_hi", path, "sci_hi", WCS(fits.getheader(cfg.sci_hi)))
         box_hi = getattr(self, "trial_box_hi", None)
         # The detection background is measured but NOT subtracted: that would
         # change 'default' templates too. It matters for the extended schemes,
@@ -3321,6 +3369,8 @@ class Pipeline:
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
         _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_map_grid("segmap", cfg.segmap, "sci_hi", wcs_hi)
+        _check_map_grid("wht_lo", cfg.wht_lo, "sci_lo", wcs_lo)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the
@@ -3399,6 +3449,7 @@ class Pipeline:
                             pattern_halo, exc,
                         )
                         stamp_dpsf, pattern_halo = None, ""
+                _check_map_grid("wht_hi", self.resolve_wht_hi(), "sci_hi", wcs_hi)
                 wht0 = _read_image(self.resolve_wht_hi(), box_hi)
                 if cfg.repair_cache_path:
                     cache_path = Path(cfg.repair_cache_path)
@@ -3531,7 +3582,7 @@ class Pipeline:
             sl_hi = _box_slice(box_hi)
             tmpl_box = tmpl_hi[sl_hi]
             bad_hi = ~np.isfinite(tmpl_box)
-            np.nan_to_num(tmpl_box, copy=False)
+            tmpl_box[bad_hi] = 0.0
             if ivar_hi is not None:
                 ivar_hi_box = ivar_hi[sl_hi]
                 ivar_hi_box[bad_hi] = 0.0
@@ -5069,23 +5120,32 @@ class Pipeline:
                 f"{self.f_fit_table.name} and {self.f_residual.name} — run() "
                 "and write_outputs() first"
             )
-        if self.images is None and self.run_config.fit["fit_sky"] and not self.f_sky.exists():
+        loaded_config = None
+        fit_sky = self.run_config.fit["fit_sky"] if self.images is None else self.config.fit_sky
+        if fit_sky and not self.f_sky.exists() and getattr(self, "group_sky", None) is None:
             # fits before 2026-12-24 had no such option and left no sky file
             logger.warning(
                 "no %s: this fit subtracted the background map, so the same is done "
                 'here (as with "fit_sky": false)', self.f_sky.name,
             )
             self.run_config.fit["fit_sky"] = False
+            if self.images is not None:
+                # loaded with only the median of the background taken off: load again
+                loaded_config, self.images = replace(self.config, fit_sky=False), None
         # data first: load_data() finishes construction via __init__, which
         # resets the product lists that load_outputs() fills
         if self.images is None:
             self.load_data()
+            if loaded_config is not None:
+                self.config = loaded_config
         if ifilt <= 0 or ifilt >= len(self.images):
             raise ValueError("ifilt must be between 1 and len(images)-1")
         config = self.config
         self.load_outputs()
         residual = np.asarray(self.residuals[0], dtype=np.float32)
 
+        in_memory = getattr(self, "all_templates", None) or []
+        bin_factors = getattr(self, "fit_bin_factors", [])
         self.fit_bin_factors = []
         self.all_scenes = []
         # prefer HDF5, fall back to a stamps file written before the switch
@@ -5096,6 +5156,22 @@ class Pipeline:
         )
         if f_stamps.exists():
             self._templates_from_stamps(f_stamps, ifilt)
+        elif getattr(self, "_det_weight_released", False) and len(in_memory) >= ifilt:
+            # run() on this instance: a rebuild needs the detection weight it
+            # released, and the fitted templates are still here
+            templates = in_memory[ifilt - 1]
+            ttab = getattr(self, "template_table", None)
+            if ttab is None or not np.array_equal(
+                [t.flux for t in in_memory[0]], np.asarray(ttab["flux"], float), equal_nan=True
+            ):
+                raise ValueError(
+                    f"{self.f_templates.name} is not from the fit in memory: call "
+                    "write_outputs() first, or use a fresh Pipeline"
+                )
+            logger.info("no stamps file: using the fitted templates in memory")
+            self.fit_bin_factors = [bin_factors[ifilt - 1]]
+            self.templates = templates
+            self.all_templates = [templates]
         else:
             logger.warning(
                 "stamps file %s not found; regenerating templates through the "
@@ -5176,7 +5252,8 @@ class Pipeline:
             templates: Fitted templates with their amplitudes and errors.
             psf: PSF map of the fitted band.
             idx: Fitted image index.
-            throughput: Filter-mean stamp sum, written as ``throughput_<idx>``.
+            throughput: Filter-mean stamp sum, written as ``throughput_<idx>`` and
+                used, as in the fit, where a stamp has no finite positive sum.
         """
         hi_by_id = {}
         if getattr(self, "tmpls", None) is not None:
@@ -5186,6 +5263,7 @@ class Pipeline:
         var_total: defaultdict[int, float] = defaultdict(float)
         var_pred_total: defaultdict[int, float] = defaultdict(float)
         change = []
+        n_fallback = 0
         for tmpl in templates:
             # the position the fit used: the source on the grid of the template image
             ref, w = hi_by_id.get(int(tmpl.id)), self.wcs[0] if self.wcs is not None else None
@@ -5195,6 +5273,9 @@ class Pipeline:
             if w is not None:
                 ra, dec = (float(v) for v in w.wcs_pix2world(*ref.position_original, 0))
             ee = psf.get_ee_box(ra, dec)
+            if not np.isfinite(ee) or ee <= 0.0:
+                ee = throughput
+                n_fallback += 1
             old = float(getattr(tmpl, "ee_psf_lo", np.nan))
             if np.isfinite(old) and old > 0:
                 change.append(ee / old)
@@ -5211,6 +5292,12 @@ class Pipeline:
             cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
             cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
             cat[f"throughput_{idx}"][row] = throughput
+        if n_fallback:
+            logger.warning(
+                "filter %d: the PSF stamp of %d of %d templates has no finite positive sum; "
+                "their flux_%d_total uses the filter-mean EE %.5f",
+                idx, n_fallback, len(templates), idx, throughput,
+            )
         if change:
             change = np.asarray(change)
             logger.info(
@@ -5796,6 +5883,7 @@ class Pipeline:
         # psf_wings_norm_after_zeroing is set (docs/templates.md, "Normalization
         # order").
         ee_used: list[float] = []
+        n_fallback = 0
         # first template wins for a parent: deblend children of one source share
         # a scene, so any of them names it
         scene_of_parent: dict[int, int] = {}
@@ -5816,6 +5904,7 @@ class Pipeline:
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
+                n_fallback += 1
             ee = float(ee)
             ee_used.append(ee)
             flux_sum[pid] += fl
@@ -5830,7 +5919,6 @@ class Pipeline:
             )
         if ee_used:
             arr = np.asarray(ee_used)
-            n_fallback = int(np.sum(arr == throughput))
             logger.info(
                 "flux_%d_total divided by ee_psf_lo: median %.5f, range %.5f-%.5f "
                 "over %d templates (%d fell back to the filter mean %.5f)",
@@ -6091,8 +6179,8 @@ class Pipeline:
         - float/int => same for all images
         - np.ndarray(len(images)-1) => per image (idx>=1), pick [idx-1]
         - None => the diameter enclosing cfg.phot.aperture_ee of image idx's
-                    model PSF; then 1.5 × FWHM of PSF[idx] (in *pixels* of
-                    image idx), fallback 3.0 pixels if PSF is missing.
+                    model PSF; then 1.5 × FWHM of PSF[idx], fallback a
+                    *radius* of 3.0 pixels of image idx if PSF is missing.
         Units: cfg.phot.units ("arcsec" or "pix"); the encircled-energy path is
         always in arcsec, since that is what the PSF stamp measures.
         """
@@ -6120,7 +6208,7 @@ class Pipeline:
                 return float(ee_diam / (2.0 * pscale))
 
         if diam is None:
-            # default: 1.5×FWHM of this image PSF (pixels)
+            # default: a diameter of 1.5×FWHM of this image PSF (pixels)
             psf_i = None
             if self.psfs is not None and len(self.psfs) > idx:
                 psf_i = self.psfs[idx]
@@ -6132,9 +6220,13 @@ class Pipeline:
                         fwhm_pix = self._gaussian_fwhm_pix(psf_i.psfs[0])
                     except Exception:
                         fwhm_pix = None
+                    # stamp pixels -> pixels of the fit grid (1.0: scale not recorded)
+                    pscale = self._pixel_scale_arcsec(self.wcs[idx] if self.wcs is not None else None)
+                    if fwhm_pix and pscale and getattr(psf_i, "pscale", 1.0) != 1.0:
+                        fwhm_pix *= psf_i.pscale / pscale
             else:
                 fwhm_pix = None
-            rad_pix = 1.5 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
+            rad_pix = 0.75 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
             logger.info(f"Using aperture diam 1.5x fwhm {2*rad_pix:.2f} pix for image {idx}")
             return float(rad_pix)
 
@@ -6361,7 +6453,7 @@ class Pipeline:
                 f_kron = float(row[cfg.phot.kron_flux_col])
                 f_aper = float(row[cfg.phot.aper_flux_col])
                 r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
-                if (np.isfinite(f_kron) and np.isfinite(f_aper) and f_aper > 0
+                if (np.isfinite(f_kron) and f_kron > 0 and np.isfinite(f_aper) and f_aper > 0
                         and np.isfinite(r_kron) and r_kron > 0):
                     r_pix = float(cfg.phot.kron_k) * r_kron / pscale
                     cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
@@ -6386,7 +6478,7 @@ class Pipeline:
                 n_bad += 1
                 if col is None and rebuild:
                     f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
-                    why["kron_flux"] += not np.isfinite(f_kron)
+                    why["kron_flux"] += not (np.isfinite(f_kron) and f_kron > 0)
                     why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
                     why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
@@ -6399,7 +6491,7 @@ class Pipeline:
                        "where the F444W flux or an aperture sum is not positive)")
             else:
                 cause = "rebuilt from the Kron columns: " + ", ".join([
-                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' empty",
+                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' <= 0 or empty",
                     f"{why['aper_flux']} '{cfg.phot.aper_flux_col}' <= 0 or empty",
                     f"{why['kron_radius']} '{cfg.phot.kron_radius_col}' empty",
                 ])
@@ -6594,7 +6686,23 @@ class Pipeline:
         # r_ee where the catalog supplies no aperture, which makes the max
         # below a no-op rather than a special case.
         r_ee_pix = self._resolve_image_ap_radius_pix(idx, cfg)
-        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix)
+        if psf is None and cfg.phot.aperture_diam is None:
+            n = len({int(t.id_parent if getattr(t, "parent_id", None) is not None else t.id)
+                     for t in templates})
+            logger.warning(
+                "image %d: no PSF for this band, so the aperture of %d of %d sources (%.1f%%) is a "
+                "circle of radius %.1f fit pixels, or the catalog aperture where that is larger, and "
+                "not the one of aperture_ee=%s. To fix, load or build the PSF maps and redo only "
+                "the photometry: mophongo run <config> psfs phot",
+                idx, n, len(cat), 100.0 * n / max(len(cat), 1), r_ee_pix, cfg.phot.aperture_ee,
+            )
+        # On the downsample path the fit grid is the band's own, k times coarser than
+        # the reference grid of the segmap, the hi-res templates and r_cat.
+        k = self.fit_bin_factors[-1] if cfg.multi_resolution_method == "downsample" else 1
+        segmap = self.segmap
+        if k > 1 and segmap is not None:
+            segmap = segmap[k // 2 :: k, k // 2 :: k]
+        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix * k)
         pscale_img = self._pixel_scale_arcsec(
             self.wcs[idx] if self.wcs is not None else None
         ) or np.nan
@@ -6625,8 +6733,8 @@ class Pipeline:
             # to claim, and inside a shared aperture they would be.
             res_omega = res_patch
             other_px = None  # other sources' segment pixels in the patch, if any
-            if self.segmap is not None:
-                seg_patch = self.segmap[tmpl.slices_original]
+            if segmap is not None:
+                seg_patch = segmap[tmpl.slices_original]
                 if seg_patch.shape == res_patch.shape:
                     mine = (seg_patch == int(tmpl.id)) | (seg_patch == int(pid))
                     other = (seg_patch != 0) & ~mine
@@ -6651,9 +6759,10 @@ class Pipeline:
             def _raw(r_pix: float) -> float:
                 return _sum_in(patch, r_pix)
 
-            r_cat_pix = r_cat_by_id.get(int(pid))
-            if not (r_cat_pix is not None and np.isfinite(r_cat_pix) and r_cat_pix > 0):
-                r_cat_pix = r_ee_pix
+            r_cat_ref = r_cat_by_id.get(int(pid))  # reference pixels
+            if not (r_cat_ref is not None and np.isfinite(r_cat_ref) and r_cat_ref > 0):
+                r_cat_ref = r_ee_pix * k
+            r_cat_pix = r_cat_ref / k  # fit pixels
             # The rule: the larger of the two. Below the catalog's aperture
             # floor the EE aperture takes over; above it the band is measured
             # in the catalog's own aperture, which is what leaves cor as a
@@ -6704,10 +6813,10 @@ class Pipeline:
             t_hi = hi_by_id.get(int(tmpl.id))
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
-                ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
+                ap_f = self._aperture_sum_on_template(t_hi, r_cat_ref)
                 if cat_maps is not None:
                     scalings.append(self._neighbor_area_scaling(
-                        t_hi.input_position_original, r_cat_pix, (int(tmpl.id), int(pid)), *cat_maps
+                        t_hi.input_position_original, r_cat_ref, (int(tmpl.id), int(pid)), *cat_maps
                     ))
                     ap_f *= scalings[-1]
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
@@ -7059,8 +7168,8 @@ class Pipeline:
             self.fit_bin_factors.append(int(k))
 
             # Native lo-band pixel scale, recorded before the upsample path
-            # rebinds wcs[ifilt] to the reference WCS: the delivered PSF stamps
-            # stay on the native grid, so PSFSZ/RCIRC metadata must use this.
+            # rebinds wcs[ifilt] to the reference WCS: PSFSZ/RCIRC of PSF stamps
+            # that do not record their own scale use it (_record_psf_ee).
             if not hasattr(self, "native_pscales"):
                 self.native_pscales: dict[int, float | None] = {}
             self.native_pscales[ifilt] = self._pixel_scale_arcsec(

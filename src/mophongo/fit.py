@@ -410,6 +410,9 @@ class FitConfig:
                 self.fit_astrometry_niter,
             )
 
+        # columns are created with this value: an int (JSON -99) would make them int64
+        self.bad_value = float(self.bad_value)
+
         # Coerce a JSON `phot` object into a PhotConfig, as RunConfig does for
         # `psf`. Unknown keys raise rather than being ignored: a misspelled
         # aperture setting that silently does nothing is worse than a stop.

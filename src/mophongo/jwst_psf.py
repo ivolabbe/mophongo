@@ -514,9 +514,11 @@ def write_stdpsf(
         detector = detector or psf_grid.meta.get("detector")
         filt = filt or psf_grid.meta.get("filter")
         meta = dict(psf_grid.meta)
+        positions = np.asarray(psf_grid.grid_xypos, dtype=float)
     else:
         cube = np.asarray(psf_grid, dtype="float32")
         meta = {}
+        positions = None
 
     if cube.ndim != 3:
         raise ValueError("psf_grid/cube must be a 3-D array (N, Y, X)")
@@ -542,6 +544,15 @@ def write_stdpsf(
         hdr["DETECTOR"] = detector
     if filt:
         hdr["FILTER"] = filt
+
+    # stpsf lists the plane positions x slowest; GriddedPSFModel has since sorted the
+    # planes x fastest and keeps the old list in its meta. Write the positions of the
+    # planes as they are stored here, (y, x) as stpsf does.
+    if positions is not None:
+        meta = {k: v for k, v in meta.items()
+                if k.lower() != "grid_xypos" and not re.fullmatch(r"det_?yx\d+", k, re.IGNORECASE)}
+        for i, (xv, yv) in enumerate(positions):
+            hdr[f"DETYX{i}"] = (str((float(yv), float(xv))), f"The #{i} PSF's (y,x) detector pixel position")
 
     for key, raw in meta.items():
         if key.lower() in {"detector", "filter"}:

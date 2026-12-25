@@ -1,0 +1,74 @@
+"""Defects of the PSF grids, stamps and region maps found in the review of 2026-12-25."""
+import itertools
+from collections import OrderedDict
+
+import geopandas as gpd
+import numpy as np
+import pytest
+import shapely
+from astropy.io import fits
+from astropy.nddata import NDData
+from astropy.wcs import WCS
+from photutils.psf import GriddedPSFModel
+from shapely.geometry import Polygon, box
+
+from mophongo.jwst_psf import blend_psf, write_stdpsf
+from mophongo.psf import DrizzlePSF, EffectivePSF
+from mophongo.psf_map import PSFRegionMap
+
+ARCSEC = 1 / 3600
+
+
+class _GaussEPSF:
+    """ePSF of a broad Gaussian (sigma in detector pixels) that reaches the stamp corners."""
+
+    filter_pattern = "TEST"
+    extended_epsf: dict = {}
+
+    def __init__(self, sigma: float) -> None:
+        self.sigma, self.epsf = sigma, OrderedDict(TEST=np.ones((81, 81, 1), np.float32))
+
+    def get_at_position(self, x, y, filter, rot90=0):
+        return self.epsf[filter][:, :, 0]
+
+    def eval_ePSF(self, psf_xy, dx, dy, extended_data=None):
+        return (np.exp(-0.5 * (dx**2 + dy**2) / self.sigma**2) / (2 * np.pi * self.sigma**2)).astype(np.float32)
+
+
+def _wcs(size: int, sx: float, sy: float, pa: float = 0.0) -> WCS:
+    """TAN WCS centered on (34.5, -5.2) with pixels of sx by sy arcsec, rotated by ``pa`` degrees."""
+    w = WCS(naxis=2)
+    w.wcs.crpix = [size / 2 + 0.5] * 2
+    w.wcs.crval = [34.5, -5.2]
+    c, s = np.cos(np.radians(pa)), np.sin(np.radians(pa))
+    w.wcs.cd = np.array([[-c * sx, s * sy], [s * sx, c * sy]]) * ARCSEC
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.pixel_shape = (size, size)
+    return w
+
+
+def _stamp(tmp_path, flt: WCS, sigma: float) -> np.ndarray:
+    """2 arcsec PSF stamp on 0.04 arcsec pixels from one exposure."""
+    grid = _wcs(50, 0.04, 0.04)
+    fits.writeto(tmp_path / "drz.fits", np.zeros((50, 50), np.float32), grid.to_header(), overwrite=True)
+    flt.expweight = 1.0
+    key = ("a.fits", 1)
+    info = ([key], {key: flt}, {key: Polygon(flt.calc_footprint())}, {key: fits.Header()})
+    d = DrizzlePSF(driz_image=str(tmp_path / "drz.fits"), info=info, epsf_obj=_GaussEPSF(sigma))
+    return d.get_psf(34.5, -5.2, filter="TEST", wcs_slice=grid, pixfrac=1.0)
+
+
+def test_position_cards_name_the_stored_planes(tmp_path):
+    """photutils sorts the planes of a grid; the cards must follow (PSF-08)."""
+    locs = list(itertools.product([0, 512, 1023], [0, 512, 1023]))        # (x, y), x slow, as stpsf
+    meta = {f"DET_YX{i}": (str((float(y), float(x))), "position") for i, (x, y) in enumerate(locs)}
+    meta |= {"grid_xypos": [(float(x), float(y)) for x, y in locs], "oversampling": 4,
+             "detector": "MIRIM", "filter": "F770W", "FOV": (1.0, "field of view")}
+    cube = np.array([np.full((9, 9), 10000.0 * x + y) for x, y in locs])
+    path = tmp_path / "STDPSF_TEST_F770W_MJD60000_FOV1_GRID9_OS4.fits"
+    write_stdpsf(path, GriddedPSFModel(NDData(cube, meta=meta)))
+    planes, hdr = fits.getdata(path), fits.getheader(path)
+    for i, plane in enumerate(planes):
+        y, x = (float(v) for v in hdr[f"DETYX{i}"].strip("()").split(","))
+        assert 10000 * x + y == plane[0, 0]
+    assert "GRIDXYPO" not in hdr and hdr["FOV"] == 1.0

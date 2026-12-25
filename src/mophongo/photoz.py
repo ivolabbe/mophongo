@@ -225,7 +225,7 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
         the last iteration is fitted once more with the final zeropoints, and
         ``<stem>.zpiter.resid.fits`` holds its residuals: ``id``, ``ra``,
         ``dec``, ``z`` and per band ``r_<band>`` = flux x zeropoint / model
-        (NaN below ``min_snr``), for maps of the zeropoint across the field.
+        (NaN where the catalog S/N is below ``min_snr``), for maps of the zeropoint across the field.
     """
     import eazy
     import eazy.photoz
@@ -264,7 +264,8 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
         # residuals of the last sample under the final zeropoints, per source, for spatial maps
         sample = ez.idx[clip]
         ez.fit_catalog(idx=sample, n_proc=n_proc, prior=False, beta_prior=False)
-        fnu, efnu, model = ez.fnu[sample] * ez.zp, ez.efnu[sample], ez.fmodel[sample]
+        # S/N from the catalog errors: error_residuals raised ez.efnu to the residual; a cut there drops large ones
+        fnu, efnu, model = ez.fnu[sample] * ez.zp, ez.efnu_orig[sample], ez.fmodel[sample]
         good = ez.ok_data[sample] & (ez.fnu[sample] / efnu > min_snr) & (model > 0)
         ratio = np.where(good, fnu / np.where(model > 0, model, np.nan), np.nan)
         resid = Table({"id": np.asarray(ez.cat["id"])[sample], "z": np.asarray(ez.zbest)[sample]})

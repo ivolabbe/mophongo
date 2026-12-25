@@ -154,6 +154,15 @@ def test_run_gives_a_source_without_a_fit_no_color_and_class_minus_1(release: Pa
     assert zout["u_v"][1] == pytest.approx(2.5 * np.log10(2)) and zout["v_j"][2] == pytest.approx(1.0)
 
 
+def test_zeropoint_residual_table_keeps_large_residuals(release: Path, tmp_path: Path, fake_eazy: Path) -> None:
+    """The S/N cut of the table is on the catalog errors; eazy raises its own errors to the size of the residual."""
+    photoz.iterate_zeropoints(tmp_path / "cat.fits", photoz.EazySetup.from_dir(release), tmp_path / "out", fake_eazy,
+                              niter=2, min_bands=0)
+    resid = Table.read(tmp_path / "out" / "cat.zpiter.resid.fits")
+    assert np.allclose(np.ma.filled(resid["r_f770w"], np.nan), [1.0, 1.3, np.nan], equal_nan=True)   # S/N 100, 130, 5
+    assert np.allclose(resid["r_f444w"], 1.0)
+
+
 def test_dz_stats() -> None:
     stats = photoz.dz_stats([1.0, 2.0, 3.3, np.nan], [1.0, 2.0, 2.0, 1.0])
     assert stats["n"] == 3

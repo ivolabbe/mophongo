@@ -331,6 +331,12 @@ class FitConfig:
     psf_wings_snrlo: float = 5.0
     psf_wings_blend_p: float = 2.0
     psf_wings_rms: float | None = None  # None: robust_sigma of the detection image
+    # True: normalise the template after the neighbour-owned pixels are zeroed,
+    # so a blended source is not credited with its own wing light on a
+    # neighbour's segment; that light is already in the neighbour's flux. It
+    # multiplies flux_<i>_total by the ee_tmpl of the default (False) and leaves
+    # ap_flux_est3_<i> alone. docs/templates.md, "Normalization order".
+    psf_wings_norm_after_zeroing: bool = False
     wren_ee_fraction: float = 0.95  # EE fraction setting the support cap R95
     wren_fit_snrlo_psf: float = 10.0  # core-weight onset is 1.5x this
     wren_wings_snr_psf: float = 3.0  # per-annulus weight onset

@@ -52,7 +52,10 @@ table (`docs/outputs.md`, "Template flag bits"; the code writes no `flag` column
 
 Which flux to take:
 
-- a total for a point source, or a quick look: `flux_1_total`;
+- a total for a point source, or a quick look: `flux_1_total`. In a blend it is too high,
+  most for the fainter source (point-source pairs at 0.25" to 1.0": +5%, pair sum +2%),
+  unless the fit ran with `fit.psf_wings_norm_after_zeroing`. For a finished fit, multiply
+  by `ee_tmpl` from the stamps file; a phot pass rebuilds that file when it is missing;
 - colors against the detection catalog's other `f_` columns: `ap_flux_est3_1`, which is
   what the mMIRI catalogs carry. It is written only where `totcor_cat` and `cor_1` are
   finite, so the config needs `fit.phot.totcor_col` (MINERVA staged and UNCOVER

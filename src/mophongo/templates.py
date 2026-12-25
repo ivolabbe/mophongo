@@ -41,8 +41,10 @@ EXTEND_MODES = ("none", "psf_wings", "psf_convolution", "psf_model", "wren", "cl
 BUILD_TIME_MODES = ("psf_wings", "wren", "classic")
 #: Build-time modes whose composite is already normalised. ``psf_wings``
 #: normalises over the whole stamp and *then* zeroes neighbour-owned pixels, so
-#: its template deliberately sums to less than one; renormalising would undo
-#: exactly the double-counting protection that ordering buys.
+#: its template sums to less than one; renormalising would change the fitted
+#: fluxes of blended sources (they now count the wing light on a neighbour's
+#: segment twice, see :func:`~mophongo.template_schemes.composite_psf_wings`).
+#: ``PsfWingsParams.norm_after_zeroing`` is the option that does so.
 PRENORMALISED_MODES = ("psf_wings",)
 #: Accepted spellings that resolve onto :data:`EXTEND_MODES`. ``psf`` is the
 #: pre-rename spelling of ``psf_convolution`` (wings = template convolved with
@@ -511,8 +513,8 @@ class Template(Cutout2D):
         # 1.0 for any nonzero template and 0.0 for a zero-sum one (NaN when
         # neither extraction nor wing extension ran).  Wing flux withheld from
         # neighbouring segments is reported by extension_blocked_sum instead.
-        # Diagnostic only: the fitted amplitude does not scale with it
-        # (docs/ENCIRCLED_ENERGY.pdf).
+        # Not applied to the fluxes; flux * ee_tmpl has the right sum for a blend
+        # of point sources (docs/templates.md, "Normalization order").
         self.ee_tmpl: float = np.nan
 
         # flux
@@ -2071,8 +2073,8 @@ class Templates:
             # Normalize the template so its sum is 1 (if nonzero), keeping the
             # pre-normalisation sum so the implied detection flux stays known.
             # PRENORMALISED_MODES normalise inside the scheme and then drop
-            # neighbour-owned pixels on purpose: renormalising here would undo
-            # exactly the double-counting protection that buys.
+            # neighbour-owned pixels: renormalising here would change the
+            # fitted fluxes of blended sources.
             if mode in PRENORMALISED_MODES:
                 cut.template_norm = float(cut.extend_info.get("template_norm", 0.0))
                 if not cut.data.any():

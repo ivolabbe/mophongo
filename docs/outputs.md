@@ -61,12 +61,13 @@ copied through.
 : Raw fitted template amplitude: the flux inside the modeled PSF support,
   with no correction for flux outside the finite PSF stamp. Templates and
   matching kernels are unit-sum, which puts the amplitude on that scale; under
-  the default `"psf_wings"` scheme a template sums to slightly less than one
-  and the amplitude is not rescaled for it; the *Normalization order* section
-  of {doc}`templates` gives the reason. Each amplitude is written to the
-  catalog row carrying the template's `id`; catalog deblend children are rows
-  of their own, so a child keeps its own flux instead of having it folded into
-  its parent.
+  the default `"psf_wings"` scheme the template of a blended source sums to
+  less than one and the amplitude is not rescaled for it; the *Normalization
+  order* section of {doc}`templates` gives the effect, and the option
+  `psf_wings_norm_after_zeroing` that makes the sum one. Each amplitude is
+  written to the catalog row carrying the template's `id`; catalog deblend
+  children are rows of their own, so a child keeps its own flux instead of
+  having it folded into its parent.
 
 `err_<i>`
 : 1-sigma uncertainty on `flux_<i>` from the solver:
@@ -100,6 +101,15 @@ copied through.
   stamp-relative part of `cor_<i>` below, `cor_<i> * ee_psf_lo_<i> / ee_psf_hi`,
   for a source measured in its catalog aperture (*Encircled energy of a
   template* in {doc}`templates`).
+
+  In a blend the default `"psf_wings"` scheme counts the wing light on a
+  neighbor's segment in both sources, so this column is too high: by 2% for the
+  sum of a point-source pair at 0.25" to 1.0" and by 5% for its fainter member
+  (medians). With `fit.psf_wings_norm_after_zeroing` the light is counted once
+  and the column is the default one times `ee_tmpl` ({doc}`templates`,
+  *Normalization order*). Resolved galaxies are low here in either case (by
+  about 6% in F770W for r_e 0.08" to 0.25"), and the option lowers blended ones
+  further.
 
 `scene_<i>`
 : Id of the scene the source was fitted in, taken from the scene objects
@@ -783,9 +793,12 @@ JSON file.
 
   `ee_tmpl`
   : Fraction of the normalized source model this template retains
-    (`sum(data)` after construction). Below one when wing flux was handed to
-    a neighbor. Diagnostic only; it is not applied to the fluxes, because the
-    blanked pixels carry flux but almost no fitting weight.
+    (`sum(data)` after construction). Below one when wing flux on a neighbor's
+    segment was dropped. The pipeline does not apply it to the fluxes.
+    `flux_<i>_total` therefore counts that wing flux in both sources of a
+    blend; multiplied by `ee_tmpl`, the sum is right for point sources
+    ({doc}`templates`, *Normalization order*). One for every source when the
+    fit ran with `psf_wings_norm_after_zeroing`.
 
   `err_pred`
   : Predicted covariance-free uncertainty (as `err_pred_<i>`, per template).

@@ -31,8 +31,10 @@ Dispatch lives in :meth:`mophongo.templates.Templates.extract_templates` via
     :func:`composite_psf_wings` -- ``classic`` modernised: the same
     least-squares halo amplitude, but the faint limit is a smooth rolloff to a
     pure PSF rather than a switch, and the composite is normalised over the
-    whole stamp *before* neighbour-owned pixels are zeroed, so wing flux is
-    never counted twice.
+    whole stamp *before* neighbour-owned pixels are zeroed. The fitted flux of
+    a blended source then includes wing light that its neighbour's flux also
+    includes, unless ``PsfWingsParams.norm_after_zeroing`` is set; see
+    :func:`composite_psf_wings`.
 
 References
 ----------
@@ -146,17 +148,25 @@ class PsfWingsParams:
     blend_p
         Rolloff exponent of that weight.
     background_only
-        Null pixels owned by a *different* segment after normalisation, so a
-        neighbour's wings are not counted twice (its own template fits them).
+        Null pixels owned by a *different* segment after normalisation. The
+        templates of a blend then do not overlap, but the wing light on a
+        neighbour's segment is counted in both fitted fluxes (see
+        :func:`composite_psf_wings`). ``False`` keeps the wings there: the
+        fluxes of a blend then sum to about the right total.
     rms
         Fallback scalar detection noise for the SNR when no inverse-variance
         map is supplied. ``None`` measures it with :func:`detection_rms`.
+    norm_after_zeroing
+        Normalise after the neighbour-owned pixels are zeroed, not before. The
+        wing light on a neighbour's segment is then counted once, in the
+        neighbour's flux. No effect with ``background_only=False``.
     """
 
     snrlo_psf: float = 5.0
     blend_p: float = 2.0
     background_only: bool = True
     rms: float | None = None
+    norm_after_zeroing: bool = False
 
 
 @dataclass
@@ -666,7 +676,7 @@ def composite_psf_wings(
     tmpl_rms: float = 0.0,
     ivar: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict[str, float]]:
-    """IDL's least-squares PSF wings, with a smooth faint limit and no double counting.
+    """IDL's least-squares PSF wings, with a smooth faint limit and neighbour pixels zeroed.
 
     Same halo amplitude as :func:`composite_classic`, the ordinary least-squares
     fit of the PSF to the data inside the exact segment,
@@ -688,20 +698,39 @@ def composite_psf_wings(
     over the *whole* stamp, so the wing flux that lands on a neighbouring
     segment is counted in the normaliser. Only afterwards are those pixels
     zeroed (``background_only``). The template therefore sums to less than one,
-    by an amount equal to the wing flux that fell on neighbours, and the
-    neighbour's own template fits that light instead of it being counted twice.
-    This reproduces the effect of IDL's normalise-then-mask ordering
-    (``subphot.pro:324``) while masking by segment ownership rather than by a
-    circular aperture.
+    by an amount equal to the wing flux that fell on neighbours. This follows
+    IDL's normalise-then-mask ordering (``subphot.pro:324``) while masking by
+    segment ownership rather than by a circular aperture.
+
+    **This counts that wing light twice.** The neighbour's template is the
+    detection data in its segment, which hold this source's wings, so the
+    neighbour's flux includes them; the normaliser puts them in this source's
+    flux too. For two point sources of flux :math:`F_A, F_B`, with
+    :math:`w_{AB}` the fraction of A's light on B's segment, the fit returns
+    about :math:`F_A + w_{BA} F_B` and :math:`F_B + w_{AB} F_A` (the wing
+    amplitude is also raised a little by the neighbour's light). The sum is too
+    high by the exchanged light, and the fainter source is affected most.
+    Multiplying each fitted flux by its template sum (``ee_tmpl``) removes the
+    excess from the sum of the blend. Aperture fluxes that take the ratio of two
+    sums over the template (``ap_flux_est3_<i>``) do not depend on the
+    normaliser. With ``background_only=False`` the sum is about right without a
+    correction, but the fainter member of a close blend comes out low. Measured
+    sizes are in ``docs/templates.md``, "Normalization order".
+
+    ``norm_after_zeroing`` removes the second count at the source: the
+    neighbour's pixels are zeroed first, the template sums to one, and the
+    fitted flux is the default one times its ``ee_tmpl``. The neighbour's light
+    inside the source's own segment stays in the template.
 
     Returns
     -------
     tuple
         ``(composite, info)``. The composite is **already normalised**: callers
         must not renormalise it. ``info`` carries ``fpsf``, ``snr_seg``,
-        ``w_core``, ``template_norm`` (the whole-stamp sum before
+        ``w_core``, ``template_norm`` (the sum divided out by the
         normalisation) and ``wing_frac_lost`` (the fraction zeroed as
-        neighbour-owned, i.e. ``1 - sum(composite)``).
+        neighbour-owned, i.e. ``1 - sum(composite)``; zero with
+        ``norm_after_zeroing``).
     """
     seg = np.asarray(seg)
     own = seg == label
@@ -743,6 +772,9 @@ def composite_psf_wings(
 
     # Normalise over the WHOLE stamp, so wing flux landing on a neighbour is
     # counted here and then dropped, rather than being redistributed.
+    # norm_after_zeroing drops it first: the neighbour's flux already holds it.
+    if params.background_only and params.norm_after_zeroing:
+        m[(seg != 0) & ~own] = 0.0
     total = float(m.sum())
     if total > 0:
         m = m / total

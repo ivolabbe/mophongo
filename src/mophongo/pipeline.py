@@ -5767,8 +5767,10 @@ class Pipeline:
         # ee_psf_lo is measured on the drizzled stamp at each source position
         # (PSFRegionMap.get_ee_box, recorded by Templates.convolve_templates).
         # The filter-level mean is the fallback for templates that never saw a
-        # PSF map.  ee_tmpl is deliberately not used here: the amplitude does
-        # not scale with blanked wing flux (docs/ENCIRCLED_ENERGY.pdf).
+        # PSF map.  ee_tmpl is not applied here: flux_<i>_total of a blend then
+        # counts the wing light on a neighbour's segment in both sources, unless
+        # psf_wings_norm_after_zeroing is set (docs/templates.md, "Normalization
+        # order").
         ee_used: list[float] = []
         # first template wins for a parent: deblend children of one source share
         # a scene, so any of them names it
@@ -5903,6 +5905,7 @@ class Pipeline:
                 blend_p=float(config.psf_wings_blend_p),
                 background_only=bool(config.extend_wings_background_only),
                 rms=None if config.psf_wings_rms is None else float(config.psf_wings_rms),
+                norm_after_zeroing=bool(config.psf_wings_norm_after_zeroing),
             )
             return kwargs
         if mode == "classic":

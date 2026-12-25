@@ -198,3 +198,44 @@ def test_minerva_release_setups(directory: str) -> None:
 def test_zeropoint_lines_writes_eazy_format():
     text = photoz.zeropoint_lines([205, 377], [1.0, 1.0394261], ["f_f160w", "f_f444w"])
     assert text == "F205 1.000000  # f_f160w\nF377 1.039426  # f_f444w\n"
+
+
+class EazyMasks:
+    """How eazy-py 0.8.6 decides which bands count: the systematic error first, then ``efnu > 0`` and the threshold."""
+
+    def __init__(self, fnu: list, efnu: list, threshold: float) -> None:
+        self.fnu, self.efnu_orig = np.array(fnu, float), np.array(efnu, float)
+        self.param = {"NOT_OBS_THRESHOLD": threshold, "SYS_ERR": 0.05}
+        self.efnu = np.sqrt(self.efnu_orig**2 + (0.05 * np.maximum(self.fnu, 0)) ** 2)
+        self.set_ok_data()
+
+    def set_ok_data(self) -> None:
+        threshold = self.param["NOT_OBS_THRESHOLD"]
+        self.ok_data = (self.efnu > 0) & (self.fnu > threshold) & np.isfinite(self.fnu) & np.isfinite(self.efnu)
+
+
+def test_leave_out_keeps_noise_and_drops_missing_bands_and_artifacts() -> None:
+    #        measured, real negative, -99 of a missing band, NaN, artifact, negative at -8 sigma that the release fitted
+    ez = EazyMasks([[50.0, -400.0, -99.0, np.nan, -900.0, -80.0]], [[5.0, 300.0, -99.0, np.nan, 20.0, 10.0]], -1e9)
+    assert ez.ok_data[0, 2]  # eazy alone fits the missing band as -99 +- 99
+    assert photoz.leave_out(ez) == (2, 1)
+    assert list(ez.ok_data[0]) == [True, True, False, False, False, True]
+
+
+def test_load_h5_gives_missing_bands_as_nan(tmp_path: Path, fake_eazy: Path) -> None:
+    """eazy's loader writes -99 for them and would read the lowest threshold from the file."""
+    import h5py
+
+    path = tmp_path / "run.eazypy.h5"
+    with h5py.File(path, "w") as f:
+        f["cat/ok_data"] = np.array([[True, False], [True, True]])
+        f["cat/flux_columns"], f["cat/err_columns"] = [b"f_f444w", b"f_f770w"], [b"e_f444w", b"e_f770w"]
+    module = sys.modules["eazy.hdf5"]
+    module.cat_from_hdf5 = lambda p: (Table({"f_f444w": [1.0, 2.0], "f_f770w": [-99.0, -400.0],
+                                             "e_f444w": [1.0, 1.0], "e_f770w": [-99.0, 300.0]}), "translate")
+    module.param_from_hdf5 = lambda p: {"NOT_OBS_THRESHOLD": -90.0}
+    module.initialize_from_hdf5 = lambda p, verbose: (module.cat_from_hdf5(p)[0], module.param_from_hdf5(p))
+    cat, param = photoz.load_h5(path)
+    assert np.isnan(cat["f_f770w"][0]) and np.isnan(cat["e_f770w"][0])
+    assert cat["f_f770w"][1] == -400.0 and param["NOT_OBS_THRESHOLD"] < -1e6
+    assert module.param_from_hdf5(path)["NOT_OBS_THRESHOLD"] == -90.0  # eazy itself is left as it was

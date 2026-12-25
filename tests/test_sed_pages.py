@@ -477,6 +477,7 @@ def test_load_run_reads_a_relative_h5_from_the_callers_directory(tmp_path: Path,
     opened: dict[str, Path] = {}
     hdf5 = types.ModuleType("eazy.hdf5")
     hdf5.initialize_from_hdf5 = lambda path, verbose: opened.update(path=Path(path), cwd=Path.cwd())
+    hdf5.cat_from_hdf5 = hdf5.param_from_hdf5 = None
     eazy = types.ModuleType("eazy")
     eazy.hdf5 = hdf5
     monkeypatch.setitem(sys.modules, "eazy", eazy)

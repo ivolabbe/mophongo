@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 
 #: ``NOT_OBS_THRESHOLD`` of a run with MIRI bands: below any real flux, so no measured flux is left out.
 NOT_OBS_THRESHOLD = "-1e9"
+#: ``NOT_OBS_THRESHOLD`` of the release setups, in units of 10 nJy.
+RELEASE_THRESHOLD = -90.0
+#: Fluxes below :data:`RELEASE_THRESHOLD` and below this S/N are artifacts, not noise: they stay out of the fit.
+SNR_MIN = -5.0
 
 #: MIRI imaging filters: band -> number in eazy-photoz ``FILTER.RES.latest``.
 MIRI_FILTERS: dict[str, int] = {
@@ -107,7 +111,7 @@ class EazySetup:
         A band the setup already fits keeps its filter and takes the new zeropoint.
         ``NOT_OBS_THRESHOLD`` becomes :data:`NOT_OBS_THRESHOLD`: eazy leaves out every
         flux below it, and the release's -90 drops real, noisy MIRI fluxes in units of
-        10 nJy. A missing flux must be NaN or masked, or have an error <= 0.
+        10 nJy. :func:`run` then takes out missing bands and artifacts (:func:`leave_out`).
         """
         translate, zps = dict(self.translate), dict(self.zeropoints)
         for band, number in bands.items():
@@ -133,6 +137,57 @@ class EazySetup:
         paths[1].write_text("".join(f"{c} {v}\n" for c, v in self.translate.items()))
         paths[2].write_text("".join(f"F{n} {z:.6f}\n" for n, z in self.zeropoints.items()))
         return paths
+
+
+def leave_out(ez: object) -> tuple[int, int]:
+    """Takes missing bands and artifacts out of the fit of ``ez``, an eazy-py ``PhotoZ``, before it runs.
+
+    eazy adds the systematic error in quadrature before it looks for errors <= 0, so a missing
+    band given as -99 +- -99 becomes -99 +- 99. Only ``NOT_OBS_THRESHOLD`` = -90 kept it out.
+    The same threshold kept out strongly negative artifacts, such as cores of saturated stars.
+
+    Returns:
+        The number of missing entries and of artifacts (``RELEASE_THRESHOLD``, ``SNR_MIN``).
+    """
+    missing = ~(ez.efnu_orig > 0) | ~np.isfinite(ez.fnu)
+    artifact = ~missing & (ez.fnu <= RELEASE_THRESHOLD) & (ez.fnu < SNR_MIN * ez.efnu_orig)
+    ez.efnu[missing | artifact] = -1.0
+    ez.set_ok_data()
+    if hasattr(ez, "tef_lnp"):  # computed at the start, with the bands counted then
+        ez.compute_tef_lnp()
+    return int(missing.sum()), int(artifact.sum())
+
+
+def load_h5(h5: Path) -> object:
+    """An eazy-py ``PhotoZ`` from a ``.eazypy.h5``, with the bands that the run fitted.
+
+    ``eazy.hdf5.initialize_from_hdf5`` gives missing bands -99 +- 99 and refits the templates at
+    the stored redshift. With a threshold below -99 it fits those too. Here they are NaN, as in
+    the catalog, and ``cat/ok_data`` alone says what was fitted. Call it in the run's directory.
+    """
+    from unittest import mock
+
+    import eazy.hdf5
+    import h5py
+
+    read_cat, read_param = eazy.hdf5.cat_from_hdf5, eazy.hdf5.param_from_hdf5
+
+    def cat_from_hdf5(path: str) -> tuple:
+        cat, trans = read_cat(path)
+        with h5py.File(path, "r") as f:
+            missing = ~f["cat/ok_data"][()]
+            for kind in ("flux_columns", "err_columns"):
+                for j, name in enumerate(f[f"cat/{kind}"].asstr()[:]):
+                    cat[name][missing[:, j]] = np.nan
+        return cat, trans
+
+    def param_from_hdf5(path: str) -> object:
+        param = read_param(path)
+        param["NOT_OBS_THRESHOLD"] = float(NOT_OBS_THRESHOLD)
+        return param
+
+    with mock.patch.multiple(eazy.hdf5, cat_from_hdf5=cat_from_hdf5, param_from_hdf5=param_from_hdf5):
+        return eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
 
 
 def mask_flagged(cat: Table, bands: list[str], mask_flag: int) -> dict[str, int]:
@@ -353,6 +408,8 @@ def run(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, n_proc: int
                                 zeropoint_file=str(zeropoint), load_prior=prior, load_products=False)
         ez.cat = ez.cat.filled(-99)
         ez.set_sys_err(positive=True)
+        if float(setup.params.get("NOT_OBS_THRESHOLD", RELEASE_THRESHOLD)) < RELEASE_THRESHOLD:
+            logger.info("left out: %d missing bands, %d artifacts below %.0f sigma", *leave_out(ez), SNR_MIN)
         sample = ez.idx
         if subset:
             pool = ez.idx[np.asarray(ez.cat["use_phot"]) == 1] if "use_phot" in ez.cat.colnames else ez.idx
@@ -374,6 +431,12 @@ def run(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, n_proc: int
     dest = out / f"{stem}.eazypy.zout.fits"
     zout.write(dest, overwrite=True)
     if write_h5:
-        eazy.hdf5.write_hdf5(ez, h5file=str(out / f"{stem}.eazypy.h5"))
+        import h5py
+
+        h5 = out / f"{stem}.eazypy.h5"
+        eazy.hdf5.write_hdf5(ez, h5file=str(h5))
+        with h5py.File(h5, "r+") as f:  # eazy's own loader needs a threshold above -99 (see load_h5)
+            f["fit"].attrs["NOT_OBS_THRESHOLD_FIT"] = f["fit"].attrs["NOT_OBS_THRESHOLD"]
+            f["fit"].attrs["NOT_OBS_THRESHOLD"] = max(float(ez.param["NOT_OBS_THRESHOLD"]), RELEASE_THRESHOLD)
     logger.info("wrote %s", dest)
     return dest

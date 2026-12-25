@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Tuple
+from typing import Callable, Tuple
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -1819,7 +1819,7 @@ def flag_saturated_segments(
     fit_table: Table,
     *,
     sci: np.ndarray,
-    psf_stamp: np.ndarray,
+    psf_stamp: np.ndarray | Callable[[float, float], np.ndarray],
     filter_name: str = "TMPL",
     flux_frac: float = 0.3,
     min_snr: float = 5.0,
@@ -1871,7 +1871,9 @@ def flag_saturated_segments(
     psf_stamp
         Sum-normalised PSF stamp at the segmap pixel scale. Its size
         limits how far from the star segments can be flagged; segments
-        entirely outside the stamp window are never flagged.
+        entirely outside the stamp window are never flagged. Or a function
+        that returns the stamp for a star at pixel ``(x, y)``: the PSF, and
+        the position angle of its spikes, differ between pointings.
     filter_name
         Suffix for the flag column name. Default ``"TMPL"`` →
         ``FLAG_SATURATED_TMPL``: the repair runs on the template
@@ -1934,7 +1936,6 @@ def flag_saturated_segments(
     catalog = catalog.copy()
     segmap = np.array(segmap, copy=True)
     H, W = segmap.shape
-    sh, sw = psf_stamp.shape
 
     flag_col = f"FLAG_SATURATED_{filter_name.upper()}"
     if flag_col not in catalog.colnames:
@@ -1971,6 +1972,8 @@ def flag_saturated_segments(
             xc += float(row["shift_x"])
             yc += float(row["shift_y"])
 
+        stamp = psf_stamp(xc, yc) if callable(psf_stamp) else psf_stamp
+        sh, sw = stamp.shape
         # Stamp window on the image grid, clipped to the bounds.
         y0 = int(round(yc)) - sh // 2
         x0 = int(round(xc)) - sw // 2
@@ -1980,7 +1983,7 @@ def flag_saturated_segments(
             continue
         star_windows[fit_id] = (iy0, iy1, ix0, ix1)
         star_centres[fit_id] = (yc, xc)
-        model = amp * psf_stamp[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        model = amp * stamp[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
         seg_cut = segmap[iy0:iy1, ix0:ix1]
         sci_cut = np.asarray(sci[iy0:iy1, ix0:ix1], dtype=np.float64)
 

@@ -13,10 +13,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits
+from astropy.table import Table
 from astropy.wcs import WCS
 from shapely.geometry import Polygon
 
 from mophongo.psf import DrizzlePSF
+from mophongo.repair import repair_in_memory
 from mophongo.saturate import repair_saturated_holes
 from mophongo.utils import get_wcs_pscale
 
@@ -268,3 +270,49 @@ def test_a_hole_larger_than_the_psf_grid_is_left_alone(tmp_path: Path) -> None:
 
     assert res["fits"]["status"].tolist() == ["hole exceeds PSF grid"]
     np.testing.assert_array_equal(res["sci"], sci)
+
+
+class _LongEPSF(_FakeEPSF):
+    """Gaussian ePSF, long along the x axis of the detector."""
+
+    def eval_ePSF(self, psf_xy, dx, dy, extended_data=None) -> np.ndarray:
+        g = np.exp(-0.5 * (dx**2 / 36.0 + dy**2 / 2.25)) / (2.0 * np.pi * 9.0)
+        return g.astype(np.float32)
+
+
+def test_the_flag_model_has_the_psf_at_the_star(tmp_path: Path) -> None:
+    """F021: the model that flags segments was the PSF at the mosaic center for every star,
+    with spikes at the wrong angle for a star in a visit with another position angle.
+    """
+    path = tmp_path / "mosaic.fits"
+    fits.writeto(path, np.zeros((SIZE, SIZE), np.float32), _header())
+    info: tuple = ([], {}, {}, {})
+    for name, angle, x0, x1 in (("center", 0.0, 70, SIZE), ("star", 90.0, 0, 70)):
+        key = (f"{name}_flt.fits", 1)
+        flt = _wcs()
+        flt.expweight = 1.0
+        c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+        flt.wcs.pc = [[c, -s], [s, c]]
+        corners = [(x0, 0), (x1, 0), (x1, SIZE), (x0, SIZE)]
+        info[0].append(key)
+        info[1][key], info[3][key] = flt, fits.Header()
+        info[2][key] = Polygon(_wcs().pixel_to_world_values(corners))
+    dpsf = DrizzlePSF(driz_image=str(path), info=info, epsf_obj=_LongEPSF())
+    xs, ys = 40, 80
+    truth = 5e4 * _psf_at(dpsf, xs, ys)
+    r = _radius(xs, ys)
+    sci, wht = _images(truth, r <= 3)
+    yy, xx = np.indices(sci.shape)
+    seg = np.zeros(sci.shape, np.int32)
+    ring = (r > 7) & (r <= 14)
+    seg[ring & (np.abs(yy - ys) > 2 * np.abs(xx - xs))] = 1  # along the star's long axis
+    seg[ring & (np.abs(xx - xs) > 2 * np.abs(yy - ys))] = 2  # across it: no light of the star
+    assert truth[seg == 1].sum() > 100 * truth[seg == 2].sum()
+
+    res = repair_in_memory(
+        sci, wht, dpsf=dpsf, wcs=_wcs(), psf_pattern="TEST", fwhm_pix=4.7, plots=False,
+        catalog=Table({"id": [1, 2]}), segmap=seg, min_buffer_snr=50.0,
+    )
+
+    assert res["fits"]["ok"].tolist() == [True]
+    assert res["catalog"]["FLAG_SATURATED_TMPL"].tolist() == [1, 0]

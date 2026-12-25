@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table
 
-from mophongo.photoz import MIRI_FILTERS, uvj_class
+from mophongo.photoz import MIRI_FILTERS, load_h5, uvj_class
 
 log = logging.getLogger("galaxy_flux_scale")
 #: Redshift bins
@@ -61,11 +61,9 @@ def main() -> None:
                                   logging.FileHandler(args.out / "galaxy_flux_scale.log", mode="w")])
     warnings.simplefilter("ignore")
     np.seterr(all="ignore")
-    import eazy.hdf5
-
     h5 = args.h5.resolve()
     with contextlib.chdir(h5.parent):                 # eazy reads FILTER.RES.latest from the working directory
-        ez = eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
+        ez = load_h5(h5)
     cat, release = Table.read(args.catalog), Table.read(args.release_zout)
     assert np.array_equal(np.asarray(cat["id"]), np.asarray(ez.cat["id"]))
     assert np.array_equal(np.asarray(cat["id"]), np.asarray(release["id"]))

@@ -28,6 +28,19 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _polygonal(geom: shapely.Geometry) -> shapely.Geometry:
+    """Return the polygonal part of an overlay result.
+
+    Regions that touch along an edge can intersect as a GeometryCollection:
+    polygons plus a stray line or point. Keep its polygons, so that the
+    Polygon/MultiPolygon filter downstream does not drop their area. Any other
+    geometry is returned unchanged.
+    """
+    if geom.geom_type == "GeometryCollection":
+        return shapely.union_all([g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")])
+    return geom
+
 # ────────────────────────────────────────────────────────────────────
 #  Main public dataclass
 # ────────────────────────────────────────────────────────────────────
@@ -464,7 +477,7 @@ class PSFRegionMap:
             # Overlay with another PSFRegionMap
             for i, reg1 in self.regions.iterrows():
                 for j, reg2 in other.regions.iterrows():
-                    intersection = reg1.geometry.intersection(reg2.geometry)
+                    intersection = _polygonal(reg1.geometry.intersection(reg2.geometry))
                     if not intersection.is_empty:
                         overlays.append({
                             "geometry": intersection,
@@ -474,7 +487,7 @@ class PSFRegionMap:
         elif isinstance(other, Polygon):
             # Overlay with a single Polygon
             for i, reg1 in self.regions.iterrows():
-                intersection = reg1.geometry.intersection(other)
+                intersection = _polygonal(reg1.geometry.intersection(other))
                 if not intersection.is_empty:
                     overlays.append({
                         "geometry": intersection,

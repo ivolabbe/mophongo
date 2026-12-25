@@ -5289,6 +5289,7 @@ class Pipeline:
         # PSF map.  ee_tmpl is deliberately not used here: the amplitude does
         # not scale with blanked wing flux (docs/ENCIRCLED_ENERGY.pdf).
         ee_used: list[float] = []
+        n_fallback = 0
         # first template wins for a parent: deblend children of one source share
         # a scene, so any of them names it
         scene_of_parent: dict[int, int] = {}
@@ -5309,6 +5310,7 @@ class Pipeline:
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
+                n_fallback += 1
             ee = float(ee)
             ee_used.append(ee)
             flux_sum[pid] += fl
@@ -5323,7 +5325,6 @@ class Pipeline:
             )
         if ee_used:
             arr = np.asarray(ee_used)
-            n_fallback = int(np.sum(arr == throughput))
             logger.info(
                 "flux_%d_total divided by ee_psf_lo: median %.5f, range %.5f-%.5f "
                 "over %d templates (%d fell back to the filter mean %.5f)",

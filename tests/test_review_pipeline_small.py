@@ -73,3 +73,23 @@ def test_nonpositive_kron_flux_gives_no_total_correction(tmp_path, caplog):
         assert np.all(table[col][2:] > 0), col
     assert "2 of 12 sources" in _messages(caplog)
     assert "2 'f_kron' <= 0 or empty" in _messages(caplog)
+
+
+@pytest.mark.parametrize("second", [0.86886, np.nan])
+def test_missing_ee_is_counted_not_guessed_from_the_value(caplog, second):
+    """With one PSF for the field every ee_psf_lo equals the filter mean; that is not a fallback."""
+    pipe = object.__new__(pipeline.Pipeline)
+    pipe.config = FitConfig()
+    parent = np.zeros((60, 60), np.float32)
+    templates = []
+    for i, ee in ((1, 0.86886), (2, second)):
+        t = Template(parent, (20.0 * i, 20.0), (11, 11), label=i)
+        t.ee_psf_lo = ee
+        templates.append(t)
+    cat = Table({"id": [1, 2], "x": [20.0, 40.0], "y": [20.0, 20.0]})
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        pipe._update_catalog_with_fluxes(cat, templates, np.ones(2), np.ones(2), np.ones(2), 0.86886, 1)
+    if np.isfinite(second):
+        assert "no finite ee_psf_lo" not in _messages(caplog)
+    else:
+        assert "1 of 2 templates have no finite ee_psf_lo" in _messages(caplog)

@@ -2774,7 +2774,8 @@ class DrizzlePSF:
             # Include every input pixel whose drizzle drop can overlap the
             # requested output footprint. The half-pixfrac margin is in input
             # pixels; without it, small cutouts miss edge-drop flux.
-            half_out = 0.5 * max(outsci.shape)
+            # The half-diagonal: the detector can be rotated against the output grid.
+            half_out = 0.5 * np.hypot(*outsci.shape)
             input_pscale = min(get_wcs_pscale(self.wcs[key]) for key in self.flt_keys)
             npix = int(np.ceil(half_out * self.driz_pscale / input_pscale + 0.5 * pixfrac))
 

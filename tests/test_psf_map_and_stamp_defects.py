@@ -150,3 +150,11 @@ def test_stamp_sum_does_not_depend_on_the_pixel_aspect_ratio(tmp_path):
     oblong = _stamp(tmp_path, _wcs(128, 0.11, 0.1122), 1.0).sum()
     assert square == pytest.approx(1.0, abs=2e-3)
     assert oblong == pytest.approx(square, abs=2e-3)          # was 1.02 x
+
+
+def test_rotated_exposure_fills_the_stamp_corners(tmp_path):
+    """A detector at 45 degrees to the mosaic still covers the whole stamp (F161)."""
+    straight = _stamp(tmp_path, _wcs(128, 0.11, 0.11), 6.0)
+    rotated = _stamp(tmp_path, _wcs(128, 0.11, 0.11, pa=45.0), 6.0)
+    assert (rotated > 0).all()                                # was zero in 526 corner pixels
+    assert rotated.sum() == pytest.approx(straight.sum(), rel=2e-3)

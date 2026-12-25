@@ -12,6 +12,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
@@ -276,7 +277,7 @@ def test_mmiri_totcor_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
 def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,
                                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fit on a staged catalog (v1.2.0.1 here) gets its columns added to the release catalog."""
+    """A fit on a staged catalog (v1.2.0.3 here) gets its columns added to the release catalog."""
     out = _mmiri(tmp_path, monkeypatch, np.array([50.0, 100.0, 150.0, 250.0, 350.0]), staged=True)
     path = next(out.glob("*_mMIRI_v0.1.fits"))
     assert path.name == "MINERVA-UDS_n3.0_v1.2_ACS+WEBB_Kf444w_SUPER_CATALOG_mMIRI_v0.1.fits"
@@ -287,11 +288,11 @@ def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,
 
 @pytest.mark.parametrize("release, staged", [
     ("MINERVA-UDS_n3.0_m3.1_v1.2.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
-     "MINERVA-UDS_n3.0_m3.1_v1.2.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+     "MINERVA-UDS_n3.0_m3.1_v1.2.1.3_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
     ("MINERVA-EGS_n2.0_m2.1_v1.3.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits",
-     "MINERVA-EGS_n2.0_m2.1_v1.3.1.1_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
+     "MINERVA-EGS_n2.0_m2.1_v1.3.1.3_ACS+WEBB_Kf444w_SUPER_CATALOG_wMIRI.fits"),
     ("MINERVA-COSMOS_n3.0_v1.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits",
-     "MINERVA-COSMOS_n3.0_v1.3.0.1_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"),
+     "MINERVA-COSMOS_n3.0_v1.3.0.3_ACS+WEBB_Kf444w_SUPER_CATALOG.fits"),
 ])
 def test_staged_catalog_name_adds_a_version_level(release: str, staged: str) -> None:
     """The staged catalog is the release with one more version level, never a later release number."""
@@ -299,6 +300,17 @@ def test_staged_catalog_name_adds_a_version_level(release: str, staged: str) -> 
     assert mmc.staged_name(release) == staged
     with pytest.raises(ValueError, match="no release version"):
         mmc.staged_name(staged)  # four levels: already staged
+
+
+def test_tracked_minerva_configs_name_the_staged_level_the_generator_writes() -> None:
+    """Regenerating the configs must not move them to other catalogs (2026-12-24: .2 tracked, .1 written)."""
+    mmc = _import_from(EXAMPLES, "make_minerva_configs")
+    paths = sorted((EXAMPLES / "minerva").glob("*_f*w.json")) + sorted((EXAMPLES / "ozstar").glob("*_f*w_ozstar.json"))
+    names = {p.name: re.search(r'"catalog": "([^"]+)"', p.read_text()).group(1) for p in paths}
+    staged = {n: c for n, c in names.items() if "MINERVA-" in c}
+    assert len(staged) == 34
+    wrong = {n: Path(c).name for n, c in staged.items() if f".{mmc.STAGE_LEVEL}_ACS" not in c}
+    assert not wrong
 
 
 def test_catalog_staged_on_ozstar_counts_as_staged(tmp_path: Path,

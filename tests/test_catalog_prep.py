@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import sep
 from astropy.io import fits
 from astropy.table import MaskedColumn, Table
 from astropy.wcs import WCS
 
-from mophongo.catalog_prep import add_kron_fill, add_totcor_centered, aperture_sums
+from mophongo.catalog_prep import add_kron_fill, add_totcor_centered, add_totcor_per_source, aperture_sums
 
 PIXEL = 0.04  # arcsec
 APER = 0.32   # diameter, arcsec: 4 pixels radius
@@ -93,6 +94,51 @@ def test_tot_cor_cen_accepts_a_minority_of_sources_the_catalog_measured_differen
     cat2["f_f444w"][2:] *= 0.95
     with pytest.raises(ValueError):
         add_totcor_centered(cat2, path)
+
+
+def test_tot_cor_cen_per_source_is_the_sources_own_ratio_or_nan(tmp_path):
+    """Every source with positive flux and sums gets its own ratio, however faint; a neighbor's
+    segment is left out of both apertures; a source without a positive flux gets NaN."""
+    # compact, compact and faint, the first one's neighbor 7 px away, one with negative flux
+    positions = [(40.3, 40.7), (120.6, 50.2), (47.3, 40.7), (60.4, 120.9)]
+    totals = [1000.0, 0.01, 4000.0, -5.0]
+    path, img = _image(tmp_path, positions, totals)
+    yy, xx = np.indices(img.shape)
+    seg = np.zeros(img.shape, np.int32)
+    for i, (x, y) in enumerate(positions):
+        seg[np.hypot(xx - x, yy - y) < 3.4] = i + 1
+    fits.PrimaryHDU(seg).writeto(tmp_path / "seg.fits")
+    wht = np.ones(img.shape, np.float32)
+    wht[:5] = 0
+    fits.PrimaryHDU(wht).writeto(tmp_path / "wht.fits")
+
+    def total(i, dx):   # one source's aperture, other segments left out
+        keep = np.where((seg == 0) | (seg == i + 1), img, 0.0)
+        x, y = positions[i]
+        area = sep.sum_circle(np.ones_like(img), [x + dx], [y + dx], 4.0, subpix=0)[0][0]
+        kept = sep.sum_circle(((seg == 0) | (seg == i + 1)).astype(np.float32), [x + dx], [y + dx], 4.0, subpix=0)[0][0]
+        return sep.sum_circle(keep.astype(np.float32), [x + dx], [y + dx], 4.0, subpix=0)[0][0] * area / kept
+
+    ra, dec = WCS(fits.getheader(path)).wcs_pix2world(np.array(positions), 0).T
+    shifted = np.array([total(i, 1.0) for i in range(4)])
+    centered = np.array([total(i, 0.0) for i in range(4)])
+    tot_cor = np.array([1.5, 1.4, 1.3, 1.2])
+    cat = Table({"id": np.arange(1, 5), "ra": ra, "dec": dec, "use_aper": np.full(4, APER),
+                 "tot_cor": tot_cor, "f_f444w": 1.001 * shifted * tot_cor})
+    files = (path, tmp_path / "wht.fits", tmp_path / "seg.fits")
+    wrong = cat.copy()
+    wrong["f_f444w"][0] *= 1.05
+
+    assert add_totcor_per_source(cat, *files)
+    np.testing.assert_allclose(cat["tot_cor_cen"][:3], (tot_cor * shifted / centered)[:3], rtol=1e-4)
+    assert np.isnan(cat["tot_cor_cen"][3])
+    assert list(cat["tot_cor_cen_src"]) == [1, 1, 1, 0]
+    assert cat.meta["TCORFSC"] == pytest.approx(1 / 1.001, rel=1e-4)
+    assert not add_totcor_per_source(cat, *files)
+    # a catalog that these apertures do not reproduce is refused
+    with pytest.raises(ValueError, match="not the aperture"):
+        add_totcor_per_source(wrong, *files)
+    assert "tot_cor_cen" not in wrong.colnames
 
 
 def test_kron_fill_follows_the_catalog_convention():

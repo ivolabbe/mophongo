@@ -520,6 +520,9 @@ class Template(Cutout2D):
         # rejected anchor. Diagnostic only -- the fit reads it from the
         # weights array, not from here.
         self.astrom_weight: float = 1.0
+        # Expected flux offset from the light of other scenes, in flux errors
+        # (scene.measure_scene_leaks). 0 away from scene cuts.
+        self.scene_leak: float = 0.0
 
     def __deepcopy__(self, memo: dict) -> "Template":
         """Deep copy that shares the parent-image WCS instead of duplicating it.

@@ -355,7 +355,7 @@ class FitConfig:
     # Cap on templates per scene. Components over it are split by raising the
     # coupling threshold locally (inside that component only), and the merge
     # pass that follows will not grow a scene back past it; the accepted local
-    # leakage is logged. None = no cap. The cost of a scene is quadratic in its
+    # leakage is logged at DEBUG. None = no cap. The cost of a scene is quadratic in its
     # size -- the joint flux+shift solve forms a dense n x n Schur complement --
     # so this is what keeps the solve tractable, not just tidy.
     scene_max_size: int | None = 1000
@@ -379,6 +379,14 @@ class FitConfig:
     # length its shift field assumes, tight enough to break up the dendritic
     # cases. np.inf disables all three, the behaviour before 2026-08-13.
     scene_max_merge_radius: float = 1500.0
+    # Both limits above cut through blends in a dense field. Each scene is solved
+    # alone, on an image that still holds its neighbor scenes, so the sources at a
+    # cut take each other's light: most are too bright, and with straight cuts the
+    # errors are too small. The fit table marks them (`scene_leak_<i>`). True solves the
+    # cut scenes once more, together with the sources just across the cut and with
+    # the light of all others subtracted (scene.solve_cut_scenes). A saturated star,
+    # alone in its scene, counts as a cut: the option also corrects its neighbors.
+    scene_cut_overlap: bool = False
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
     # Fit one constant sky level per scene together with the fluxes, instead of
     # subtracting the smooth background map (group_sky.py). For confused images

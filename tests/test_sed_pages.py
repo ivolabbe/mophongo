@@ -153,6 +153,12 @@ def test_z_spec_argument_replaces_the_catalog_column(tables: tuple[Table, Table,
     assert 9 not in sp.select_classes(cat, zout, release, n=None, z_spec=z)["red"]
 
 
+def test_uvj_of_a_source_without_rest_frame_fluxes_is_out_of_bounds() -> None:
+    """EAZY writes -99 for all three rest-frame fluxes of a source without a fit."""
+    zout = Table({"restU": [-99.0, 0.5], "restV": [-99.0, 1.0], "restJ": [-99.0, 1.5]})
+    assert list(sp.uvj(zout)) == [-1, 0]
+
+
 def test_rows_must_match(tables: tuple[Table, Table, Table]) -> None:
     cat, zout, release = tables
     with pytest.raises(ValueError, match="zout_release"):

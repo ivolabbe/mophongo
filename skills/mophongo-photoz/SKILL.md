@@ -81,7 +81,7 @@ object is partly this, not MIRI.
 
 | file | content |
 |---|---|
-| `<stem>.eazypy.zout.fits` | the release zout columns plus `u_v`, `v_j`, `uvj_class` (1 quiescent, 0 star forming, -1 out of bounds); header `EZSETUP`, `EZCAT` |
+| `<stem>.eazypy.zout.fits` | the release zout columns plus `u_v`, `v_j`, `uvj_class` (1 quiescent, 0 star forming, -1 out of bounds or no fit); header `EZSETUP`, `EZCAT` |
 | `<stem>.eazypy.h5` | the fit, for SED plots |
 | `<stem>.zphot.param`, `.translate`, `.zeropoint` | the setup actually run |
 | `<stem>.subset.fits` | with `--subset`: `id`, `z_phot`; the dz statistics go to the log |

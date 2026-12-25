@@ -50,7 +50,7 @@ from matplotlib.colors import AsinhNorm
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
-from mophongo.photoz import MIRI_FILTERS, uvj_class
+from mophongo.photoz import MIRI_FILTERS, rest_colors, uvj_class
 from mophongo.value_added import FLAG_ASTROMETRY, FLAG_NO_COUNTERPART, FLAG_NO_REFERENCE, FLAG_SATURATED
 
 logger = logging.getLogger(__name__)
@@ -221,10 +221,7 @@ def uvj(zout: Table) -> np.ndarray:
     """UVJ class of a zout: its ``uvj_class`` column, else from ``restU``, ``restV``, ``restJ``."""
     if "uvj_class" in zout.colnames:
         return _floats(zout, "uvj_class")
-    with np.errstate(divide="ignore", invalid="ignore"):
-        u_v = -2.5 * np.log10(_floats(zout, "restU") / _floats(zout, "restV"))
-        v_j = -2.5 * np.log10(_floats(zout, "restV") / _floats(zout, "restJ"))
-    return uvj_class(u_v, v_j)
+    return uvj_class(*rest_colors(zout))
 
 
 def _order(select: np.ndarray, key: np.ndarray) -> list[int]:

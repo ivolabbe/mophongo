@@ -212,3 +212,39 @@ def test_a_table_from_before_the_rename_does_not_keep_psfcor(finished_run):
 
     assert "psfcor_1" not in redone.table.colnames
     assert "cor_1" in redone.table.colnames
+
+
+def test_catalog_aperture_follows_the_catalog_of_the_pass(finished_run, caplog):
+    """The total correction is read from the current catalog, so the aperture it belongs to must be too."""
+    _, fresh = finished_run
+    phot = dict(aperture_catalog="use_aper", units="pix", totcor_col="tot_cor")
+    pipe = fresh(**phot)
+    pipe.catalog["tot_cor"] = 1.2
+    first = pipe.rerun_photometry().table.copy()
+
+    pipe = fresh(**phot)
+    pipe.catalog["use_aper"], pipe.catalog["tot_cor"] = 13.0, 1.1  # restaged: a larger aperture
+    lost = int(pipe.catalog["id"][-1])
+    pipe.catalog = pipe.catalog[:-1]  # and one source fewer
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        new = pipe.rerun_photometry().table
+
+    here = np.asarray(new["id"]) != lost
+    np.testing.assert_array_equal(np.asarray(new["use_aper"]), np.where(here, 13.0, 9.0))
+    fitted = here & np.isfinite(new["flux_1"])
+    assert not np.any(np.isclose(new["ap_flux_catap_1"][fitted], first["ap_flux_catap_1"][fitted], rtol=1e-4))
+    np.testing.assert_allclose(new["totcor_cat"][fitted], 1.1, rtol=1e-6)
+    assert f"use_aper of {len(new) - 1} of {len(new)} sources" in caplog.text
+
+
+def test_catalog_without_the_aperture_column_keeps_the_apertures_of_the_fit(finished_run, caplog):
+    """The fit table has the column, so a pass with another catalog still works, and says what it used."""
+    _, fresh = finished_run
+    pipe = fresh(aperture_catalog="use_aper", units="pix")
+    first = pipe.rerun_photometry().table.copy()
+    pipe = fresh(aperture_catalog="use_aper", units="pix")
+    pipe.catalog.remove_column("use_aper")
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        new = pipe.rerun_photometry().table
+    np.testing.assert_array_equal(np.asarray(new["ap_flux_1"]), np.asarray(first["ap_flux_1"]))
+    assert "no column use_aper" in caplog.text

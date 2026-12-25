@@ -695,6 +695,10 @@ What it writes:
   `cor`, `ee_psf_lo` and `totcor_cat` ({doc}`outputs`). A column the new
   settings no longer produce is reset, so no value of an earlier pass is left
   behind.
+- The column named by `phot.aperture_catalog` is taken from the current
+  catalog, as `totcor_cat` is, since the correction belongs to that aperture. A
+  warning says for how many sources it differs from the fit's. A catalog without
+  that column leaves the apertures of the fit, also with a warning.
 - The columns the fit produced are not touched: `flux`, `err`, `err_pred`, the
   `_total` columns, and the scene and astrometry columns. The `SCENES`
   extension is carried over.

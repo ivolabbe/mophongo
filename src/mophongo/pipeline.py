@@ -3221,7 +3221,7 @@ class Pipeline:
             sl_hi = _box_slice(box_hi)
             tmpl_box = tmpl_hi[sl_hi]
             bad_hi = ~np.isfinite(tmpl_box)
-            np.nan_to_num(tmpl_box, copy=False)
+            tmpl_box[bad_hi] = 0.0
             if ivar_hi is not None:
                 ivar_hi_box = ivar_hi[sl_hi]
                 ivar_hi_box[bad_hi] = 0.0

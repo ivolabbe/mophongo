@@ -195,3 +195,16 @@ def test_refresh_totals_falls_back_to_the_filter_mean(tmp_path, monkeypatch, cap
     np.testing.assert_allclose(again.table["flux_1_total"], pipe.table["flux_1_total"], rtol=1e-5)
     np.testing.assert_allclose(again.table["err_1_total"], pipe.table["err_1_total"], rtol=1e-5)
     assert "12 of 12 templates" in _messages(caplog)
+
+
+@pytest.mark.parametrize("value", [np.inf, -np.inf, np.nan])
+def test_nonfinite_detection_pixels_become_zero(tmp_path, value):
+    """An infinite pixel became 3.4e38 and made its source's template a single pixel."""
+    path = _mock(tmp_path)
+    cat = Table.read(tmp_path / "cat.fits")
+    y, x = int(cat["y"][0]) + 2, int(cat["x"][0])
+    with fits.open(tmp_path / "hi_sci.fits", mode="update") as hdul:
+        hdul[0].data[y, x] = value
+    pipe = pipeline.Pipeline.from_config(_config(path)).load_data(kernels=False)
+    assert pipe.images[0][y, x] == 0
+    assert pipe.weights[0][y, x] == 0

@@ -1132,7 +1132,8 @@ def _record_psf_ee(
     amplitudes into ``flux_<idx>_total``, so writing it alongside the circular
     numbers keeps the aperture-correction reference with the catalog that used
     it.  All values come from the final PSF stamps, i.e. post-drizzle and
-    post-broadening; nothing here is a request.
+    post-broadening; nothing here is a request. ``pscale`` [arcsec] is used for
+    a bare stamp array and for a map that does not record its own pixel scale.
 
     Keys are kept to eight characters so they survive a FITS header without
     HIERARCH, and carry their description as the card comment.
@@ -1150,6 +1151,9 @@ def _record_psf_ee(
     arr = np.asarray(arr, dtype=float)
     if arr.ndim < 2:
         return
+    # a map knows the scale of its stamps (1.0: not recorded); the band's is k times theirs
+    if isinstance(psf, PSFRegionMap) and psf.pscale != 1.0:
+        pscale = psf.pscale
 
     ee = stamp_encircled_energy(arr, float(pscale))
     cat.meta[f"PSFSZ{idx}"] = (
@@ -6472,8 +6476,8 @@ class Pipeline:
             self.fit_bin_factors.append(int(k))
 
             # Native lo-band pixel scale, recorded before the upsample path
-            # rebinds wcs[ifilt] to the reference WCS: the delivered PSF stamps
-            # stay on the native grid, so PSFSZ/RCIRC metadata must use this.
+            # rebinds wcs[ifilt] to the reference WCS: PSFSZ/RCIRC of PSF stamps
+            # that do not record their own scale use it (_record_psf_ee).
             if not hasattr(self, "native_pscales"):
                 self.native_pscales: dict[int, float | None] = {}
             self.native_pscales[ifilt] = self._pixel_scale_arcsec(

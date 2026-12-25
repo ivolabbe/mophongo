@@ -1,0 +1,48 @@
+"""Small defects of pipeline.py found in the review of 2026-12-25, one test per defect."""
+from __future__ import annotations
+
+import json
+import logging
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+
+from mophongo import pipeline
+from mophongo.fit import FitConfig
+from mophongo.templates import Template
+from test_image_psf import _mock
+
+
+def _config(path, *, fit: dict | None = None, **top) -> str:
+    """Change keys of the run config that ``_mock`` wrote; ``fit`` is merged into its fit block."""
+    cfg = json.loads(path.read_text())
+    cfg["fit"].update(fit or {})
+    cfg.update(top)
+    path.write_text(json.dumps(cfg))
+    return str(path)
+
+
+def _messages(caplog, level: int = logging.WARNING) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records if r.levelno >= level)
+
+
+def _write_plus_one_row(path) -> None:
+    """Repeat the last row of an image, header unchanged."""
+    data, header = fits.getdata(path, header=True)
+    fits.writeto(path, np.vstack([data, data[-1:]]), header, overwrite=True)
+
+
+def test_psf_size_cards_use_the_scale_of_the_stamps(tmp_path):
+    """PSFSZ and RCIRC are the side and the inscribed radius of the lo-res stamps, which are on the
+    detection grid: 0.1", not the 0.6" of the fitted band. The same after a photometry pass."""
+    cfg = _config(_mock(tmp_path))
+    pipe = pipeline.Pipeline.from_config(cfg)
+    pipe.run_all()
+    side = pipe.prm_lo.psfs.shape[-1] * pipe.prm_lo.pscale
+    assert pipe.table.meta["PSFSZ1"][0] == pytest.approx(side)
+    assert pipe.table.meta["RCIRC1"][0] == pytest.approx(side / 2)
+    again = pipeline.Pipeline.from_config(cfg).rerun_photometry()
+    assert again.table.meta["PSFSZ1"][0] == pytest.approx(side, rel=1e-5)
+    assert again.table.meta["RCIRC1"][0] == pytest.approx(side / 2, rel=1e-5)

@@ -545,6 +545,48 @@ def _check_nested_grids(
 _NEST_TOL = 0.75
 
 
+def _check_map_grid(key: str, path: str | Path, ref_key: str, wcs_ref: WCS) -> None:
+    """Raise unless a segmentation or weight map has the shape of its mosaic.
+
+    The maps are used by array index. Where the shapes agree but the map's own
+    header places its corners more than half a pixel away, warn: the header may
+    be the wrong part.
+
+    Args:
+        key: Config key of the map, for the message.
+        path: The map; its first 2-D HDU is the one :func:`_read_image` takes.
+        ref_key: Config key of the mosaic it belongs to.
+        wcs_ref: WCS of that mosaic, with its ``array_shape``.
+
+    Raises:
+        ValueError: the shapes differ.
+    """
+    from astropy.io import fits
+
+    with fits.open(path, memmap=True) as hdul:
+        header = next((h.header for h in hdul if int(h.header.get("NAXIS", 0)) == 2), None)
+    if header is None:
+        raise ValueError(f"{key}: no 2-D image HDU in {path}")
+    ny, nx = int(header["NAXIS2"]), int(header["NAXIS1"])
+    if (ny, nx) != tuple(wcs_ref.array_shape):
+        raise ValueError(
+            f"{key}: {path} has {ny} x {nx} pixels (rows x columns), {ref_key} has "
+            f"{wcs_ref.array_shape[0]} x {wcs_ref.array_shape[1]}. The map is used by pixel "
+            "index, so it must be on the grid of its mosaic."
+        )
+    wcs = WCS(header)
+    if not (wcs.has_celestial and wcs_ref.has_celestial):
+        return
+    corners = np.array([[0.0, 0.0], [nx - 1.0, ny - 1.0]])
+    off = np.abs(wcs_ref.wcs_world2pix(wcs.wcs_pix2world(corners, 0), 0) - corners).max()
+    if not off <= 0.5:
+        logger.warning(
+            "%s %s: its WCS is %.1f pixels off that of %s at a corner; the map is used by pixel "
+            "index and its WCS is ignored, so check that it was made for this mosaic",
+            key, Path(path).name, off, ref_key,
+        )
+
+
 def _trial_pixel_box(
     wcs: WCS, shape: tuple[int, int], center: tuple[float, float],
     radius_arcmin: float, margin_arcsec: float,
@@ -2967,6 +3009,8 @@ class Pipeline:
             logger.info("detection weight map %s (not read: extend_mode=%r)", path.name, mode)
             return None
 
+        if wht_hi is None:
+            _check_map_grid("wht_hi", path, "sci_hi", WCS(fits.getheader(cfg.sci_hi)))
         box_hi = getattr(self, "trial_box_hi", None)
         # The detection background is measured but NOT subtracted: that would
         # change 'default' templates too. It matters for the extended schemes,
@@ -3012,6 +3056,8 @@ class Pipeline:
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
         _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_map_grid("segmap", cfg.segmap, "sci_hi", wcs_hi)
+        _check_map_grid("wht_lo", cfg.wht_lo, "sci_lo", wcs_lo)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the
@@ -3089,6 +3135,7 @@ class Pipeline:
                             pattern_halo, exc,
                         )
                         stamp_dpsf, pattern_halo = None, ""
+                _check_map_grid("wht_hi", self.resolve_wht_hi(), "sci_hi", wcs_hi)
                 wht0 = _read_image(self.resolve_wht_hi(), box_hi)
                 if cfg.repair_cache_path:
                     cache_path = Path(cfg.repair_cache_path)

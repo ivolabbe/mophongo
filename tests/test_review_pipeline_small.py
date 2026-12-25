@@ -208,3 +208,22 @@ def test_nonfinite_detection_pixels_become_zero(tmp_path, value):
     pipe = pipeline.Pipeline.from_config(_config(path)).load_data(kernels=False)
     assert pipe.images[0][y, x] == 0
     assert pipe.weights[0][y, x] == 0
+
+
+@pytest.mark.parametrize("key, name", [
+    ("segmap", "seg.fits"), ("wht_lo", "lo_rms.fits"), ("wht_hi", "hi_wht.fits")])
+def test_map_of_another_shape_is_refused_by_name(tmp_path, key, name):
+    """A segmap or weight map with one row more than its mosaic stops the load and is named."""
+    path = _mock(tmp_path)
+    _write_plus_one_row(tmp_path / name)
+    with pytest.raises(ValueError, match=rf"{key}.*{name}"):
+        pipeline.Pipeline.from_config(_config(path)).load_data(kernels=False)
+
+
+def test_segmap_with_another_origin_is_reported(tmp_path, caplog):
+    """The shape agrees and the header says the segmap starts two pixels away: warn, do not stop."""
+    path = _mock(tmp_path)
+    fits.setval(tmp_path / "seg.fits", "CRPIX2", value=fits.getval(tmp_path / "seg.fits", "CRPIX2") + 2)
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        pipeline.Pipeline.from_config(_config(path)).load_data(kernels=False)
+    assert "segmap seg.fits: its WCS is 2.0 pixels off that of sci_hi" in _messages(caplog)

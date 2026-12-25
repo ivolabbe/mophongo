@@ -299,6 +299,10 @@ Required fields:
 - `sci_lo` (*str*): low-resolution science mosaic to fit.
 - `wht_lo` (*str*): low-resolution noise map: an inverse variance, or a
   1-sigma rms map with `wht_lo_kind = "rms"`.
+
+  `segmap` and `wht_hi` must have the shape of `sci_hi`, `wht_lo` that of
+  `sci_lo`: the load stops with the name of the file otherwise, and warns when
+  the header of the map places its corners more than half a pixel away.
 - `csv_hi`, `csv_lo` (*str*): per-frame WCS csv of the hi-res and lo-res
   mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and

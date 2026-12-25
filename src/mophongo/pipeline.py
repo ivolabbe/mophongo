@@ -5422,6 +5422,8 @@ class Pipeline:
             ("wht_lo_kind", fit.wht_lo_kind, cfg.wht_lo_kind, errors),
             ("fit_sky", fit_sky, bool(self.config.fit_sky),
              f"ap_flux_obs of {every} has another sky subtracted than the residual of the fit"),
+            ("bg_mask_passes", fit.bg_mask_passes, cfg.bg_mask_passes,
+             f"ap_flux_obs of {every} has another sky subtracted than the residual of the fit"),
             ("psf.file_hi", file(fit.psf.file_hi), file(cfg.psf.file_hi), maps),
             ("psf.file_lo", file(fit.psf.file_lo), file(cfg.psf.file_lo), maps),
         ]

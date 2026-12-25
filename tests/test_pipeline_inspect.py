@@ -261,7 +261,7 @@ def test_load_fit_offline_diagnostics(tiny_config, monkeypatch):
     ).write(pipe.f_templates)
 
     fresh = Pipeline.from_config(pipe.out_dir)
-    monkeypatch.setattr(fresh, "_ensure_maps", lambda: None)  # no PSF machinery
+    monkeypatch.setattr(fresh, "_load_fit_maps", lambda: None)  # no PSF maps in the fixture
     fresh.load_fit()
 
     assert fresh.template_table is not None

@@ -870,6 +870,40 @@ def _provenance_matches(prm: PSFRegionMap, want: dict[str, Any]) -> str | None:
     return None
 
 
+def _kernel_misfit(prm_hi: PSFRegionMap, prm_lo: PSFRegionMap, prm_kern: PSFRegionMap,
+                   tol: float = 0.1) -> str | None:
+    """Say why a kernel map cannot belong to a pair of PSF maps, or None when it can.
+
+    Convolves the hi-res PSF of the first region with its kernel and fits the
+    lo-res PSF with the result, as the fit does with a point source. The right
+    kernel returns the flux to 1%. A kernel matched to stamps read at half their
+    pixel scale, which the provenance columns do not show, returns about half.
+
+    Args:
+        prm_hi, prm_lo: PSF maps, each with the pixel scale of its stamps.
+        prm_kern: Kernel map on their overlay, on the hi-res pixel grid.
+        tol: Largest accepted flux error of the point source.
+    """
+    from . import utils
+
+    if any(p.psfs is None or not len(p.psfs) for p in (prm_hi, prm_lo, prm_kern)):
+        return "the kernel map or a PSF map carries no stamps"
+    keys = [prm_kern.regions[c].to_numpy(dtype=int) if c in prm_kern.regions else None
+            for c in ("psf_key_1", "psf_key_2")]
+    if any(k is None or k.max() >= len(p.psfs) for k, p in zip(keys, (prm_hi, prm_lo))):
+        return "its regions are not the overlay of these PSF maps"
+    hi, lo = (np.asarray(p.psfs[k[0]], dtype=float) for k, p in zip(keys, (prm_hi, prm_lo)))
+    ratio = round(prm_lo.pscale / prm_hi.pscale)
+    if ratio > 1:
+        lo = utils.resize_flux_conserving_inter_cubic(lo, ratio)
+    shape = tuple(np.maximum(hi.shape, lo.shape))
+    model = normalize(utils.convolve2d(utils.pad_to_shape(hi, shape), np.asarray(prm_kern.psfs[0], float)))
+    flux = float((normalize(utils.pad_to_shape(lo, shape)) * model).sum() / (model * model).sum())
+    if abs(flux - 1.0) > tol:
+        return f"with it a point source gets {flux:.2f} of its flux"
+    return None
+
+
 def _anchor_psf_map(prm: PSFRegionMap, pattern: str, mode: str, label: str) -> bool:
     """Put the stamps of a PSF map on the absolute scale ``psf.ee_anchor`` asks for.
 
@@ -1621,6 +1655,9 @@ class Pipeline:
     instance are stored on the object and returned.
     """
 
+    #: Kernel map of a finished fit, set by :meth:`_load_fit_maps`; :meth:`run` does not fit with it.
+    _fit_kernel: PSFRegionMap | None = None
+
     def __init__(
         self,
         images: Sequence[np.ndarray],
@@ -2370,7 +2407,8 @@ class Pipeline:
         """A band's PSF map from the run directory, on the scale ``psf.ee_anchor`` asks for.
 
         Every read of a stored map outside :meth:`build_psfs` goes through here,
-        so that no path hands out stamps on another scale than the run's.
+        so that no path hands out stamps on another scale than the run's. The
+        file itself is never changed.
 
         Args:
             band: ``"hi"`` or ``"lo"``.
@@ -2382,14 +2420,17 @@ class Pipeline:
         # PSF image files are used as given; the patterns then hold the default JWST bands
         mode = "none" if cfg.image_psfs else cfg.psf.ee_anchor
         if prm.psfs is not None:
-            if mode != "none" and prm.pscale == 1.0:
-                # a map from before the pixel scale was stored; the anchor radius needs it
-                self._ensure_dpsfs()
-                dpsf = self.dpsf_hi if band == "hi" else self.dpsf_lo
-                prm.pscale = float(dpsf.driz_pscale)
-            if _anchor_psf_map(prm, pattern, mode, f"{band}-res band"):
-                prm.to_file(path)
-                logger.info("%s-res band: PSF map rewritten on the new scale, %s", band, path.name)
+            if not cfg.image_psfs:
+                # lo-res stamps without the grid field are on the lo-res grid (before 2026-12-13);
+                # the stored scale is absent on older maps, and may be that of the wrong grid
+                from astropy.io import fits
+
+                native = band == "lo" and _provenance(prm, "grid") != "detection"
+                scale = self._pixel_scale_arcsec(WCS(fits.getheader(cfg.sci_lo if native else cfg.sci_hi)))
+                if not np.isclose(prm.pscale, scale, rtol=1e-3):
+                    logger.info("%s: stamps are %.4f arcsec/pix (stored: %.4f)", path.name, scale, prm.pscale)
+                    prm.pscale = scale
+            _anchor_psf_map(prm, pattern, mode, f"{band}-res band")
         return prm
 
     def _image_psf_stamp(self, path: str, mosaic: str,
@@ -2444,6 +2485,15 @@ class Pipeline:
                 stamp = stamp[cy - half:cy + half + 1, cx - half:cx + half + 1]
         return stamp.astype(np.float64), scale_m, wcs_out
 
+    def _drop_kernel_map(self) -> None:
+        """Remove the kernel map; it was matched between the PSF maps about to be replaced.
+
+        In a seeded run directory this removes the link, not the map it points to.
+        """
+        for path in (self.f_kernel, self.f_kernel.with_suffix(".fits")):
+            path.unlink(missing_ok=True)
+        self.prm_kern = None
+
     def _build_image_psf_maps(self) -> "Pipeline":
         """PSF maps with one region (the mosaic footprint) per band, from ``psf.file_*``."""
         from shapely.geometry import Polygon
@@ -2478,6 +2528,7 @@ class Pipeline:
                                   blur_fwhm=float(self._blur_fwhm() or 0.0) if band == "lo" else 0.0)
                 prm.to_file(self.f_psf_hi if band == "hi" else self.f_psf_lo)
                 maps[band] = prm
+            self._drop_kernel_map()
             self.prm_hi, self.prm_lo = maps["hi"], maps["lo"]
         if cfg.psf.ee_anchor != "none":
             logger.info("psf.ee_anchor=%r does not apply to PSF image files; stamps used as given",
@@ -2539,6 +2590,7 @@ class Pipeline:
             _stamp_provenance(prm_hi, **want_hi)
             _stamp_provenance(prm_lo, **want_lo)
             self._anchor_psf_maps(prm_hi, prm_lo, write=False)
+            self._drop_kernel_map()
             prm_hi.to_file(self.f_psf_hi)
             prm_lo.to_file(self.f_psf_lo)
             self.prm_hi, self.prm_lo = prm_hi, prm_lo
@@ -2566,7 +2618,9 @@ class Pipeline:
                 regularized, it is optimized once on a representative region.
 
         A cached map records the method and regularization that produced it and
-        is reused only when the method matches; otherwise it is rebuilt. The
+        is reused only when the method and ``psf.size`` match; otherwise it is
+        rebuilt. :meth:`build_psfs` removes it whenever it writes new PSF maps,
+        so a kernel never outlives the PSF pair it was matched between. The
         matching method is worth a few percent in the flux scale
         (docs/ENCIRCLED_ENERGY.pdf), so silently reusing a map built another way
         would apply a correction the run did not ask for.
@@ -2580,8 +2634,13 @@ class Pipeline:
                 cached_reg = _provenance(cached, "kernel_reg")
                 cached_reg = float("nan") if cached_reg is None else float(cached_reg)
                 cached_source = _provenance(cached, "kernel_psf_source")
+                want_size = float(self.run_config.psf.size or 0.0)
+                misfit = None
+                if self.prm_hi is not None and self.prm_lo is not None:
+                    misfit = _kernel_misfit(self.prm_hi, self.prm_lo, cached)
                 if (cached_method is not None and str(cached_method) == method
-                        and str(cached_source) == _KERNEL_PSF_SOURCE):
+                        and str(cached_source) == _KERNEL_PSF_SOURCE and misfit is None
+                        and _provenance_matches(cached, {"psf_size": want_size}) is None):
                     phase.from_disk()
                     self.prm_kern = cached
                     logger.info(
@@ -2590,10 +2649,12 @@ class Pipeline:
                     )
                     return self
             logger.warning(
-                "cached kernel map %s was built with method=%s from %s; this run "
-                "wants %s from %s, so it is being rebuilt",
+                "cached kernel map %s was built with method=%s from %s at psf_size=%s; "
+                "this run wants %s from %s at psf_size=%.3g%s, so it is being rebuilt",
                 self.f_kernel, cached_method or "unrecorded",
-                cached_source or "unrecorded", method, _KERNEL_PSF_SOURCE,
+                cached_source or "unrecorded", _provenance(cached, "psf_size"),
+                method, _KERNEL_PSF_SOURCE, want_size,
+                f", and {misfit}" if misfit else "",
             )
 
         if not self.run_config.image_psfs:
@@ -2625,10 +2686,8 @@ class Pipeline:
                 prm_kern.regions["psf_key_2"].to_numpy(dtype=int)
             ]
 
-            if self.run_config.image_psfs:
-                pixel_ratio = round(prm_lo.pscale / prm_hi.pscale)
-            else:
-                pixel_ratio = round(self.dpsf_lo.driz_pscale / self.dpsf_hi.driz_pscale)
+            # from the maps, not from the DrizzlePSF pair: the stamps may be older than its grid
+            pixel_ratio = round(prm_lo.pscale / prm_hi.pscale)
             # Kernels are matched between unit-sum PSF *shapes*
             # (docs/PSF_SHAPE_THROUGHPUT_CONVENTION.md).  Feeding native-sum stamps
             # would make sum(kernel) carry sum(psf_lo)/sum(psf_hi), which then hides
@@ -2701,8 +2760,38 @@ class Pipeline:
             self.prm_kern = prm_kern
         return self
 
+    def _load_fit_maps(self) -> None:
+        """Load the PSF and kernel maps a finished fit used, and change none of them.
+
+        A kernel map of any age and method is accepted: it is the one behind the
+        stored fluxes. Lo-res stamps from before 2026-12-13 are on the lo-res
+        grid and are read at that scale.
+
+        Raises:
+            FileNotFoundError: A map, or its stamps, is missing.
+            ValueError: The kernel map does not belong to the PSF maps.
+        """
+        files = [f for g in (self.f_psf_hi, self.f_psf_lo, self.f_kernel)
+                 for f in (g, g.with_suffix(".fits"))]
+        missing = [f.name for f in files if not f.exists()]
+        remedy = (f"The maps of a finished fit are not rebuilt on reading. To make new ones: "
+                  f"mophongo run {self.f_config} psfs kernels")
+        if missing:
+            raise FileNotFoundError(
+                f"{self.out_dir} holds a finished fit without {', '.join(missing)}. {remedy}")
+        with self._phase("psf maps" + _FROM_DISK):
+            self.prm_hi, self.prm_lo = self._read_psf_map("hi"), self._read_psf_map("lo")
+        with self._phase("matching kernels" + _FROM_DISK):
+            prm_kern = PSFRegionMap.from_geojson(str(self.f_kernel))
+            misfit = _kernel_misfit(self.prm_hi, self.prm_lo, prm_kern)
+            if misfit is not None:
+                raise ValueError(f"{self.f_kernel} does not fit the PSF maps beside it: {misfit}. {remedy}")
+            self.prm_kern = self._fit_kernel = prm_kern
+        logger.info("loaded the PSF and kernel maps of the fit from %s (kernel: %s, from %s)", self.out_dir,
+                    _provenance(prm_kern, "kernel_method"), _provenance(prm_kern, "kernel_psf_source"))
+
     def _ensure_maps(self) -> None:
-        """Load the cached PSF maps and build the kernel map if missing.
+        """Load the cached PSF maps and build the kernel map if missing, for a new fit.
 
         The hi-res map is needed as well as the lo-res one: it is the
         detection-band PSF the template build scheme reads from ``psfs[0]``
@@ -2714,6 +2803,9 @@ class Pipeline:
                     self.prm_lo = self._read_psf_map("lo")
                 if self.prm_hi is None and self.f_psf_hi.exists():
                     self.prm_hi = self._read_psf_map("hi")
+            if (not self.run_config.image_psfs and self.prm_lo is not None
+                    and _provenance(self.prm_lo, "grid") != "detection"):
+                self.build_psfs()  # stamps on the lo-res grid, from before 2026-12-13
         if self.prm_kern is None:
             self.build_kernels()
 
@@ -3015,7 +3107,10 @@ class Pipeline:
         Args:
             kernels: When ``False``, skip loading/building the PSF and kernel
                 maps so data can be loaded and inspected quickly before a run
-                (:meth:`run` finishes the maps later).
+                (:meth:`run` finishes the maps later). When ``True`` and the
+                run directory holds a finished fit, the maps of that fit are
+                loaded as they are (:meth:`_load_fit_maps`); :meth:`run`
+                reads them again and checks them against the config.
         """
         from astropy.io import fits
         from .catalog import get_bg_and_ivar
@@ -3252,7 +3347,10 @@ class Pipeline:
                 ivar_hi_box[~np.isfinite(ivar_hi_box)] = 0.0
 
         if kernels:
-            self._ensure_maps()
+            if self.prm_kern is None and self.f_fit_table.exists():
+                self._load_fit_maps()
+            else:
+                self._ensure_maps()
 
         # finish construction: regular __init__ on the loaded products.
         # psfs[0] is the hi-res map, which template extension needs; it is None
@@ -6743,9 +6841,13 @@ class Pipeline:
         # config-driven construction: load data + maps on first run()
         if getattr(self, "run_config", None) is not None:
             if self.images is None:
-                self.load_data()
-            elif self.kernels[-1] is None:
-                # data pre-loaded with load_data(kernels=False): finish the maps
+                self.load_data(kernels=False)
+            if self._fit_kernel is not None and self.kernels[-1] is self._fit_kernel:
+                # load_data() or load_fit() came first and read the maps of the finished fit as
+                # they are; a new fit reads them again below, with the checks
+                self.prm_hi = self.prm_lo = self.prm_kern = self._fit_kernel = self.kernels[-1] = None
+            if self.kernels[-1] is None:
+                # a new fit: maps that a finished fit left here are checked, not taken as they are
                 self._ensure_maps()
                 self.psfs[0] = self.prm_hi  # template extension reads psfs[0]
                 self.psfs[-1] = self.prm_lo

@@ -467,9 +467,20 @@ current configuration:
 - a cached PSF map is reused only when pattern, size, and blur all match;
   any disagreement (or a map predating provenance stamping) triggers a
   rebuild, with the offending field named in the log;
-- a cached kernel map is reused only when the matching method matches; a
-  method change forces a rebuild, since the method affects the flux scale at
-  the percent level.
+- a cached kernel map is reused only when the matching method and the stamp
+  size match; a method change forces a rebuild, since the method affects the
+  flux scale at the percent level. `build_psfs` removes the kernel map whenever
+  it writes new PSF maps (always with PSF image files). The kernel must also
+  fit the PSF maps: the first region's kernel has to return the flux of a point
+  source to 10%.
+
+That holds for a new fit. Reading a finished fit (`load_fit`, the `phot` step,
+`mophongo stamps` and `mophongo diag`, `load_data` in its directory) loads the
+maps the fit used, whatever their age and method, and never rebuilds or
+rewrites one. A new fit started from there (`load_data` or `load_fit`, then
+`run`) reads the maps again with the checks above. A missing map, or a kernel map that does not fit the PSF maps
+beside it, is an error that names the file. Lo-res stamps from before
+2026-12-13 are on the lo-res grid (no `grid` column) and are read at that scale.
 
 Passing `overwrite=True` to either builder forces a rebuild regardless. Maps
 are cached per run name, so distinct configurations should use distinct run

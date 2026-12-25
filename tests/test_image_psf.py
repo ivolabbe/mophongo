@@ -153,6 +153,23 @@ def test_phot_pass_keeps_the_scale_of_image_psfs(image_psf_run):
     np.testing.assert_allclose(stored.psfs, pipe.prm_lo.psfs, rtol=1e-6)
 
 
+def test_a_new_psf_file_gets_a_new_kernel(image_psf_run):
+    """A run repeated in its directory with a corrected PSF file: the kernel follows the file."""
+    psf_lo = image_psf_run.parent / "psf_lo.fits"
+    right = psf_lo.read_bytes()
+    psf_lo.unlink()
+    _psf_file(psf_lo, 1.1, 0.05, 121)  # 1.2" is the PSF of the image
+    pipeline.Pipeline.from_config(str(image_psf_run)).run_all()
+
+    psf_lo.write_bytes(right)
+    pipe = pipeline.Pipeline.from_config(str(image_psf_run))
+    pipe.run_all()
+    cat = Table.read(image_psf_run.parent / "cat.fits")
+    truth = dict(zip(cat["id"], cat["truth"], strict=True))
+    ratio = [row["flux_1_total"] / truth[int(row["id"])] for row in pipe.table]
+    assert np.median(ratio) == pytest.approx(1.0, abs=0.01)
+
+
 def _plot_ratio(path, t, truth, ratio) -> None:
     """Diagnostic: recovered / input flux against input flux, with the 1% band."""
     import matplotlib

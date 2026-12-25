@@ -128,9 +128,11 @@ Redoes the aperture photometry of a finished run from what the fit wrote, withou
 refitting: after a fix to the photometry code, a change to `fit.phot`, or a new PSF
 scale (`psf.ee_anchor`). Use the finished run's config with the `fit.phot` changes you
 want; an input that differs from the fit's (trial patch, image, segmap, catalog,
-weight map, sky, PSF file) gives a warning and is named in the header card `PHOTDIFF`. It needs `<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` (or
-`<name>_templates.fits`, then templates are rebuilt and a stamps file written) and the
-inputs the config names. The fit's own columns (`flux`, `err`, `err_pred`, scene and
+weight map, sky, PSF file) gives a warning and is named in the header card `PHOTDIFF`.
+It needs `<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` (or
+`<name>_templates.fits`, then templates are rebuilt and a stamps file written), the PSF
+and kernel maps of the fit (read, never rebuilt or rewritten; a missing or wrong one is an
+error) and the inputs the config names. The fit's own columns (`flux`, `err`, `err_pred`, scene and
 astrometry) stay as they are; the aperture columns and `totcor_cat` are recomputed, and
 in the current code the total-flux columns too (`Pipeline.rerun_photometry` docstring;
 `docs/pipeline.md` still says the totals are kept). Tables are versioned

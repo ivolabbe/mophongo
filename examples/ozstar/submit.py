@@ -882,7 +882,7 @@ def main() -> None:
     p.add_argument("--into", default=None,
                    help="local directory for the copies (default scratch/ozstar/out/<run>)")
     p.add_argument("--psf", action="store_true",
-                   help="also the PSF maps (a photometry pass can rescale them)")
+                   help="also the PSF maps")
     p.set_defaults(func=do_fetch)
 
     p = sub.add_parser("cancel", help="cancel the queued jobs of $OZSTAR_RUN")

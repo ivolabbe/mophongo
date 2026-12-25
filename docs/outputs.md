@@ -860,7 +860,8 @@ silently mixing configurations:
   the matching method, regularization value, and stamp size. `build_psfs`
   reuses cached PSF maps only when all their recorded fields match the
   current config; `build_kernels` reuses a cached kernel map only when its
-  recorded method matches the requested one. Otherwise the map is rebuilt.
+  recorded method and stamp size match the requested ones and the PSF maps were
+  not rebuilt. Otherwise the map is rebuilt.
 - **The config snapshot** (`<name>.json`) is written by `run()` before it
   fits, with every `RunConfig` field and every used `FitConfig` setting at
   its resolved value, so the run stays reproducible when code defaults change

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
+import dis
+import types
+from collections.abc import Iterator
+from pathlib import Path
+
 import numpy as np
 import pytest
 from astropy.wcs import WCS, Sip
 
+from mophongo import templates
 from mophongo.templates import AlignedCutout, Template, Templates, scale_wcs_pixel
 from mophongo.utils import bin_remap
 
@@ -212,3 +219,29 @@ def test_convolve_templates_on_an_empty_list_names_the_likely_causes() -> None:
         tmpls.convolve_templates(np.ones((3, 3)) / 9.0)
     msg = str(exc.value)
     assert "catalog" in msg and "weight" in msg and "segmentation" in msg
+
+
+# ---------------------------------------------------------------------------
+# F008: names that no function can resolve
+# ---------------------------------------------------------------------------
+
+
+def test_every_global_name_used_in_templates_exists() -> None:
+    """No function of the module reads a name that is neither defined nor imported there.
+
+    AlignedCutout.upsample called expand_remap, which was not imported, so it raised NameError
+    for every factor above one.
+    """
+
+    def global_reads(code: types.CodeType) -> Iterator[tuple[str, str]]:
+        for ins in dis.get_instructions(code):
+            if ins.opname == "LOAD_GLOBAL":
+                yield code.co_name, ins.argval
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                yield from global_reads(const)
+
+    path = Path(templates.__file__)
+    code = compile(path.read_text(), str(path), "exec")
+    known = set(vars(templates)) | set(dir(builtins))
+    assert not {(fn, name) for fn, name in global_reads(code) if name not in known}

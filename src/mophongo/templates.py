@@ -390,31 +390,6 @@ class AlignedCutout:
         out.data[...] = data_lo
         return out
 
-    def upsample(self, factor: int, conserve_sum: bool = True) -> "AlignedCutout":
-        """
-        Return a new cutout expanded by integer `factor`:
-          • uses block replication (optionally flux-conserving)
-          • correct position & WCS updates
-        """
-        f = int(factor)
-        if f < 1:
-            raise ValueError("factor must be >= 1")
-        if f == 1:
-            return deepcopy(self)
-
-        data_hi = _block_replicate(self.data, f, conserve_sum=conserve_sum)
-
-        pos_hi = expand_remap(self.input_position_original, f)  # (x, y)
-        shape_input_hi = (self.shape_input[0] * f, self.shape_input[1] * f)
-        wcs_hi = scale_wcs_pixel(self.wcs, pixel_scale_factor=1.0 / f, new_shape=shape_input_hi)
-
-        align_hi = self.align * f
-
-        dummy = np.zeros(shape_input_hi, dtype=np.float32)
-        out = AlignedCutout(dummy, tuple(pos_hi), data_hi.shape, align=align_hi, copy=True, wcs=wcs_hi)
-        out.data[...] = data_hi
-        return out
-
 
 class Template(Cutout2D):
     """Cutout-based template storing slice bookkeeping."""

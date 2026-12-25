@@ -104,11 +104,6 @@ def bin_remap(x: float | tuple[float, float], k: int) -> np.ndarray:
     return (np.array(x, dtype=np.float64) - shift) / k
 
 
-def expand_remap(x: float | tuple[float, float], k: int) -> np.ndarray:
-    shift = (k - 1) / 2.0
-    return (np.array(x, dtype=np.float64) + shift) * k
-
-
 def intersection(
     a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]
 ) -> Tuple[int, int, int, int] | None:

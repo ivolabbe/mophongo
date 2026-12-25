@@ -638,10 +638,8 @@ internally where grid alignment matters more than Cutout2D compatibility: the
 lower bound and shape of the cutout are forced to multiples of `align`, which
 keeps multi-resolution binning exact. It exposes the same
 `slices_original`/`slices_cutout` bookkeeping as `Template`, plus block
-reduce/replicate array helpers and a flux-conserving `downsample`. As of this
-writing `upsample` depends on a position-remapping helper that
-`mophongo.templates` does not import, so calls with `factor > 1` fail; use
-`as_block_replicated` for the array-only operation.
+reduce/replicate array helpers and a flux-conserving `downsample`. The
+opposite, on the array only, is `as_block_replicated`.
 
 {func}`mophongo.templates.scale_wcs_pixel` supports these resamplings: it
 rescales a WCS to a coarser or finer pixel grid while preserving sky

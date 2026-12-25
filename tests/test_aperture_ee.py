@@ -118,7 +118,7 @@ def test_falls_back_to_fwhm_when_the_stamp_never_reaches_the_fraction():
     r_pix = pipe._resolve_image_ap_radius_pix(1, cfg)
 
     fwhm_pix = pipe._gaussian_fwhm_pix(psf)
-    assert r_pix == pytest.approx(1.5 * fwhm_pix)
+    assert r_pix == pytest.approx(1.5 * fwhm_pix / 2)  # a diameter of 1.5 x FWHM
 
 
 def test_aperture_ee_is_the_default():
@@ -167,7 +167,7 @@ def test_region_map_without_a_pixel_scale_falls_back_instead_of_guessing():
 
     r_pix = pipe._resolve_image_ap_radius_pix(1, FitConfig(phot={"aperture_ee": 0.70}))
 
-    assert r_pix == pytest.approx(1.5 * pipe._gaussian_fwhm_pix(psf))
+    assert r_pix == pytest.approx(1.5 * pipe._gaussian_fwhm_pix(psf) / 2)
 
 
 def _run_two_aperture_pipeline(tmp_path, use_aper_arcsec):

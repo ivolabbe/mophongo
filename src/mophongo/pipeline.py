@@ -5612,8 +5612,8 @@ class Pipeline:
         - float/int => same for all images
         - np.ndarray(len(images)-1) => per image (idx>=1), pick [idx-1]
         - None => the diameter enclosing cfg.phot.aperture_ee of image idx's
-                    model PSF; then 1.5 × FWHM of PSF[idx] (in *pixels* of
-                    image idx), fallback 3.0 pixels if PSF is missing.
+                    model PSF; then 1.5 × FWHM of PSF[idx], fallback a
+                    *radius* of 3.0 pixels of image idx if PSF is missing.
         Units: cfg.phot.units ("arcsec" or "pix"); the encircled-energy path is
         always in arcsec, since that is what the PSF stamp measures.
         """
@@ -5641,7 +5641,7 @@ class Pipeline:
                 return float(ee_diam / (2.0 * pscale))
 
         if diam is None:
-            # default: 1.5×FWHM of this image PSF (pixels)
+            # default: a diameter of 1.5×FWHM of this image PSF (pixels)
             psf_i = None
             if self.psfs is not None and len(self.psfs) > idx:
                 psf_i = self.psfs[idx]
@@ -5653,9 +5653,13 @@ class Pipeline:
                         fwhm_pix = self._gaussian_fwhm_pix(psf_i.psfs[0])
                     except Exception:
                         fwhm_pix = None
+                    # stamp pixels -> pixels of the fit grid (1.0: scale not recorded)
+                    pscale = self._pixel_scale_arcsec(self.wcs[idx] if self.wcs is not None else None)
+                    if fwhm_pix and pscale and getattr(psf_i, "pscale", 1.0) != 1.0:
+                        fwhm_pix *= psf_i.pscale / pscale
             else:
                 fwhm_pix = None
-            rad_pix = 1.5 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
+            rad_pix = 0.75 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
             logger.info(f"Using aperture diam 1.5x fwhm {2*rad_pix:.2f} pix for image {idx}")
             return float(rad_pix)
 

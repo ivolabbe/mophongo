@@ -170,3 +170,13 @@ def test_downsample_masks_a_neighbor_segment(tmp_path):
             assert others.any()
             checked += 1
     assert checked > 0
+
+
+@pytest.mark.parametrize("psf_scale", [0.05, 0.6])
+def test_fwhm_fallback_aperture_has_the_documented_diameter(tmp_path, psf_scale):
+    """Without a diameter and an encircled energy the diameter is 1.5 x FWHM (1.2" here), also when
+    the PSF stamps are not on the grid of the fit."""
+    path = _mock(tmp_path, lo_psf_scale=psf_scale)
+    pipe = pipeline.Pipeline.from_config(_config(path, fit={"phot": {"aperture_ee": None}}))
+    table, _ = pipe.run()
+    np.testing.assert_allclose(table["aper_1"], 1.5 * 1.2, rtol=0.03)

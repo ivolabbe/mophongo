@@ -3333,6 +3333,42 @@ class Pipeline:
             r"_MJD\d+_FOV30_GRID1_OS4"
         )
 
+    def _load_halo_dpsf(self, pattern: str) -> tuple[Any, str]:
+        """The PSF of the halo model of the saturation repair, with its grids loaded.
+
+        Large-FOV grids for the halo model (halo + spikes); the core fit keeps the
+        MJD-matched ``psf.pattern_hi`` ePSFs and the halo is grafted outside their
+        support. Same two-PSF split as the original standalone repair flow.
+
+        Returns:
+            The ``DrizzlePSF`` and ``pattern``; ``None`` and ``""`` where the grids are
+            not to be had, and ``None`` where ``pattern`` is ``psf.pattern_hi`` itself.
+        """
+        from .psf import DrizzlePSF
+
+        cfg = self.run_config
+        if not pattern or pattern == cfg.psf.pattern_hi:
+            return None, pattern
+        dpsf = DrizzlePSF(
+            driz_image=str(cfg.sci_hi),
+            info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
+                  self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
+            kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
+        )
+        try:
+            self._load_epsf(dpsf, pattern, cfg.csv_hi, "halo")
+        except (FileNotFoundError, ValueError) as exc:
+            # Missing grids with autobuild off, or a pattern the autobuild grammar cannot
+            # parse (e.g. a legacy-order spelling): degrade to the psf.pattern_hi reach
+            # instead of failing the run — the repair itself is unaffected.
+            logger.warning(
+                "halo PSF grids unavailable for %r (%s); flag reach "
+                "limited to the psf.pattern_hi field of view",
+                pattern, exc,
+            )
+            return None, ""
+        return dpsf, pattern
+
     def _load_detection_ivar(
         self, sci_hi: np.ndarray, wht_hi: np.ndarray | None = None
     ) -> np.ndarray | None:
@@ -3464,35 +3500,7 @@ class Pipeline:
             with self._phase("saturation repair") as phase:
                 from .repair import repair_in_memory
 
-                self._ensure_dpsfs(load_epsf=True)
-                # Large-FOV grids for the halo model (halo + spikes); the core
-                # fit keeps the MJD-matched psf.pattern_hi ePSFs and the halo is
-                # grafted outside their support. Same two-PSF split as the
-                # original standalone repair flow.
                 pattern_halo = cfg.repair_psf_pattern or self._repair_halo_pattern()
-                stamp_dpsf = None
-                if pattern_halo and pattern_halo != cfg.psf.pattern_hi:
-                    from .psf import DrizzlePSF
-
-                    stamp_dpsf = DrizzlePSF(
-                        driz_image=str(cfg.sci_hi),
-                        info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
-                              self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
-                        kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
-                    )
-                    try:
-                        self._load_epsf(stamp_dpsf, pattern_halo, cfg.csv_hi, "halo")
-                    except (FileNotFoundError, ValueError) as exc:
-                        # Missing grids with autobuild off, or a pattern the
-                        # autobuild grammar cannot parse (e.g. a legacy-order
-                        # spelling): degrade to the psf.pattern_hi reach instead of
-                        # failing the run — the repair itself is unaffected.
-                        logger.warning(
-                            "halo PSF grids unavailable for %r (%s); flag reach "
-                            "limited to the psf.pattern_hi field of view",
-                            pattern_halo, exc,
-                        )
-                        stamp_dpsf, pattern_halo = None, ""
                 _check_map_grid("wht_hi", self.resolve_wht_hi(), "sci_hi", wcs_hi)
                 wht0 = _read_image(self.resolve_wht_hi(), box_hi)
                 if cfg.repair_cache_path:
@@ -3512,6 +3520,17 @@ class Pipeline:
                     cached = self._load_repair_cache(
                         cache_path, prov, tmpl_hi, wht0, segmap, cat
                     )
+                if cached is None:
+                    # only now the ePSF grids, gigabytes of them: a cached repair needs none
+                    self._ensure_dpsfs(load_epsf=True)
+                    wanted = pattern_halo
+                    stamp_dpsf, pattern_halo = self._load_halo_dpsf(wanted)
+                    if pattern_halo != wanted:  # no halo grids: a repair made without them will do
+                        prov = self._repair_provenance(pattern_halo)
+                        if cfg.repair_reuse:
+                            cached = self._load_repair_cache(
+                                cache_path, prov, tmpl_hi, wht0, segmap, cat
+                            )
                 if cached is not None:
                     phase.from_disk()
                     tmpl_hi, wht_hi_repaired, cat = cached[0], cached[1], cached[2]

@@ -22,7 +22,8 @@ Only the fit table, scene catalog and log are small; residuals and stamps are GB
 ## Fit-table columns
 
 `<i>` is the fitted band, 1 for a config run. Positions `x`, `y` are 0-indexed pixels of
-the detection image. Sources with no template carry NaN (`FitConfig.bad_value`).
+the detection image. Sources with no template carry NaN (`FitConfig.bad_value`); so do the
+flux and error of a template without any weighted pixel (`err_pred_<i>` is infinite).
 
 | column | meaning |
 |---|---|

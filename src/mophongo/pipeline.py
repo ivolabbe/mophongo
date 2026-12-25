@@ -4811,8 +4811,12 @@ class Pipeline:
             row = row_of.get(int(pid))
             if row is None:
                 continue
-            cat[f"flux_{idx}_total"][row] = total
-            cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
+            # a template without weight has no flux: as in _update_catalog_with_fluxes
+            measured = not np.isinf(var_pred_total[pid])
+            cat[f"flux_{idx}_total"][row] = total if measured else self.config.bad_value
+            cat[f"err_{idx}_total"][row] = (
+                np.sqrt(var_total[pid]) if measured else self.config.bad_value
+            )
             cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
             cat[f"throughput_{idx}"][row] = throughput
         if change:
@@ -5343,15 +5347,21 @@ class Pipeline:
                     idx, n_fallback, arr.size, idx, throughput,
                 )
 
+        n_no_weight = 0
         for pid, fl in flux_sum.items():
             ci = id_to_index.get(pid)
             if ci is None:
                 continue
-            cat[f"flux_{idx}"][ci] = fl
-            cat[f"err_{idx}"][ci] = err_sum[pid]
+            if np.isinf(err_pred_sum[pid]):
+                # No pixel with weight: the ridge alone set the solver's flux
+                # (0) and its error, so both stay at bad_value.
+                n_no_weight += 1
+            else:
+                cat[f"flux_{idx}"][ci] = fl
+                cat[f"err_{idx}"][ci] = err_sum[pid]
+                cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
+                cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}"][ci] = err_pred_sum[pid]
-            cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
-            cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}_total"][ci] = err_pred_total_sum[pid]
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
@@ -5360,6 +5370,12 @@ class Pipeline:
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:
                 cat[f"flag_astrom_{idx}"][ci] = scene_flags.get(sid, -1)
+        if n_no_weight:
+            logger.warning(
+                "filter %d: %d of %d fitted sources have no pixel with weight under "
+                "their template; flux_%d and err_%d are not set for them",
+                idx, n_no_weight, len(flux_sum), idx, idx,
+            )
 
     # ------------------------------------------------------------------
     # template build scheme (extend_mode) resolution

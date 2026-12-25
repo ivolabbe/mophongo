@@ -116,7 +116,8 @@ iterative convergence to fail), returned as the dict `{"cg_info": 0}`;
 `FLAG_HAS_NAN = 0x08`, `FLAG_OUTSIDE_WEIGHT = 0x10`, `FLAG_SHIFTED = 0x20`,
 `FLAG_DEBLENDED = 0x40`, `FLAG_SATURATED = 0x80`. During fitting,
 `predicted_errors` sets `FLAG_SUM_ZERO` (and returns an infinite `err_pred`)
-for templates with zero weighted support. The bitmask is written to the
+for templates with zero weighted support; the fit table then has no flux or
+error for them (`bad_value`). The bitmask is written to the
 `flag` column of the fit table.
 
 ## Scenes: partitioning the fit

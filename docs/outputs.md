@@ -81,6 +81,8 @@ copied through.
   `1 / sqrt(sum(w * T^2))` over the template footprint with `w` the inverse
   variance ({meth}`mophongo.templates.Templates.predicted_errors`). Comparing
   `err_<i>` to `err_pred_<i>` measures how much blending inflates the error.
+  It is infinite for a fitted template with no pixel on positive weight; the
+  flux and error columns of that source are then `bad_value` (NaN).
 
 `throughput_<i>`
 : Filter-level PSF throughput: the mean finite-support stamp sum of the

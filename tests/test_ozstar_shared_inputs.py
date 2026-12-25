@@ -184,3 +184,18 @@ def test_shipped_grids_are_unpacked_group_writable(monkeypatch, tmp_path):
 def test_staged_inputs_go_into_group_writable_directories():
     """stage.sh and upload_local.py create version directories with umask 002, so the next user can add to them."""
     assert "umask 002" in (OZ / "upload_local.py").read_text().split("def upload_one")[1]
+
+
+@pytest.mark.parametrize("where, needs_job", [("shared", False), ("flat", True)])
+def test_an_input_in_the_old_flat_directory_does_not_count_as_staged(monkeypatch, tmp_path, where, needs_job):
+    """The configs read a MINERVA input from its shared directory only, so a copy in <base>/data needs a stage job."""
+    import submit
+
+    segmap = ozroot.input_path(SEGMAP) if where == "shared" else f"{ozroot.data_dir()}/{SEGMAP}"
+    paths = [ozroot.input_path(MOSAIC), segmap]
+    (tmp_path / "uds_f770w_stage.tsv").write_text("".join(f"arc:/x/{n}\t{n}\n" for n in (MOSAIC, SEGMAP)))
+    monkeypatch.setattr(submit, "HERE", tmp_path)
+    # what find prints: the name (%f) or the whole path (%p)
+    monkeypatch.setattr(submit, "ssh", lambda cmd, check=True: "\n".join(
+        Path(p).name if "%f" in cmd else p for p in paths))
+    assert submit.fields_needing_stage(["uds_f770w"]) == ({"uds": ["uds_f770w"]} if needs_job else {})

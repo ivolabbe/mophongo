@@ -147,7 +147,7 @@ def mask_flagged(cat: Table, bands: list[str], mask_flag: int) -> dict[str, int]
 
 
 def uvj_class(u_v: np.ndarray, v_j: np.ndarray) -> np.ndarray:
-    """UVJ class: 1 quiescent, 0 star forming, -1 out of bounds (UNCOVER release convention)."""
+    """UVJ class: 1 quiescent, 0 star forming, -1 out of bounds or no color (UNCOVER release convention)."""
     u_v, v_j = np.asarray(u_v, float), np.asarray(v_j, float)
     cut = 0.72 * v_j + 0.75
     cut[v_j >= 1.6] = 1e20
@@ -156,6 +156,16 @@ def uvj_class(u_v: np.ndarray, v_j: np.ndarray) -> np.ndarray:
     out[(u_v > 2.4) | (u_v < 0.0) | (v_j < -0.6) | (v_j > 2.0)] = -1
     out[~np.isfinite(u_v) | ~np.isfinite(v_j)] = -1
     return out
+
+
+def rest_colors(zout: Table) -> tuple[np.ndarray, np.ndarray]:
+    """Rest-frame U-V and V-J (AB) from ``restU``, ``restV`` and ``restJ`` of a zout; NaN without both fluxes.
+
+    EAZY writes -99 for all three where a source has no fit, so their plain ratio would be 1, a color of 0.
+    """
+    flux = {b: np.ma.filled(np.ma.asarray(zout[f"rest{b}"], float), np.nan) for b in "UVJ"}
+    flux = {b: np.where(f > 0, f, np.nan) for b, f in flux.items()}
+    return -2.5 * np.log10(flux["U"] / flux["V"]), -2.5 * np.log10(flux["V"] / flux["J"])
 
 
 def dz_stats(z_new: np.ndarray, z_ref: np.ndarray) -> dict[str, float]:
@@ -215,7 +225,7 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
         the last iteration is fitted once more with the final zeropoints, and
         ``<stem>.zpiter.resid.fits`` holds its residuals: ``id``, ``ra``,
         ``dec``, ``z`` and per band ``r_<band>`` = flux x zeropoint / model
-        (NaN below ``min_snr``), for maps of the zeropoint across the field.
+        (NaN where the catalog S/N is below ``min_snr``), for maps of the zeropoint across the field.
     """
     import eazy
     import eazy.photoz
@@ -254,7 +264,8 @@ def iterate_zeropoints(catalog: Path, setup: EazySetup, out: Path, inputs: Path,
         # residuals of the last sample under the final zeropoints, per source, for spatial maps
         sample = ez.idx[clip]
         ez.fit_catalog(idx=sample, n_proc=n_proc, prior=False, beta_prior=False)
-        fnu, efnu, model = ez.fnu[sample] * ez.zp, ez.efnu[sample], ez.fmodel[sample]
+        # S/N from the catalog errors: error_residuals raised ez.efnu to the residual; a cut there drops large ones
+        fnu, efnu, model = ez.fnu[sample] * ez.zp, ez.efnu_orig[sample], ez.fmodel[sample]
         good = ez.ok_data[sample] & (ez.fnu[sample] / efnu > min_snr) & (model > 0)
         ratio = np.where(good, fnu / np.where(model > 0, model, np.nan), np.nan)
         resid = Table({"id": np.asarray(ez.cat["id"])[sample], "z": np.asarray(ez.zbest)[sample]})
@@ -349,8 +360,7 @@ def run(catalog: Path, setup: EazySetup, out: Path, inputs: Path, *, n_proc: int
         zout, _ = ez.standard_output(prior=prior, beta_prior=False, rf_pad_width=0.5, rf_max_err=2,
                                      extra_rf_filters=list(rf_filters), n_proc=min(n_proc, 2),
                                      save_fits=False)
-    u_v = -2.5 * np.log10(np.asarray(zout["restU"], float) / np.asarray(zout["restV"], float))
-    v_j = -2.5 * np.log10(np.asarray(zout["restV"], float) / np.asarray(zout["restJ"], float))
+    u_v, v_j = rest_colors(zout)
     zout["u_v"], zout["v_j"], zout["uvj_class"] = u_v, v_j, uvj_class(u_v, v_j)
     zout.meta["EZSETUP"] = (setup.source[:68], "release setup the run repeats")
     zout.meta["EZCAT"] = (catalog.name[:68], "catalog fitted")

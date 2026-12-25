@@ -424,6 +424,34 @@ def test_push_uploads_config_written_for_this_run(tmp_path: Path,
     assert (files, f"{BASE}/run3/config") in cluster["upload"]
 
 
+@pytest.mark.parametrize("aperture_ee, pushed", [(0.5, True), (0.7, False)])
+def test_push_compares_the_settings_with_the_source_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           oz: types.SimpleNamespace, cluster: dict,
+                                                           aperture_ee: float, pushed: bool) -> None:
+    """F107: ozify.py changes paths and the trial patch only; any other difference is a source changed since then."""
+    here = tmp_path / "ozstar"
+    here.mkdir()
+    (tmp_path / "minerva").mkdir()
+    source = {"name": "uds_f770w", "out_dir": "uds_f770w", "sci_lo": "/data/UDS/m3.1/sci.fits",
+              "trial": {"center": [34.3, -5.2], "radius": 0.5}, "psf": {"dir": "/data/PSF", "size": 4.0},
+              "fit": {"phot": {"aperture_ee": 0.5}}}
+    (tmp_path / "minerva" / "uds_f770w.json").write_text("# a comment line\n" + json.dumps(source))
+    out_dir = f"{BASE}/run3/uds/uds_f770w_v"
+    cluster_config = source | {
+        "name": "uds_f770w_v", "out_dir": out_dir, "sci_lo": "/cluster/m/sci.fits", "trial": None,
+        "repair_cache_path": "../uds_repair_cache.fits", "psf": {"dir": "/cluster/psf", "size": 4.0},
+        "fit": {"phot": {"aperture_ee": aperture_ee}}}
+    (here / "uds_f770w_v_ozstar.json").write_text(json.dumps(cluster_config))
+    (here / "uds_f770w_v_stage.tsv").write_text("arc:projects/x/sci.fits\tsci.fits\n")
+    monkeypatch.setattr(oz.submit, "HERE", here)
+    if pushed:
+        oz.submit.push(["uds_f770w_v"])
+    else:
+        with pytest.raises(SystemExit, match=r"fit\.phot\.aperture_ee 0\.7 \(source 0\.5\)"):
+            oz.submit.push(["uds_f770w_v"])
+    assert any(dest == f"{BASE}/run3/config" for _, dest in cluster["upload"]) == pushed
+
+
 # ---------------------------------------------------------------- campaign.py
 
 def test_run_readme_keeps_earlier_launches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

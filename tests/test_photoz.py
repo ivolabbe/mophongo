@@ -3,6 +3,8 @@
 The fit itself needs eazy-py and its templates and is checked against the
 MINERVA release outside the test suite (``examples/minerva/run_eazy.py --subset``).
 """
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -91,6 +93,74 @@ def test_uvj_class() -> None:
     v_j = np.array([1.0, 1.0, 0.5, 1.0, 1.0])
     # quiescent above 0.72 (V-J) + 0.75 (and above 1.4 for V-J < 0.9); out of bounds -1
     assert list(photoz.uvj_class(u_v, v_j)) == [1, 0, 1, -1, -1]
+
+
+class FakePhotoZ:
+    """The parts of ``eazy.photoz.PhotoZ`` that ``photoz.run`` and ``iterate_zeropoints`` use, without fits.
+
+    Three sources, bands F444W and F770W. EAZY has no fit of source 1 and writes -99 for its rest-frame fluxes.
+    """
+
+    def __init__(self, **files: object) -> None:
+        self.NOBJ, self.idx = 3, np.arange(3)
+        self.cat = Table({"id": [1, 2, 3], "ra": [34.0, 34.1, 34.2], "dec": [-5.0, -5.0, -5.0], "use_phot": [1, 1, 1]},
+                         masked=True)
+        self.zbest = np.array([-1.0, 1.0, 1.0])
+        self.flux_columns, self.f_numbers, self.pivot = ["f_f444w", "f_f770w"], [377, 396], [44000.0, 77000.0]
+        self.zp = np.ones(2)
+        self.fmodel = np.full((3, 2), 100.0)
+        self.fnu = np.array([[100.0, 100.0], [100.0, 130.0], [100.0, 5.0]])      # source 2: F770W 30% above the model
+        self.efnu_orig = np.ones((3, 2))
+        self.efnu = self.efnu_orig.copy()
+        self.ok_data = np.ones((3, 2), bool)
+
+    def set_sys_err(self, positive: bool = True) -> None: ...
+
+    def fit_parallel(self, *args: object, **kwargs: object) -> None: ...
+
+    def fit_catalog(self, *args: object, **kwargs: object) -> None: ...
+
+    def iterate_zp_templates(self, *args: object, error_residuals: bool = False, **kwargs: object) -> None:
+        if error_residuals:                                     # as eazy: the error touches the model
+            self.efnu = np.maximum(self.efnu_orig, np.abs(self.fmodel - self.fnu * self.zp))
+
+    def standard_output(self, **kwargs: object) -> tuple[Table, None]:
+        return Table({"id": [1, 2, 3], "z_phot": self.zbest, "restU": [-99.0, 1.0, 10 ** -0.8],
+                      "restV": [-99.0, 2.0, 1.0], "restJ": [-99.0, 3.0, 10 ** 0.4]}), None
+
+
+@pytest.fixture
+def fake_eazy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """eazy replaced by :class:`FakePhotoZ`; returns an empty stand-in for an eazy-photoz checkout."""
+    eazy, sub, hdf5 = (types.ModuleType(n) for n in ("eazy", "eazy.photoz", "eazy.hdf5"))
+    eazy.__version__, sub.PhotoZ, eazy.photoz, eazy.hdf5 = "0", FakePhotoZ, sub, hdf5
+    for module in (eazy, sub, hdf5):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for name in photoz.INPUT_NAMES:
+        (inputs / name).touch()
+    return inputs
+
+
+def test_run_gives_a_source_without_a_fit_no_color_and_class_minus_1(release: Path, tmp_path: Path,
+                                                                     fake_eazy: Path) -> None:
+    """EAZY writes -99 for restU, restV and restJ of a source it could not fit; -99 / -99 is not a color of 0."""
+    dest = photoz.run(tmp_path / "cat.fits", photoz.EazySetup.from_dir(release), tmp_path / "out", fake_eazy,
+                      write_h5=False)
+    zout = Table.read(dest)
+    assert list(zout["uvj_class"]) == [-1, 0, 1]
+    assert zout["u_v"].mask[0] and zout["v_j"].mask[0]          # NaN in the file
+    assert zout["u_v"][1] == pytest.approx(2.5 * np.log10(2)) and zout["v_j"][2] == pytest.approx(1.0)
+
+
+def test_zeropoint_residual_table_keeps_large_residuals(release: Path, tmp_path: Path, fake_eazy: Path) -> None:
+    """The S/N cut of the table is on the catalog errors; eazy raises its own errors to the size of the residual."""
+    photoz.iterate_zeropoints(tmp_path / "cat.fits", photoz.EazySetup.from_dir(release), tmp_path / "out", fake_eazy,
+                              niter=2, min_bands=0)
+    resid = Table.read(tmp_path / "out" / "cat.zpiter.resid.fits")
+    assert np.allclose(np.ma.filled(resid["r_f770w"], np.nan), [1.0, 1.3, np.nan], equal_nan=True)   # S/N 100, 130, 5
+    assert np.allclose(resid["r_f444w"], 1.0)
 
 
 def test_dz_stats() -> None:

@@ -46,7 +46,8 @@ setup.write(out, stem, catalog)                 # <stem>.zphot.{param,translate,
 zout = photoz.run(catalog, setup, out, inputs, n_proc=8, mask_flag=0, mask_bands=None,
                   subset=0, seed=1, write_h5=True)   # returns the zout path (or the subset table)
 photoz.mask_flagged(cat, ["f770w"], 4)          # masks f_/e_<band> where miri_flag_<band> & 4; returns counts
-photoz.uvj_class(u_v, v_j)                      # 1 quiescent, 0 star forming, -1 out of bounds
+photoz.rest_colors(zout)                        # U-V, V-J from restU, restV, restJ; NaN without a fit (-99)
+photoz.uvj_class(u_v, v_j)                      # 1 quiescent, 0 star forming, -1 out of bounds or no color
 photoz.dz_stats(z_new, z_ref)                   # n, median, p95, above_0.02, above_0.15 of |dz|/(1+z)
 ```
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from astropy.table import Table
 
 from mophongo import pipeline
 from mophongo.fit import FitConfig
+from mophongo.scene_fitter import SceneFitter
 from mophongo.templates import Templates
 
 
@@ -83,3 +85,33 @@ def test_phot_pass_does_not_bring_the_zero_back():
 
     np.testing.assert_allclose(cat["flux_1_total"], [10.0, np.nan])
     np.testing.assert_allclose(cat["err_1_total"], [1 / 0.9, np.nan])
+
+
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("method", ["lls", "floor"])
+def test_two_identical_templates_without_a_ridge_do_not_stop_the_run(method, joint, caplog):
+    M = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    S = np.array([[0.1], [-0.1], [0.2]])
+    d = np.array([4.0, 4.0, 3.0])
+    blocks = dict(AB=sp.csr_matrix(M.T @ S), BB=sp.csr_matrix(np.eye(1)), bB=S.T @ d) if joint else {}
+
+    with pytest.warns(sp.linalg.MatrixRankWarning):
+        sol = SceneFitter.solve(
+            sp.csr_matrix(M.T @ M), M.T @ d, config=FitConfig(fit_method=method, reg_flux=0.0), **blocks
+        )
+
+    assert np.all(np.isfinite(sol.flux))
+    np.testing.assert_allclose(sol.flux[0] + sol.flux[1], 4.0, rtol=0.05)   # the pair shares its light
+    assert np.all(np.isnan(sol.err)), "no covariance exists"
+    assert "singular" in caplog.text and "no flux errors" in caplog.text
+
+
+@pytest.mark.parametrize("n", [2, 600])                # dense inverse, sparse factorization
+def test_a_non_positive_inverse_diagonal_has_no_error(n, caplog):
+    A = sp.lil_matrix(sp.identity(n))
+    A[0, 1] = A[1, 0] = 2.0                            # indefinite; it gave errors of 1e-6
+
+    err = SceneFitter._flux_errors(A.tocsr())
+
+    assert np.all(np.isnan(err[:2])) and np.all(err[2:] == 1.0)
+    assert "2 of" in caplog.text

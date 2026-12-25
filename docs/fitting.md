@@ -95,7 +95,8 @@ the output catalog (`err_<i>` and `err_pred_<i>`; see {doc}`outputs`):
   becomes the identity, so `err` also accounts for the flux–shift covariance.
   For scenes up to 500 templates the inverse diagonal is obtained by dense
   inversion; larger scenes use one sparse LU factorization and per-column
-  back-solves.
+  back-solves. If the matrix is singular or indefinite (`reg_flux = 0` with
+  identical templates), the errors it cannot give are NaN, and the log warns.
 - **`err_pred`** — the isolated-source prediction
   $1/\sqrt{\sum_\mathrm{pix} w\,T_i^2}$, which ignores template covariance
   entirely. It is a depth map in disguise: it depends only on the weight map

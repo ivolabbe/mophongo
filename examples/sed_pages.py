@@ -201,8 +201,8 @@ def cmd_residuals(args: argparse.Namespace, cat: Table) -> None:
     if not np.array_equal(np.asarray(ez.cat["id"]).astype(int), np.asarray(cat["id"]).astype(int)):
         raise SystemExit(f"{args.h5.name} is not in the catalog's row order")
     bands = [c[2:] for c in ez.flux_columns]
-    stats = sp.residual_stats(np.asarray(ez.fnu), np.asarray(ez.efnu_orig), np.asarray(ez.fmodel),
-                              np.asarray(ez.ok_data), bands, np.asarray(cat["use_phot"]) == 1)
+    stats = sp.residual_stats(*sp.fitted_photometry(ez), np.asarray(ez.fmodel), np.asarray(ez.ok_data), bands,
+                              np.asarray(cat["use_phot"]) == 1)
     stats.write(args.out / "miri_fit_residuals.csv", overwrite=True)
     sp.residual_page(stats, args.out / "miri_fit_residuals.png")
     log.info("wrote miri_fit_residuals.png and .csv: %s", ", ".join(stats["band"]))

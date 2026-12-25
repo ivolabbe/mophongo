@@ -5,6 +5,9 @@ Synthetic data only: no network (the DJA call is replaced) and no eazy-py
 """
 from __future__ import annotations
 
+import argparse
+import importlib.util
+import types
 from pathlib import Path
 
 import astropy.units as u
@@ -408,11 +411,46 @@ def test_run_diagnostics_render(tmp_path: Path, tables: tuple[Table, Table, Tabl
     assert lines[0] == "## Redshifts" and (tmp_path / "photoz.png").stat().st_size > 10_000
 
 
+@pytest.fixture
+def driver() -> types.ModuleType:
+    """``examples/sed_pages.py`` as a module."""
+    path = Path(__file__).resolve().parent.parent / "examples" / "sed_pages.py"
+    spec = importlib.util.spec_from_file_location("sed_pages_driver", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_photometry_on_the_pages_has_the_zeropoints_of_the_fit(tmp_path: Path, driver: types.ModuleType,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """EAZY fits catalog flux x zeropoint, so a flux that the model matches exactly must sit on the model."""
+    import h5py
+
+    n, zp = 6, np.array([0.9, 1.04, 1.0, 1.0])
+    model = np.arange(1, n + 1)[:, None] * np.array([100.0, 200.0, 300.0, 400.0])
+    ez = types.SimpleNamespace(
+        cat=Table({"id": np.arange(1, n + 1)}), param={"PRIOR_ABZP": 23.9}, flux_columns=[f"f_{b}" for b in BANDS],
+        zp=zp, ext_redden=np.ones(4), pivot=PIVOT * 1e4, zgrid=np.linspace(0.1, 2, 5), zbest=np.ones(n),
+        fnu=model / zp, efnu_orig=np.full((n, 4), 2.0), fmodel=model, ok_data=np.ones((n, 4), bool))
+    ez.show_fit = lambda k, **kwargs: {"flux_unit": u.uJy, "templz": PIVOT * 1e4, "templf": model[k],
+                                       "model": model[k], "chi2": 1.0}
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f["fit/chi2_fit"] = np.ones((n, 5))
+    fit = sp.extract_run(ez, tmp_path / "x.h5", [2], {}, tmp_path)[2]
+    assert np.allclose(fit["fnu"], fit["model"])
+    assert np.allclose(fit["efnu"], 2.0 * zp)                                    # the S/N stays the catalog's
+
+    monkeypatch.setattr(sp, "load_run", lambda h5, workdir: ez)
+    driver.cmd_residuals(argparse.Namespace(command="residuals", h5=tmp_path / "x.h5", out=tmp_path),
+                         Table({"id": np.arange(1, n + 1), "use_phot": np.ones(n, int)}))
+    stats = Table.read(tmp_path / "miri_fit_residuals.csv")
+    assert list(stats["band"]) == ["f444w", "f770w", "f1500w"] and np.allclose(stats["median"], 1.0)
+
+
 def test_load_run_reads_a_relative_h5_from_the_callers_directory(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     """A relative h5 path belongs to the caller's directory, not to workdir (2026-12-12: alma_eazy/alma_eazy/...)."""
     import sys
-    import types
 
     (tmp_path / "run").mkdir()
     (tmp_path / "run" / "x.h5").touch()

@@ -515,6 +515,16 @@ def load_run(h5: Path, workdir: Path) -> object:
         return eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
 
 
+def fitted_photometry(ez: object, rows: int | slice = slice(None)) -> tuple[np.ndarray, np.ndarray]:
+    """Flux and catalog error of ``rows`` on the scale EAZY fitted: catalog value times the run's zeropoint per band.
+
+    ``ez.fnu`` and ``ez.efnu_orig`` are the catalog values; ``ez.fmodel`` and
+    the output of ``ez.show_fit`` are on the corrected scale.
+    """
+    scale = np.asarray(ez.ext_redden) * np.asarray(ez.zp)
+    return np.asarray(ez.fnu[rows]) * scale, np.asarray(ez.efnu_orig[rows]) * scale
+
+
 def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], workdir: Path) -> dict[int, dict]:
     """The fits of ``ids`` from one loaded EAZY run, as plain arrays (see :func:`extract_fits`)."""
     import h5py
@@ -533,14 +543,15 @@ def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], 
             k = row[int(sid)]
             data = ez.show_fit(k, id_is_idx=True, get_spec=True, show_fnu=1)
             unit = (1 * data["flux_unit"]).to_value(u.uJy)
+            fnu, efnu = fitted_photometry(ez, k)
             c2 = np.asarray(chi2[k], float)
             p = np.exp(-0.5 * (c2 - np.nanmin(c2)))
             p /= np.trapezoid(p, ez.zgrid)
             fit = {"z": float(ez.zbest[k]), "chi2": float(np.nanmin(c2)), "nband": int(ez.ok_data[k].sum()),
                    "wave": np.asarray(data["templz"]) / 1e4, "flux": np.asarray(data["templf"]) * unit,
                    "model": np.asarray(data["model"]) * unit, "zgrid": np.asarray(ez.zgrid), "pz": p,
-                   "band": bands, "pivot": np.asarray(ez.pivot) / 1e4, "fnu": np.asarray(ez.fnu[k]) * scale,
-                   "efnu": np.asarray(ez.efnu_orig[k]) * scale, "ok": np.asarray(ez.ok_data[k], bool)}
+                   "band": bands, "pivot": np.asarray(ez.pivot) / 1e4, "fnu": fnu * scale,
+                   "efnu": efnu * scale, "ok": np.asarray(ez.ok_data[k], bool)}
             zs = z_spec.get(int(sid))
             if zs is not None and np.isfinite(zs):
                 fixed = ez.show_fit(k, id_is_idx=True, zshow=zs, get_spec=True, show_fnu=1)
@@ -566,7 +577,8 @@ def extract_fits(h5: dict[str, Path], ids: list[int], z_spec: dict[int, float], 
         (bands fitted), the template SED ``wave`` (micron) and ``flux``
         (microjansky), ``model`` (microjansky at the bands), ``zgrid`` and ``pz``
         (p(z) from chi2, no prior), the photometry the run fitted (``band``,
-        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky, ``ok``), and, with a
+        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky with the run's
+        zeropoints applied, :func:`fitted_photometry`, and ``ok``), and, with a
         z_spec, ``fixed``: ``z``, ``wave``, ``flux``, ``model``, ``chi2`` of the fit there.
     """
     out: dict[int, dict] = {int(i): {} for i in ids}
@@ -693,7 +705,7 @@ def overview_page(eazy_fits: dict[int, dict], ids: list[int], titles: list[str],
         ax.set_visible(False)
     axes.flat[0].legend(frameon=False, fontsize=8, labelcolor=INK_2, loc="lower right")
     fig.supxlabel("observed wavelength (micron)", color=INK_2, fontsize=10)
-    fig.supylabel("flux density (microjansky)", color=INK_2, fontsize=10)
+    fig.supylabel("flux density, run zeropoints applied (microjansky)", color=INK_2, fontsize=10)
     fig.suptitle("\n".join(textwrap.wrap(suptitle, 165)), color=INK, fontsize=11.5, x=0.01, ha="left")
     fig.tight_layout(rect=(0.01, 0.01, 1, 0.97))
     fig.savefig(path, dpi=140, facecolor=SURFACE)
@@ -771,7 +783,7 @@ def photoz_comparison(q: Quantities, use: np.ndarray, path: Path) -> list[str]:
 
 def residual_stats(fnu: np.ndarray, efnu: np.ndarray, fmodel: np.ndarray, ok: np.ndarray, bands: list[str],
                    use: np.ndarray, snr_min: float = 10.0) -> Table:
-    """Observed over best-fit model flux per band, MIRI and F356W, F444W (EAZY ``fnu``, ``efnu_orig``, ``fmodel``).
+    """Observed over best-fit model flux per band, MIRI and F356W, F444W (:func:`fitted_photometry`, ``ez.fmodel``).
 
     Rows with ``use``, the band fitted, S/N above ``snr_min`` and a positive
     model; bands with fewer than five such sources are left out.
@@ -1286,7 +1298,8 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
     # SED in f_nu and in f_lambda, side by side
     catalog = setup.catalog or "the catalog"
     # two lines, so that a long catalog name stays clear of the p(z) title
-    fig.text(left, y(1.68), f"Photometry: {catalog} (MIRI {setup.miri_version})\nopen squares: model band fluxes; "
+    fig.text(left, y(1.68), f"Photometry: {catalog} (MIRI {setup.miri_version}), "
+             f"zeropoints of EAZY {setup.eazy_run} applied\nopen squares: model band fluxes; "
              "triangles: 2 sigma limits; purple lines: bands below -3 sigma; right axis of f_nu: AB magnitude",
              fontsize=9, color=INK, va="bottom", ha="left", linespacing=1.3)
     for col, unit in enumerate(("fnu", "flam")):

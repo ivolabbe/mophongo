@@ -149,6 +149,10 @@ python examples/sed_pages.py pages    --catalog <mMIRI> --zout ... --release-zou
   OzStar login node only (compute nodes have no internet); copy `cutouts/dja_*` to the
   `--out` where `pages` runs. The service has no cutouts of some bands (UDS: f775w,
   f850lp, f098m, f105w, f335m, f430m, f480m on 2026-12-11); those stamps are empty.
+- The photometry on the pages and in `miri_fit_residuals` is catalog flux times the run's
+  zeropoint per band, the scale of the model (`fitted_photometry`); magnitudes in the text
+  are the catalog's. An `eazy_fits.pkl` from before 2026-12-25 holds plain catalog fluxes:
+  run `fits` again.
 - Outputs: `sed_<class>.png`, `photoz_comparison.png`, `diagnostics.md`,
   `miri_fit_residuals.png/.csv`, and `<class>/<NN>_<id>_summary.png` (NN is the panel on
   `sed_<class>.png`).

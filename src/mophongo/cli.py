@@ -10,6 +10,7 @@ Subcommands::
     mophongo psf    <map.geojson|run.json> RA DEC   # PSF/kernel stamp -> FITS
     mophongo stamps <run.json> ID [ID ...]          # one source's cutouts -> FITS
     mophongo diag   <run.json> ID [ID ...]          # per-source diagnostic PNG
+    mophongo astrometry <out_dir|run dir|run.json>  # scene shift field check
     mophongo info   <run.json>                      # summarize a run
     mophongo run    <run.json> [step ...]           # run steps (see pipeline.STEPS)
 """
@@ -434,6 +435,82 @@ def _load_fitted(config: str | Path, ifilt: int):
     return Pipeline.from_config(config).load_fit(ifilt)
 
 
+SCENE_CATALOG_SUFFIX = "_scene_catalog.csv"
+
+
+def finished_runs(path: str | Path) -> list[tuple[Path, str]]:
+    """``(out_dir, run name)`` of the finished runs at ``path``.
+
+    ``path`` is a run config json, a run's ``out_dir`` (holding
+    ``<name>_scene_catalog.csv``), or a directory of such out_dirs (a campaign
+    run directory with one out_dir per band).
+    """
+    path = Path(path)
+    if path.is_file():
+        from .pipeline import RunConfig
+
+        cfg = RunConfig.from_json(path)
+        return [(Path(cfg.out_dir), cfg.name)]
+    found = sorted(path.glob(f"*{SCENE_CATALOG_SUFFIX}")) or sorted(
+        path.glob(f"*/*{SCENE_CATALOG_SUFFIX}")
+    )
+    return [(f.parent, f.name[: -len(SCENE_CATALOG_SUFFIX)]) for f in found]
+
+
+def astrometry_check(
+    out_dir: str | Path, name: str, dest: str | Path, *, ifilt: int = 1
+) -> "Table":
+    """Run the post-run astrometric field check on a finished run, without refitting.
+
+    Reads ``<name>_scene_catalog.csv`` and ``<name>_fit_table.fits``
+    (:func:`mophongo.astrom_field.read_scene_table`), applies the rule of
+    :mod:`mophongo.astrom_field` with the run's ``astrom_field_*`` options
+    (from ``<name>.json`` in ``out_dir``, the FitConfig defaults without one),
+    and writes ``<name>_wild_scenes.csv`` (the wild scenes, largest deviation
+    first, with ``replace`` saying whether the check moves them) and
+    ``<name>_shift_check.png`` to ``dest``.
+
+    Returns:
+        The per-scene check table (:func:`mophongo.astrom_field.check_table`).
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from .astrom_field import FieldRule, check_table, plot_field_check, read_scene_table
+    from .fit import FitConfig
+    from .pipeline import RunConfig
+
+    out_dir, dest = Path(out_dir), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    cfg_path = out_dir / f"{name}.json"
+    fit = FitConfig(**RunConfig.from_json(cfg_path).fit) if cfg_path.exists() else FitConfig()
+    if not cfg_path.exists():
+        logger.info("%s: no %s, using the FitConfig defaults", name, cfg_path.name)
+    scenes = read_scene_table(
+        out_dir / f"{name}{SCENE_CATALOG_SUFFIX}", out_dir / f"{name}_fit_table.fits", ifilt
+    )
+    table, chk = check_table(scenes, FieldRule.from_config(fit))
+    wild = table[table["wild"]]
+    wild = wild[np.argsort(-np.asarray(wild["deviation"]), kind="stable")]
+    wild.remove_column("wild")
+    wild.write(dest / f"{name}_wild_scenes.csv", format="ascii.csv", overwrite=True)
+    replaced = bool(np.any(np.asarray(table["flag_astrom"]) == 2))
+    fig, _ = plot_field_check(table, save=dest / f"{name}_shift_check.png", title=name,
+                              replaced=replaced)
+    plt.close(fig)
+    logger.info(
+        "%s: %d scenes, %d trusted, %s, threshold %.2f px: %d wild, %d to replace "
+        "(largest deviation %.2f px); wrote %s_wild_scenes.csv and %s_shift_check.png to %s",
+        name, len(table), chk.n_trusted,
+        f"sigma {chk.sigma:.3f} px" if chk.has_field else "no field (zero reference)",
+        chk.threshold, len(wild), int(np.sum(wild["replace"])),
+        float(wild["deviation"].max()) if len(wild) else 0.0, name, name, dest,
+    )
+    return table
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -565,6 +642,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     p_diag.add_argument("-o", "--out-dir", default=None,
                         help="output directory (default: the run out_dir)")
 
+    p_astrom = sub.add_parser(
+        "astrometry",
+        help="check a finished run's scene shifts against the field of their "
+             "neighbors (no refit): wild-scene table and figure",
+    )
+    p_astrom.add_argument("path", help="run out_dir, a directory of out_dirs, or a run config json")
+    p_astrom.add_argument("--ifilt", type=int, default=1,
+                          help="fitted image index (default: 1)")
+    p_astrom.add_argument("-o", "--out-dir", default=None,
+                          help="output directory (default: each run's out_dir)")
+
     p_info = sub.add_parser("info", help="summarize a run's config, inputs, and products")
     p_info.add_argument("config", help="run config json (or <out_dir>)")
 
@@ -598,6 +686,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             write_default_config(args.out, force=args.force)
         except FileExistsError as exc:
             ap.error(str(exc))  # a clean message, not a traceback
+        return
+
+    if args.cmd == "astrometry":
+        runs = finished_runs(args.path)
+        if not runs:
+            ap.error(f"no *{SCENE_CATALOG_SUFFIX} at {args.path} or one level below")
+        for out_dir, name in runs:
+            astrometry_check(out_dir, name, Path(args.out_dir) if args.out_dir else out_dir,
+                             ifilt=args.ifilt)
         return
 
     if args.cmd == "info":

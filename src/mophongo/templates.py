@@ -1175,7 +1175,7 @@ class Templates:
     # static helpers
     # ------------------------------------------------------------
     @staticmethod
-    def apply_template_shifts(templates: Sequence[Template]) -> None:
+    def apply_template_shifts(templates: Sequence[Template], min_step: float = 1e-2) -> None:
         """Apply stored ``shift`` values to templates in-place.
 
         Parameters
@@ -1183,6 +1183,8 @@ class Templates:
         templates:
             Sequence of :class:`~mophongo.templates.Template` objects whose
             ``shift`` attribute encodes the ``(dx, dy)`` offset to apply.
+        min_step:
+            Skip a template whose offset is below this on both axes, in pixels.
         Sign convention:
         Let (dx, dy) be the image→template correction predicted by astrometry,
         i.e. “shift the image by (dx,dy) to match the template.”
@@ -1194,7 +1196,7 @@ class Templates:
             #                continue
 
             dx, dy = map(float, tmpl.to_shift)
-            if abs(dx) < 1e-2 and abs(dy) < 1e-2:
+            if abs(dx) < min_step and abs(dy) < min_step:
                 continue
 
             # Interpolate from the ORIGINAL template data with the accumulated

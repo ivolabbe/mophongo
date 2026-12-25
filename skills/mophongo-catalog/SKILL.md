@@ -74,7 +74,7 @@ point the `ozstar` site at another user's run tree, which the script only reads.
 
 | bit | constant | set where |
 |---|---|---|
-| 1 | `FLAG_ASTROMETRY` | the source's scene astrometry is flagged (`flag_astrom_1 != 0`): not converged, or no shift fitted (no anchors, or a saturated group with `fit.astrom_saturated_shift` `false`) |
+| 1 | `FLAG_ASTROMETRY` | the source's scene astrometry is flagged (`flag_astrom_1 != 0`): not converged, or no shift fitted (no anchors, or a saturated group with `fit.astrom_saturated_shift` `false`), or the shift taken from the neighboring scenes (`fit.astrom_field_check`) |
 | 2 | `FLAG_SATURATED` | the fit table's `FLAG_SATURATED_TMPL` is set |
 | 4 | `FLAG_NO_COUNTERPART` | S/N > 5 in the band while the catalog's F444W S/N < 5 |
 | 8 | `FLAG_NO_REFERENCE` | S/N > 5 in the band and the catalog has no F444W measurement |

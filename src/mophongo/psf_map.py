@@ -322,6 +322,13 @@ class PSFRegionMap:
         if os.path.exists(psfs_file):
             # __post_init__ narrows this to float32; see the note there
             psfs = fits.getdata(psfs_file)
+            n_keys = int(regions_gdf["psf_key"].max()) + 1
+            if psfs.ndim != 3 or len(psfs) != n_keys:
+                raise ValueError(
+                    f"{psfs_file} has shape {psfs.shape}, but {geojson_path} needs {n_keys} stamps "
+                    "(one per psf_key): the two files do not belong together. A run rebuilds them when "
+                    "both are removed; a script must drizzle one stamp at each region of this map"
+                )
         else:
             logging.warning(f"No PSFs found for {geojson_path}, using None.")
 
@@ -1302,10 +1309,11 @@ class PSFRegionMap:
                 f"to_file: {filename} would be overwritten by the stamp cube "
                 f"{sidecar.name}; give the region file another extension"
             )
-        regions.to_file(filename, driver=driver)
-        # Save PSFs if present
+        # The stamps first: a job stopped between the two files must not leave the
+        # provenance columns of the regions beside the stamps of an older map.
         if self.psfs is not None:
             fits.writeto(str(sidecar), self.psfs, overwrite=True)
+        regions.to_file(filename, driver=driver)
 
 
 # ────────────────────────────────────────────────────────────────────

@@ -82,3 +82,29 @@ def test_halo_scale_ignores_the_pedestal_of_the_core():
     core = halo[80:121, 80:121] + 2e-5
     blended = blend_psf(core, halo, Rcore_px=15, Rnorm_px=15, subtract_bg=True)
     np.testing.assert_allclose(blended[100, 130:180], halo[100, 130:180], rtol=2e-3)     # was 1.04 x
+
+
+def _map(n: int) -> PSFRegionMap:
+    geoms = [box(i * 20 * ARCSEC, 0, (i + 1) * 20 * ARCSEC, 20 * ARCSEC) for i in range(n)]
+    regions = gpd.GeoDataFrame({"psf_key": range(n)}, geometry=geoms, crs="EPSG:4326")
+    return PSFRegionMap(regions=regions, psfs=np.ones((n, 5, 5), np.float32), name="m")
+
+
+@pytest.mark.parametrize("planes", [1, 3])
+def test_a_stamp_cube_of_another_map_is_refused(tmp_path, planes):
+    """A cube with more or fewer planes than keys was read by index (F063)."""
+    _map(2).to_file(tmp_path / "m.geojson")
+    fits.writeto(tmp_path / "m.fits", np.ones((planes, 5, 5), np.float32), overwrite=True)
+    with pytest.raises(ValueError, match="do not belong together"):
+        PSFRegionMap.from_geojson(tmp_path / "m.geojson")
+
+
+def test_stamps_are_written_before_the_regions(tmp_path, monkeypatch):
+    """A job stopped while writing leaves no regions with new provenance beside old stamps (F063)."""
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fits, "writeto", stop)
+    with pytest.raises(KeyboardInterrupt):
+        _map(2).to_file(tmp_path / "m.geojson")
+    assert not (tmp_path / "m.geojson").exists()

@@ -1,7 +1,9 @@
 import numpy as np
+import pytest
 from astropy.nddata import block_reduce
+from scipy.ndimage import shift as nd_shift
 
-from mophongo.templates import Template, Templates
+from mophongo.templates import Template, Templates, _shift_stamp
 from mophongo.utils import fftconvolve
 
 
@@ -415,3 +417,13 @@ def test_convolve_templates_keeps_preconvolution_footprint():
     # the truncated sum is kept as-is: no renormalisation hides the boundary
     np.testing.assert_allclose(float(conv.data.sum()), float(expected.sum()), rtol=1e-6)
     np.testing.assert_allclose(conv.data, expected, rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("shape", [(1, 4), (2, 3), (12, 9), (61, 100)])
+@pytest.mark.parametrize("shift", [(0.0, 0.0), (0.3, -0.7), (1.0, -2.0), (2.5, 3.5), (-40.2, 11.1)])
+def test_shift_stamp_equals_scipy_shift(shape, shift):
+    """One matrix per axis gives the cubic shift of scipy, up to the edges."""
+    stamp = np.random.default_rng(8).normal(size=shape)
+    expected = nd_shift(stamp, shift[::-1], order=3, mode="constant", cval=0.0)
+    np.testing.assert_allclose(_shift_stamp(stamp, shift), expected, rtol=0, atol=1e-13)
+    assert _shift_stamp(stamp.astype(np.float32), shift).dtype == np.float32

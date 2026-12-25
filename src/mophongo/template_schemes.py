@@ -53,7 +53,7 @@ from dataclasses import dataclass
 import logging
 
 import numpy as np
-from scipy.ndimage import find_objects, map_coordinates
+from scipy.ndimage import find_objects, map_coordinates, spline_filter
 from scipy.signal import fftconvolve
 
 logger = logging.getLogger(__name__)
@@ -364,6 +364,31 @@ def representative_psf(psf, ee_fraction: float = 0.95) -> np.ndarray:
     return max(arrays, key=lambda p: psf_ee_radius_pix(p, ee_fraction))
 
 
+def _cubic_rows(coef: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    """Cubic-spline values at the row positions ``pos``; ``coef`` has 2 extra rows on each side."""
+    last = coef.shape[0] - 5
+    j = np.clip(np.floor(pos), 0, last).astype(int)
+    t = (pos - j)[:, None]
+    u = 1.0 - t
+    out = coef[j + 1] * (u**3 / 6.0)
+    out += coef[j + 2] * (2.0 / 3.0 - t * t * (1.0 + u) / 2.0)
+    out += coef[j + 3] * (2.0 / 3.0 - u * u * (1.0 + t) / 2.0)
+    out += coef[j + 4] * (t**3 / 6.0)
+    out[(pos < 0) | (pos > last)] = 0.0
+    return out
+
+
+def cubic_resample(arr: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Cubic-spline values of ``arr`` on the grid of rows ``y`` and columns ``x``, zero outside.
+
+    Equals ``scipy.ndimage.map_coordinates(..., order=3, mode="constant")`` to
+    rounding. On a regular grid the interpolation splits into rows and then
+    columns, 4 terms each, where scipy sums 16 terms per pixel.
+    """
+    coef = np.pad(spline_filter(arr, order=3, output=np.float64, mode="mirror"), 2, mode="reflect")
+    return np.ascontiguousarray(_cubic_rows(_cubic_rows(coef, y).T, x).T)
+
+
 def sample_psf_on_stamp(
     psf: np.ndarray,
     shape: tuple[int, int],
@@ -387,10 +412,13 @@ def sample_psf_on_stamp(
     if total <= 0:
         raise ValueError("PSF must have a positive finite sum")
     ny, nx = int(shape[0]), int(shape[1])
-    yy, xx = np.mgrid[0:ny, 0:nx]
     pcy = (arr.shape[0] - 1) / 2.0
     pcx = (arr.shape[1] - 1) / 2.0
-    coords = np.array([pcy + (yy - center[1]), pcx + (xx - center[0])])
+    y = pcy + (np.arange(ny) - center[1])
+    x = pcx + (np.arange(nx) - center[0])
+    if order == 3:
+        return cubic_resample(arr / total, y, x)
+    coords = np.array(np.meshgrid(y, x, indexing="ij"))
     return map_coordinates(arr / total, coords, order=order, mode="constant", cval=0.0)
 
 

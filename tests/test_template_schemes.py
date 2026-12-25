@@ -701,3 +701,17 @@ def test_psf_wings_norm_after_zeroing_counts_wing_light_once():
         np.testing.assert_allclose(on[col], off[col] * ee_tmpl, rtol=1e-5)
     assert np.all(np.isfinite(off["ap_flux_est3_1"]))
     np.testing.assert_allclose(on["ap_flux_est3_1"], off["ap_flux_est3_1"], rtol=1e-5)
+
+
+@pytest.mark.parametrize("shape", [(40, 40), (31, 56)])
+def test_cubic_resample_equals_scipy(shape):
+    """Rows, then columns: the values of ``map_coordinates``, edges included."""
+    from scipy.ndimage import map_coordinates
+
+    rng = np.random.default_rng(5)
+    arr = rng.normal(size=shape)
+    y, x = np.arange(-3, 45) + 0.37, np.arange(-2, 60) - 0.81  # past the edges on all sides
+    want = map_coordinates(arr, np.meshgrid(y, x, indexing="ij"), order=3, mode="constant")
+    got = schemes.cubic_resample(arr, y, x)
+    assert np.array_equal(got == 0, want == 0)
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-14)

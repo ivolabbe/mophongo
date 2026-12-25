@@ -53,6 +53,8 @@ photoz.dz_stats(z_new, z_ref)                   # n, median, p95, above_0.02, ab
 
 - `MIRI_FILTERS`: band to `FILTER.RES.latest` number, `f560w` 395 through `f2550w` 403.
 - `with_bands` gives a band the setup already fits the new zeropoint and keeps its filter.
+  It also sets `NOT_OBS_THRESHOLD` to -1e9: eazy leaves out every flux below that value, and the
+  release's -90 drops real, noisy MIRI fluxes in units of 10 nJy.
 - `run` links the eazy-photoz inputs, writes the setup (`RUN_KEYS`: `CATALOG_FILE`,
   `CATALOG_FORMAT`, `MAIN_OUTPUT_FILE`, `OUTPUT_DIRECTORY`, `FILTERS_RES` are set; every
   other parameter is the release's), fills masked fluxes with -99, applies the setup's

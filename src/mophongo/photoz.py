@@ -31,6 +31,9 @@ from astropy.table import MaskedColumn, Table
 
 logger = logging.getLogger(__name__)
 
+#: ``NOT_OBS_THRESHOLD`` of a run with MIRI bands: below any real flux, so no measured flux is left out.
+NOT_OBS_THRESHOLD = "-1e9"
+
 #: MIRI imaging filters: band -> number in eazy-photoz ``FILTER.RES.latest``.
 MIRI_FILTERS: dict[str, int] = {
     "f560w": 395, "f770w": 396, "f1000w": 397, "f1130w": 398, "f1280w": 399,
@@ -102,12 +105,16 @@ class EazySetup:
         """The setup with ``f_<band>``/``e_<band>`` of ``bands`` fitted, at ``zeropoint``.
 
         A band the setup already fits keeps its filter and takes the new zeropoint.
+        ``NOT_OBS_THRESHOLD`` becomes :data:`NOT_OBS_THRESHOLD`: eazy leaves out every
+        flux below it, and the release's -90 drops real, noisy MIRI fluxes in units of
+        10 nJy. A missing flux must be NaN or masked, or have an error <= 0.
         """
         translate, zps = dict(self.translate), dict(self.zeropoints)
         for band, number in bands.items():
             translate[f"f_{band}"], translate[f"e_{band}"] = f"F{number}", f"E{number}"
             zps[int(number)] = float(zeropoint)
-        return replace(self, translate=translate, zeropoints=zps)
+        params = {**self.params, "NOT_OBS_THRESHOLD": NOT_OBS_THRESHOLD}
+        return replace(self, params=params, translate=translate, zeropoints=zps)
 
     def write(self, directory: Path, stem: str, catalog: Path) -> tuple[Path, Path, Path]:
         """Writes ``<stem>.zphot.{param,translate,zeropoint}`` for a run on ``catalog``.

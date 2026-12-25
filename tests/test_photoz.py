@@ -62,6 +62,15 @@ def test_with_bands_adds_flux_and_error_at_the_given_zeropoint(release: Path) ->
     assert "f_f770w" not in setup.translate     # the original is unchanged
 
 
+def test_with_bands_keeps_noisy_negative_fluxes(release: Path) -> None:
+    """eazy leaves out fluxes below NOT_OBS_THRESHOLD; -90 drops real MIRI fluxes in 10 nJy."""
+    param = release / "run.zphot.param"
+    param.write_text(param.read_text() + "NOT_OBS_THRESHOLD   -90.0\n")
+    setup = photoz.EazySetup.from_dir(release)
+    assert float(setup.with_bands({"f2550w": 403}).params["NOT_OBS_THRESHOLD"]) < -1e6
+    assert setup.params["NOT_OBS_THRESHOLD"] == "-90.0"  # the release's own run is reproduced as it was
+
+
 def test_write_keeps_the_release_and_sets_the_run(release: Path, tmp_path: Path) -> None:
     setup = photoz.EazySetup.from_dir(release).with_bands({"f770w": 396})
     out = tmp_path / "run"

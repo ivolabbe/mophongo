@@ -29,6 +29,7 @@ from scipy import ndimage
 from scipy.sparse.linalg import splu
 from scipy.spatial import Delaunay, QhullError, cKDTree
 
+from .scene_fitter import build_normal
 from .templates import Template
 
 logger = logging.getLogger(__name__)
@@ -117,9 +118,25 @@ def template_block_sums(templates: Sequence[Template], weight: np.ndarray, block
     )
 
 
+def _normal_without(
+    cut: np.ndarray, templates: Sequence[Template], image: np.ndarray, weight: np.ndarray,
+    normal: tuple[sp.spmatrix, np.ndarray], tw: sp.csr_matrix, block: int,
+) -> tuple[sp.spmatrix, np.ndarray]:
+    """``normal`` without the pixels of the blocks in ``cut`` (2-D mask); ``tw`` finds the templates there."""
+    touch = np.flatnonzero(tw[:, np.flatnonzero(cut)].getnnz(axis=1))
+    if touch.size == 0:
+        return normal
+    w = np.zeros(weight.shape, weight.dtype)  # only the pages of these blocks are ever touched
+    for y, x in np.argwhere(cut) * block:
+        w[y: y + block, x: x + block] = weight[y: y + block, x: x + block]
+    a, b, _ = build_normal([templates[i] for i in touch], image, w)
+    pick = sp.csr_matrix((np.ones(touch.size), (touch, np.arange(touch.size))), shape=(len(templates), touch.size))
+    return normal[0] - pick @ a @ pick.T, normal[1] - pick @ b
+
+
 def solve_levels(
     ata: sp.spmatrix, atb: np.ndarray, tw: sp.csr_matrix, dw: np.ndarray, w: np.ndarray,
-    group: np.ndarray, n_group: int,
+    group: np.ndarray, n_group: int, ridge: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Solve the sky levels with all fluxes free and unconstrained.
 
@@ -127,14 +144,16 @@ def solve_levels(
         ata, atb: normal matrix and right-hand side of the fluxes, all scenes together.
         tw: weighted template sums, templates x blocks (:func:`template_block_sums`).
         dw, w: weighted image sum and weight sum per block, 2-D.
-        group: group index per block, 2-D; -1 where the block may not be used.
+        group: group index per block, 2-D; -1 where the block may not be used (``ata`` and
+            ``atb`` must not hold its pixels: :func:`_normal_without`).
         n_group: number of groups.
+        ridge: added to the diagonal of ``ata``, for templates without data in the blocks that remain.
 
     Returns:
         ``(level, err, used)``: level per group (the median of the others where no block is
         left), its error (NaN there), and the 2-D mask of the blocks used.
     """
-    a = (ata + 1e-6 * np.median(ata.diagonal()) * sp.eye(ata.shape[0])).tocsc()
+    a = (ata + ridge * sp.eye(ata.shape[0])).tocsc()
     flat, d_, w_ = group.ravel(), dw.ravel(), w.ravel()
     allowed = flat >= 0
     used, level = allowed.copy(), np.zeros(n_group)
@@ -181,9 +200,13 @@ def fit_group_sky(
 ) -> tuple[GroupSky, np.ndarray]:
     """Fit one sky level per scene, together with all template fluxes.
 
-    A block belongs to the scene of its nearest template. Only blocks inside the convex
-    hull of the templates count: outside it (the margin of a trial patch) sources have no
-    template and their light would be taken for sky.
+    A block belongs to the scene of its nearest template. Sources outside the convex hull
+    of the templates (in the margin of a trial patch) have no template. The blocks there and
+    the blocks next to them, at the edge of the hull, are left out of the solve, for the
+    templates too. Where the image is confused, a sky level and a constant added to all
+    fluxes are almost the same model, and light without a template there would choose
+    between the two. Where the templates enclose no center of a block (a few sources close
+    together, a narrow strip), all blocks are used.
 
     Args:
         templates, labels: the convolved templates and the scene id of each.
@@ -205,10 +228,26 @@ def fit_group_sky(
     nearest[by, bx] = index[cKDTree(xy).query(centers)[1]]
     group = nearest.copy()
     try:
-        group[by, bx] = np.where(Delaunay(xy).find_simplex(centers) >= 0, nearest[by, bx], -1)
+        inside = Delaunay(xy).find_simplex(centers) >= 0
     except (QhullError, ValueError):
-        logger.info("sky per scene: %d template(s) enclose no area, all blocks used", len(xy))
-    level, err, used = solve_levels(normal[0], normal[1], tw, dw, w, group, ids.size)
+        inside = np.zeros(len(centers), bool)
+    if inside.any():
+        group[by, bx] = np.where(inside, nearest[by, bx], -1)
+    else:
+        logger.warning(
+            "sky per scene: %d template(s) enclose no center of a sky block, all blocks used; "
+            "light of sources without a template counts as sky", len(xy),
+        )
+    cut = (w > 0) & (group < 0)
+    edge = ndimage.binary_dilation(cut, np.ones((3, 3))) & (w > 0)
+    if np.any(group[~edge] >= 0):
+        cut = edge
+    else:
+        logger.warning("sky per scene: no block away from the edge of the templates; the sky is less certain")
+    group[cut] = -1
+    ata, atb = _normal_without(cut, templates, image, weight, normal, tw, block)
+    ridge = 1e-6 * np.median(normal[0].diagonal())
+    level, err, used = solve_levels(ata, atb, tw, dw, w, group, ids.size, ridge)
     sky = GroupSky(
         ids=ids, level=level, err=err, n_blocks=np.bincount(group[used], minlength=ids.size),
         left_out=1.0 - used.sum() / max((group >= 0).sum(), 1),

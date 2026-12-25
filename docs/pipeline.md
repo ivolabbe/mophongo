@@ -954,8 +954,12 @@ Scenes:
   the maker of the mosaic, leaves every flux too low by the same amount (2 to
   3 uJy in unWISE W1 and W2, 0.27 uJy in IRAC1, 0.003 uJy in MIRI F770W).
   Blocks of 8 x 8 native pixels whose residual is off by more than 4 sigma are
-  left out (halos of bright stars, sources without a template). Levels and
-  errors per scene, in image units per native pixel, are in the scene catalog
+  left out (halos of bright stars, sources without a template). So are the blocks
+  outside the convex hull of the templates and those next to them, where sources
+  have no template (the margin of a trial patch). If the templates enclose no
+  block center (a few sources close together, a narrow strip), all blocks are
+  used, with a warning: light of sources around them then counts as sky.
+  Levels and errors per scene, in image units per native pixel, are in the scene catalog
   (`sky`, `sky_err`), the map in `<name>_sky.fits`. A finished fit without
   that file is restored with the background map.
 

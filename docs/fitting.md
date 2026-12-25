@@ -345,7 +345,10 @@ T_i(\mathbf{r} - \boldsymbol{\delta}) \approx
 T_i - \delta x\,\partial_x T_i - \delta y\,\partial_y T_i ,
 $$
 
-with gradients from `np.gradient` of the template stamp. The shift field is a
+with gradients from `np.gradient` of the template stamp
+({meth}`mophongo.templates.Template.gradients`). On the upsample path that is
+the shifted stamp from before the block projection, and the gradients are then
+averaged over the native-pixel blocks like the template. The shift field is a
 Chebyshev polynomial over scene coordinates scaled to roughly $[-1, 1]$:
 $\delta x(x,y) = \sum_k \beta^x_k\,\phi_k(u,v)$ and likewise for $\delta y$,
 where $\phi_k$ are the 2-D Chebyshev cross terms
@@ -422,7 +425,9 @@ $+\boldsymbol{\delta}$ — so with `apply_shifts=True`
 {func}`mophongo.templates.Templates.apply_template_shifts` resamples each
 template by $(+dx, +dy)$ onto the image, always interpolating from the
 original unshifted stamp with the accumulated total shift so repeated passes
-do not accumulate interpolation smoothing. The accumulated offset is tracked
+do not accumulate interpolation smoothing. On the upsample path the shift is
+applied to the convolved stamp from before the block projection, and the result
+is projected onto the native-pixel blocks again. The accumulated offset is tracked
 on `tmpl.shifted` and `FLAG_SHIFTED` is set. Passes whose increment is below
 0.01 pixel in both axes are skipped.
 
@@ -440,9 +445,16 @@ tolerance it cannot start moving again and it leaves the pass list; the
 remaining passes iterate only the scenes still moving. Each scene records what
 happened in `Scene.astrom_step` (its last increment), `Scene.astrom_niter`
 (passes used) and `Scene.astrom_converged`. Scenes still above tolerance when
-the budget runs out hold their last iterate rather than a converged solution,
-and the run logs a warning naming the worst of them — usually crowded scenes,
-or ones whose bright anchors are marginally sampled.
+the budget runs out fall back to zero shift: their templates are returned to
+the catalog positions before the closing flux-only solve, and they keep
+`flag_astrom` `1`. Their last iterate can be far off (in the Abell 2744
+full-field fits of 2026-12-07, 4 to 14 fit pixels and once 41, where converged
+scenes with five or more anchors sit at a median below one pixel), so the
+catalog position is the safer basis for their fluxes. The run logs a warning
+naming the worst of them: usually crowded scenes, or ones whose bright anchors
+are marginally sampled.
+`Scene.shifts` and `sigma_shift` of such a scene still describe its last
+pass, as a record of what was rejected.
 
 A verdict is only recorded where a shift was actually fitted.
 `astrom_converged` stays `None` — and `flag_astrom` `-1` — for a flux-only

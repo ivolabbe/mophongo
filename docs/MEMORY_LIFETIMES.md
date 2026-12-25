@@ -64,7 +64,7 @@ reason (`utils.py:44-54`).
 | `res` | 3.5 | **memmap over `f_residual`** | `_allocate_residual` | `write_outputs` | flushed; stays mapped |
 | hi-res template set | ~6 | anon | `_prepare_hi_templates` | `write_stamps` | no |
 | convolved template set | ~6 | anon | `_convolved_templates` | `write_stamps` | no |
-| `_data_unshifted` | ~6 | anon | astrometric passes | last shift applied | yes, in `run` |
+| `_data_unshifted` | ~6 | anon | block projection (`k = 1`: astrometric passes) | last shift applied | yes, in `run` |
 | model image | 3.5 | anon, cached | `_ModelImages` | diagnostics only | no |
 
 ## 3. What the weight-map names actually are

@@ -27,7 +27,13 @@ from scipy.ndimage import shift as nd_shift
 
 from mophongo.astrometry import AstroCorrect, cheb_basis
 from mophongo.fit import FitConfig
-from mophongo.scene import assemble_scene_system_AB, make_scene_basis
+from mophongo.scene import (
+    Scene,
+    _bbox_union,
+    assemble_scene_system_AB,
+    make_scene_basis,
+    measure_anchor_shifts,
+)
 from mophongo.scene_fitter import SceneFitter, build_normal
 from mophongo.templates import Template
 
@@ -466,3 +472,66 @@ def test_shift_scatter_measures_a_real_gradient():
     offsets = np.array([[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]])
     scene.templates = [SimpleNamespace(shifted=o + 5.0) for o in offsets]
     assert np.isclose(scene.shift_scatter(), 1.0)
+
+
+# ---------------------------------------------------------------------------
+# block-replicated templates (the upsample path)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("k", [2, 3, 6])
+def test_shift_on_native_pixel_blocks_is_recovered(k):
+    """The fitted shift and its error are right when image pixels are k x k blocks.
+
+    Four sources (Gaussian, FWHM 2.7 native pixels) sit 0.4 and -0.25 native
+    pixels off in the image. One pass must take out the damped offset, the
+    default number of passes the whole of it, and the reported error must be
+    that of the exact derivative of the native-pixel image.
+    """
+    n, h, sigma = 40 * k, 9 * k, 2.7 * k / 2.3548
+    pos = [(10.3 * k, 10.1 * k), (30.2 * k, 9.7 * k), (9.6 * k, 29.8 * k), (30.4 * k, 30.3 * k)]
+    flux = [100.0, 150.0, 200.0, 300.0]
+    rms = 0.5  # noise per native pixel
+
+    def on_grid(x, y):
+        i = np.arange(n)
+        g = np.outer(np.exp(-0.5 * ((i - y) / sigma) ** 2), np.exp(-0.5 * ((i - x) / sigma) ** 2))
+        return g / (2 * np.pi * sigma**2)
+
+    def native(dx, dy):
+        img = sum(f * on_grid(x + dx, y + dy) for (x, y), f in zip(pos, flux))
+        return img.reshape(n // k, k, n // k, k).sum(axis=(1, 3))
+
+    true = np.array([0.4, -0.25]) * k
+    image = np.repeat(np.repeat(native(*true), k, axis=0), k, axis=1) / k**2
+    weights = np.full((n, n), k**2 / rms**2)
+    templates = [
+        Template(on_grid(x, y), (x, y), (2 * h, 2 * h), label=i + 1).project_to_block_replicated_grid(k)
+        for i, (x, y) in enumerate(pos)
+    ]
+
+    # the shift each source implies on its own, as the robust weighting reads it
+    model = np.zeros((n, n))
+    for tmpl, f in zip(templates, flux):
+        model[tmpl.slices_original] += f * tmpl.data[tmpl.slices_cutout]
+    implied, _info, _chi2 = measure_anchor_shifts(
+        templates, image - model, weights, (0, 0), range(4), np.array(flux)
+    )
+    assert implied == pytest.approx(np.tile(true, (4, 1)), rel=0.15)
+
+    cfg = FitConfig(astrom_leverage_cap=None)  # the cap lowers the information on purpose
+    scene = Scene(id=1, templates=templates, fitter=SceneFitter(), bbox=_bbox_union(templates))
+    scene.set_band(image, weights, config=cfg)
+
+    scene.solve(config=cfg, apply_shifts=True)
+    first = np.array(templates[0].shifted)
+    assert first == pytest.approx(cfg.astrom_damping * true, rel=0.1)
+    eps = 1e-2
+    fisher_x = np.sum(((native(eps, 0) - native(-eps, 0)) / (2 * eps)) ** 2) / rms**2
+    assert np.sqrt(scene.shift_cov[0, 0]) == pytest.approx(fisher_x**-0.5, rel=0.1)
+
+    for _ in range(cfg.fit_astrometry_niter - 1):
+        scene.solve(config=cfg, apply_shifts=True)
+    for tmpl, f in zip(templates, flux):
+        assert tmpl.shifted == pytest.approx(true, abs=0.01 * k)
+        assert tmpl.flux == pytest.approx(f, rel=0.005)

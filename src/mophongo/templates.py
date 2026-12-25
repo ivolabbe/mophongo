@@ -130,6 +130,20 @@ def _block_replicate(arr: np.ndarray, fact: int, conserve_sum: bool = True) -> n
     return np.kron(a, tile)
 
 
+def _project_blocks(arr: np.ndarray, fact: int) -> np.ndarray:
+    """Mean over ``fact x fact`` blocks, on the input grid (shape divisible by ``fact``)."""
+    native = block_reduce(arr, fact, func=np.sum)
+    return np.repeat(np.repeat(native, fact, axis=0), fact, axis=1) / float(fact * fact)
+
+
+def _shift_stamp(arr: np.ndarray, shift_xy: Sequence[float]) -> np.ndarray:
+    """Cubic-spline shift by ``(dx, dy)`` pixels, zero outside the stamp."""
+    from scipy.ndimage import shift as nd_shift
+
+    dx, dy = shift_xy
+    return nd_shift(arr, (dy, dx), order=3, mode="constant", cval=0.0, prefilter=True)
+
+
 def _is_identity_kernel(kernel: np.ndarray | None) -> bool:
     """Return True for a centered delta-function convolution kernel."""
     if kernel is None:
@@ -443,6 +457,10 @@ class Template(Cutout2D):
     #: covered pixels only and is a lower limit on the segment's light.
     FLAG_NO_COVERAGE = 0x400
 
+    #: Size of a native pixel in template pixels when ``data`` is block-replicated
+    #: (:meth:`project_to_block_replicated_grid`), else 1.
+    _block_factor: int = 1
+
     def __init__(
         self,
         data: np.ndarray,
@@ -705,6 +723,29 @@ class Template(Cutout2D):
 
         return new_template
 
+    def gradients(self) -> tuple[np.ndarray, np.ndarray]:
+        """Derivatives ``(d/dx, d/dy)`` of ``data`` for a move of the source.
+
+        For a template on native-pixel blocks these are the block means of the
+        gradient of the shifted stamp from before the projection. The gradient
+        of the block-replicated pixels themselves is zero inside a block and
+        steep at its edges: its square sum is about ``factor / 2`` too high.
+        """
+        f = self._block_factor
+        if f == 1:
+            gy, gx = np.gradient(self.data.astype(float))
+            return gx, gy
+        if "_data_unshifted" not in self.__dict__:
+            raise RuntimeError(
+                f"the pre-shift pixels of template {self.id} were released; "
+                "rebuild the template before fitting a shift"
+            )
+        stamp = self._data_unshifted
+        if np.any(self.shifted):
+            stamp = _shift_stamp(stamp, self.shifted)
+        gy, gx = np.gradient(stamp.astype(float))
+        return _project_blocks(gx, f), _project_blocks(gy, f)
+
     # ------------------------------------------------------------------
     # centred, even-padding convolution
     # ------------------------------------------------------------------
@@ -896,6 +937,10 @@ class Template(Cutout2D):
         residual depends on the source phase inside the native pixel.  This
         method integrates the template over global native-pixel blocks and
         then replicates those block sums back to the high-resolution grid.
+
+        The result keeps the pixels from before the projection, because
+        :meth:`Templates.apply_template_shifts` must move those and project
+        again: block-replicated pixels cannot be moved by part of a block.
         """
         f = int(factor)
         if f < 1:
@@ -922,8 +967,7 @@ class Template(Cutout2D):
         px = x0 - ax0
         padded[py : py + h, px : px + w] = self.data
 
-        native = block_reduce(padded, f, func=np.sum)
-        projected = np.repeat(np.repeat(native, f, axis=0), f, axis=1) / float(f * f)
+        projected = _project_blocks(padded, f)
         if preserve_dtype:
             projected = projected.astype(self.data.dtype, copy=False)
 
@@ -941,6 +985,8 @@ class Template(Cutout2D):
             copy=False,
         )
         out.data = projected
+        out._data_unshifted = padded
+        out._block_factor = f
         out.input_position_original = self.input_position_original
         out.position_original = self.position_original
         true_origin_x, true_origin_y = map(int, out._origin_original_true)
@@ -1143,8 +1189,6 @@ class Templates:
         When applied to template, we must shift the template by (-dx,-dy).
         And scipy.ndimage.shift takes shifts in (axis0, axis1) = (y, x) order.
         """
-        from scipy.ndimage import shift as nd_shift
-
         for tmpl in templates:
             #            if not tmpl.is_dirty:  # skip if shift was already applied
             #                continue
@@ -1158,18 +1202,19 @@ class Templates:
             # spline smoothing once per iteration; scenes that need several
             # astrometric passes then fit progressively blurred templates,
             # which biases the linearized shift estimator and stalls
-            # convergence short of the true offset.
+            # convergence short of the true offset. For a template on native-pixel
+            # blocks the original is the stamp from before the projection: the
+            # source moves under the native pixels, so shift first, then project.
             base = getattr(tmpl, "_data_unshifted", None)
             if base is None:
-                if tmpl.flag & Template.FLAG_SHIFTED:
+                if tmpl.flag & Template.FLAG_SHIFTED or tmpl._block_factor > 1:
                     # the pre-shift pixels were released after the solve (see
                     # Pipeline.run); shifting from tmpl.data would resample
                     # already-resampled data, the exact failure this cache
                     # exists to prevent
                     raise RuntimeError(
-                        f"template {tmpl.id} has already been shifted and its "
-                        "pre-shift pixels were released; rebuild the template "
-                        "before shifting it again"
+                        f"the pre-shift pixels of template {tmpl.id} were "
+                        "released; rebuild the template before shifting it"
                     )
                 # no copy: tmpl.data is rebound to the shifted array below, so
                 # this reference is what keeps the original alive
@@ -1179,14 +1224,9 @@ class Templates:
             total_dy = float(tmpl.shifted[1]) + dy
             # sign convention: the template is resampled by +(dx, dy), moving
             # its light in the same direction as the measured offset
-            tmpl.data = nd_shift(
-                tmpl._data_unshifted,
-                (total_dy, total_dx),
-                order=3,
-                mode="constant",
-                cval=0.0,
-                prefilter=True,
-            )
+            tmpl.data = _shift_stamp(tmpl._data_unshifted, (total_dx, total_dy))
+            if tmpl._block_factor > 1:
+                tmpl.data = _project_blocks(tmpl.data, tmpl._block_factor)
             tmpl.shifted[:] = [total_dx, total_dy]
             tmpl.to_shift[:] = 0.0
             tmpl.flag |= Template.FLAG_SHIFTED  # mark as shifted

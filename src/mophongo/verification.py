@@ -319,6 +319,7 @@ def build_realistic_two_detector_mock(
     miri_detector: Sequence[str] = DEFAULT_MIRI_DETECTOR,
     f770w_position_shift_xy: tuple[float, float] | None = None,
     psf_gaussian_fwhm_arcsec: float | dict[str, float] | None = None,
+    flux_ratio: dict[str, float] | None = None,
 ) -> tuple[Any, dict[str, dict[str, Any]], dict[str, Any], dict[str, Any], Table]:
     """Build the standard two-detector F444W/F770W realistic verification mock.
 
@@ -347,6 +348,10 @@ def build_realistic_two_detector_mock(
         pass ``0.0`` or ``{}`` to disable. Model-PSF chains fitting this mock
         (and real-data drivers such as ``examples/run_770.py``) must apply the
         same broadening before kernel construction.
+    flux_ratio
+        F444W flux as a fraction of the F770W flux, e.g. ``{"f444w": 0.05}``
+        for faint templates (``MockMosaic.inject_point_sources``). ``None``
+        paints the same flux in both bands.
     """
 
     from mophongo.mock_mosaic import MockMosaic
@@ -415,6 +420,7 @@ def build_realistic_two_detector_mock(
         sample_filters=("f444w", "f770w"),
         filter_position_offsets_pix=filter_position_offsets,
         seed=seed,
+        flux_ratio=flux_ratio,
     )
     truth.write(out_dir / "mock_truth.ecsv", format="ascii.ecsv", overwrite=True)
     mock.plot(save=out_dir / "mock_mosaic.png", dpi=180)
@@ -731,7 +737,7 @@ def build_source_recovery_table(
     fit_table: Table,
     truth: Table,
     *,
-    true_flux_col: str,
+    true_flux_col: str | dict[int, str],
     fitted_indices: Iterable[int],
     snr_col: str | None = None,
     sigma_col: str | None = "source_sigma_pix",
@@ -743,15 +749,25 @@ def build_source_recovery_table(
     ``flux_<i>`` is preserved as ``flux_<i>_model``.  ``flux_<i>_total`` is read
     from the pipeline catalog when present, otherwise computed from
     ``throughput_<i>``.
+
+    ``true_flux_col`` names the truth column of the total flux, as one name for
+    all fitted images or as ``{fitted index: name}``. ``flux_true_<i>`` is the
+    truth of image ``i``; ``flux_true`` is that of the last fitted image.
     """
 
     truth_by_id = _truth_lookup(truth)
     ids = np.asarray(fit_table["id"], dtype=int)
-    flux_true = np.array([float(truth_by_id[int(i)][true_flux_col]) for i in ids])
+    fitted_indices = list(fitted_indices)
+    if isinstance(true_flux_col, str):
+        true_flux_col = {idx: true_flux_col for idx in fitted_indices}
+    true_by_index = {
+        idx: np.array([float(truth_by_id[int(i)][true_flux_col[idx]]) for i in ids])
+        for idx in fitted_indices
+    }
 
     out = Table()
     out["id"] = ids
-    out["flux_true"] = flux_true
+    out["flux_true"] = true_by_index[fitted_indices[-1]]
     if snr_col is not None and snr_col in truth.colnames:
         out[snr_col] = np.array([float(truth_by_id[int(i)][snr_col]) for i in ids])
     if sigma_col is not None and sigma_col in truth.colnames:
@@ -767,6 +783,7 @@ def build_source_recovery_table(
             out[name] = fit_table[name]
 
     for idx in fitted_indices:
+        flux_true = true_by_index[idx]
         flux_model = np.asarray(fit_table[f"flux_{idx}"], dtype=float)
         err_model = np.asarray(fit_table[f"err_{idx}"], dtype=float)
         err_pred_model = np.asarray(fit_table[f"err_pred_{idx}"], dtype=float)
@@ -792,6 +809,7 @@ def build_source_recovery_table(
             else err_pred_model / throughput
         )
 
+        out[f"flux_true_{idx}"] = flux_true
         out[f"throughput_{idx}"] = throughput
         out[f"flux_{idx}_model"] = flux_model
         out[f"err_{idx}_model"] = err_model
@@ -1172,7 +1190,7 @@ def run_pipeline_extension_scenario(
     source_table = build_source_recovery_table(
         table,
         truth,
-        true_flux_col="flux_f770w",
+        true_flux_col={1: "flux_f444w", 2: "flux_f770w"},
         fitted_indices=(1, 2),
         snr_col="snr_f770w",
         template_extension=scenario,
@@ -1273,7 +1291,7 @@ def run_pipeline_extension_scenario(
     )
     save_flux_recovery_plot(
         scenario_dir / f"flux_ratio_{scenario}_hires.png",
-        np.asarray(source_table["flux_true"], dtype=float)[sel],
+        np.asarray(source_table["flux_true_1"], dtype=float)[sel],
         np.asarray(source_table["flux_1_total"], dtype=float)[sel],
         error=np.asarray(source_table["err_pred_1_total"], dtype=float)[sel],
         label=(

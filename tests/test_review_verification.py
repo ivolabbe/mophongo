@@ -355,6 +355,25 @@ def test_resid_std_over_noise_ignores_pixels_without_coverage(tmp_path):
     assert res.summary["resid_std_over_noise"] == pytest.approx(direct, rel=1e-6)
 
 
+def test_scenario_judges_each_band_by_its_own_true_flux(tmp_path):
+    """SIM-03: with F444W painted at 0.05 of the F770W flux, the F444W self-fit
+    must be compared with the F444W truth."""
+    paths, truth, psf_maps = _scenario_pair(tmp_path)
+    ratio = 0.05
+    for name, scale in (("sci", ratio), ("wht", ratio**-2)):  # same S/N, 20 x fainter
+        path = paths["f444w"]["fits"].with_name(f"mock_f444w_{name}.fits")
+        data, hdr = fits.getdata(path, header=True)
+        fits.writeto(path, data * scale, hdr, overwrite=True)
+    truth["flux_f444w"] = ratio * truth["flux_f770w"]
+    res = ver.run_pipeline_extension_scenario(
+        "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=truth, psf_maps=psf_maps,
+        source_diagnostic_count=0, full_diagnostic_highres_size=None, scene_diagnostic_count=0,
+    )
+    assert res.summary["med_hi"] == pytest.approx(1.0, abs=0.02)
+    assert res.summary["med_lo"] == pytest.approx(1.0, abs=0.02)
+    np.testing.assert_allclose(res.source_table["flux_true_1"], ratio * res.source_table["flux_true"])
+
+
 # ---------------------------------------------------------------------------
 # F067: diagnostic figure
 # ---------------------------------------------------------------------------

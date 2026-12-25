@@ -324,8 +324,9 @@ Keyword parameters (see
 full list and defaults) control the source count and seed, SNR and
 intrinsic-size ranges and point-source fraction, field center and mosaic
 size, ePSF filename patterns and detector restrictions, an optional
-deliberate F770W source-position shift for astrometric-recovery tests, and
-the extra PSF broadening.
+deliberate F770W source-position shift for astrometric-recovery tests, the
+extra PSF broadening, and `flux_ratio={"f444w": 0.05}` for sources that are
+faint in the detection band.
 
 ### PSF and kernel maps
 
@@ -369,7 +370,8 @@ within the 2% tolerance band at all radii.
   pipeline catalog ({doc}`outputs`) to the truth table by id, keeping raw
   amplitudes as `flux_<i>_model` and totals as `flux_<i>_total`, with
   ratio and pull columns (`ratio_<i>`, `pull_<i>_pred`, `pull_<i>_cov`)
-  comparing totals to `flux_true`.
+  comparing totals to the true flux of that band, `flux_true_<i>`
+  (`flux_true` is the one of the last fitted band).
 - {func}`~mophongo.verification.segment_weighted_positions` — flux-weighted
   mean (x, y) per segment; used to flag truth/segment mismatches.
 - {func}`~mophongo.verification.residual_to_native` — block-sums an

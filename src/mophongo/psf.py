@@ -2832,7 +2832,10 @@ class DrizzlePSF:
                 flt_weight = self.wcs[key].expweight[wsly, wslx]
 
             psf_wcs = get_slice_wcs(self.wcs[key], slx, sly)
-            psf_wcs.pscale = get_wcs_pscale(self.wcs[key])
+            # The scale whose square is the pixel area: JWST pixels are not square
+            # (y/x = 1.0076 for MIRI), and drizzle scales the flux by its square.
+            psf_wcs.pscale = 3600.0 * float(
+                np.sqrt(abs(np.linalg.det(self.wcs[key].pixel_scale_matrix))))
 
             with _quiet_drizzle():
                 adrizzle.do_driz(

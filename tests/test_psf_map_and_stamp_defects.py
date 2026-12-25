@@ -142,3 +142,11 @@ def test_overlay_is_the_same_for_a_fresh_and_a_reloaded_map(tmp_path):
     a, b = (h.overlay_with(l).regions for h, l in (fresh, reloaded))
     assert list(zip(a.psf_key_1, a.psf_key_2)) == list(zip(b.psf_key_1, b.psf_key_2))
     np.testing.assert_allclose(a.geometry.area, b.geometry.area, rtol=1e-6)
+
+
+def test_stamp_sum_does_not_depend_on_the_pixel_aspect_ratio(tmp_path):
+    """The stamp sum is the encircled energy, also for pixels that are not square (F167)."""
+    square = _stamp(tmp_path, _wcs(128, 0.11, 0.11), 1.0).sum()
+    oblong = _stamp(tmp_path, _wcs(128, 0.11, 0.1122), 1.0).sum()
+    assert square == pytest.approx(1.0, abs=2e-3)
+    assert oblong == pytest.approx(square, abs=2e-3)          # was 1.02 x

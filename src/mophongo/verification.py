@@ -515,8 +515,8 @@ def build_wiener_psf_maps(
     psf_dir: str | Path,
     reg_grid: Sequence[float] | np.ndarray = DEFAULT_WIENER_REG_GRID,
     kernel_grid_nside: int = 1,
-    source_pattern: str = DEFAULT_F444W_PATTERN,
-    target_pattern: str = DEFAULT_F770W_PATTERN,
+    source_pattern: str | None = None,
+    target_pattern: str | None = None,
     source_filter: str = "f444w",
     target_filter: str = "f770w",
     psf_size_arcsec: float = 8.0,
@@ -540,7 +540,7 @@ def build_wiener_psf_maps(
         ``DEFAULT_WIENER_REG_GRID``.
     source_pattern, target_pattern : str, optional
         ePSF filename patterns for the source and target filters; default to
-        the standard F444W/F770W patterns.
+        the patterns the mock painted those filters with.
     source_filter, target_filter : str, optional
         Filter keys into ``paths``/``dpsfs`` (defaults ``"f444w"`` and
         ``"f770w"``).
@@ -569,6 +569,9 @@ def build_wiener_psf_maps(
     # display name for diagnostics; the data plumbing stays on target_filter
     tlabel = (target_label or target_filter).upper()
 
+    source_pattern, target_pattern = (
+        given or mock._patterns.get(filt) or mock._stpsf_pattern_for(filt)
+        for given, filt in ((source_pattern, source_filter), (target_pattern, target_filter)))
     dpsf_source = dpsfs[source_filter]
     dpsf_target = dpsfs[target_filter]
     source_map = PSFRegionMap.from_footprints(dpsf_source.footprint, name=source_filter.upper()).overlay_with(

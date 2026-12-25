@@ -198,7 +198,10 @@ def crossed_psf_maps(tmp_path_factory):
         {"T1": box(RA0 - _S, DEC0 - _S, RA0 + _S, DEC0), "T2": box(RA0 - _S, DEC0, RA0 + _S, DEC0 + _S)},
         lambda ra, dec: 3.0 if dec < DEC0 else 4.0,
     )
-    mock = SimpleNamespace(blur_filter_psf=lambda name, psf, pscale=None: psf)
+    mock = SimpleNamespace(
+        blur_filter_psf=lambda name, psf, pscale=None: psf,
+        _patterns={"f444w": ver.DEFAULT_F444W_PATTERN, "f770w": ver.DEFAULT_F770W_PATTERN},
+    )
     paths = {"f444w": {"pscale": 0.04}, "f770w": {"pscale": 0.08}}
     return ver.build_wiener_psf_maps(
         mock, paths, {"f444w": src, "f770w": tgt}, out, psf_dir=out,
@@ -227,6 +230,33 @@ def test_wiener_psf_maps_carry_the_grid_pixel_scale(crossed_psf_maps):
     so, or an encircled-energy aperture falls back to 1.5 x FWHM."""
     maps = crossed_psf_maps
     assert [maps.source_map.pscale, maps.target_map.pscale, maps.kernel_map.pscale] == [0.04, 0.04, 0.04]
+
+
+@pytest.mark.parametrize("loaded_by_the_mock", [True, False])
+def test_wiener_psf_maps_use_the_patterns_the_mock_painted_with(tmp_path, loaded_by_the_mock):
+    """SIM-06: another target filter must not get the F770W PSF. A mock whose
+    ePSF grids the caller loaded has no record of them, only its own naming."""
+    seen: dict[str, set] = {"f444w": set(), "f1280w": set()}
+    foot = {"A": box(RA0 - _S, DEC0 - _S, RA0 + _S, DEC0 + _S)}
+
+    def fake(filt: str, sigma: float) -> _FakeDPSF:
+        dpsf = _FakeDPSF(foot, lambda ra, dec: sigma)
+        dpsf.epsf_obj = SimpleNamespace(
+            load_jwst_stdpsf=lambda filter_pattern=None, **kw: seen[filt].add(filter_pattern))
+        dpsf.get_psf = lambda ra, dec, filter=None, **kw: (seen[filt].add(filter), _gauss(41, sigma))[1]
+        return dpsf
+
+    patterns = {"f444w": "NRC_F444W_mine", "f1280w": "MIRI_F1280W_mine"}
+    mock = SimpleNamespace(
+        blur_filter_psf=lambda name, psf, pscale=None: psf,
+        _patterns=patterns if loaded_by_the_mock else {}, _stpsf_pattern_for=patterns.get,
+    )
+    ver.build_wiener_psf_maps(
+        mock, {"f444w": {"pscale": 0.04}, "f1280w": {"pscale": 0.08}},
+        {"f444w": fake("f444w", 1.5), "f1280w": fake("f1280w", 3.0)}, tmp_path, psf_dir=tmp_path,
+        target_filter="f1280w", reg_grid=[1e-4], psf_size_arcsec=1.64,
+    )
+    assert seen == {filt: {pattern} for filt, pattern in patterns.items()}
 
 
 # ---------------------------------------------------------------------------

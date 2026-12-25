@@ -74,6 +74,9 @@ def build_normal(
     Templates on native-pixel blocks (``Template._block_factor`` > 1) are constant inside
     a block, and so must be ``image`` and ``weights``: the pipeline replicated their
     pixels. The sums then take one pixel per block.
+
+    Raises:
+        ValueError: ``image`` or ``weights`` varies inside a block under a template.
     """
     import shapely
 
@@ -85,12 +88,18 @@ def build_normal(
     if any(t._block_factor != k for t in templates) or np.any(bounds % k):
         k = 1
     stamps = [t.data[t.slices_cutout][::k, ::k] for t in templates]  # views, no copies
+    last = [a[k - 1 :: k, k - 1 :: k] for a in (image, weights)]
     image, weights = image[::k, ::k], weights[::k, ::k]
 
     # Diagonal and right-hand side. The operands are float32 stamps and weights: without
     # dtype= the sum would accumulate in float32 too, and the solve would inherit that.
     diag, atb = np.zeros(n), np.zeros(n)
     for i, (cut, (y0, y1, x0, x1)) in enumerate(zip(stamps, bounds // k)):
+        if k > 1:  # first against last pixel of each block
+            for name, a, z in zip(("image", "weights"), (image, weights), last):
+                a, z = a[y0:y1, x0:x1], z[y0:y1, x0:x1]
+                if (a != z).any() and not np.array_equal(a, z, equal_nan=True):
+                    raise ValueError(f"build_normal: {name} varies inside the {k} x {k} pixel blocks of the templates")
         cw = cut * weights[y0:y1, x0:x1]
         diag[i] = (cw * cut).sum(dtype=np.float64)
         atb[i] = (cw * image[y0:y1, x0:x1]).sum(dtype=np.float64)

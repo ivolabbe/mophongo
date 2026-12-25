@@ -29,7 +29,7 @@ from astropy.table import Table
 from astropy.wcs import WCS
 from astropy.nddata import Cutout2D, block_replicate, block_reduce
 from astropy.stats import mad_std
-from photutils.aperture import CircularAperture, aperture_photometry
+from photutils.aperture import CircularAperture
 from astropy.wcs.utils import proj_plane_pixel_scales
 from astropy.wcs.utils import proj_plane_pixel_scales
 
@@ -1312,6 +1312,38 @@ def _aperture_column_names(idx: int) -> tuple[str, ...]:
         f"ap_err_cat_{idx}", f"ap_err_est3_{idx}",
         f"ap_flux_obs_{idx}", f"ap_err_obs_{idx}",
     )
+
+
+def _aperture_weights(
+    x: float, y: float, r: float, shape: tuple[int, int]
+) -> tuple[tuple[slice, slice], np.ndarray]:
+    """Box of a circular aperture in an array, and the covered fraction of each pixel in it.
+
+    Both are empty for an aperture that lies outside the array.
+
+    Args:
+        x, y: Center in pixels of the array.
+        r: Radius in pixels.
+        shape: Shape of the array.
+    """
+    mask = CircularAperture((float(x), float(y)), r=float(r)).to_mask(method="exact")
+    box, in_mask = mask.get_overlap_slices(shape)
+    if box is None:
+        return (slice(0, 0), slice(0, 0)), np.zeros((0, 0))
+    return box, mask.data[in_mask]
+
+
+def _weighted_sum(values: np.ndarray, weights: np.ndarray) -> float:
+    """Aperture sum: ``values`` in the box of :func:`_aperture_weights` times its weights.
+
+    The arithmetic, and so the last digit, is that of
+    ``photutils.aperture.aperture_photometry(..., method="exact")``, without
+    the table that builds for every sum. NaN for an empty box.
+    """
+    if not weights.size:
+        return np.nan
+    inside = weights > 0
+    return float((values[inside] * weights[inside]).sum())
 
 
 def _aperture_variances(
@@ -6425,9 +6457,8 @@ class Pipeline:
         """
         x0 = tmpl.input_position_cutout[0] + float(offset[0])
         y0 = tmpl.input_position_cutout[1] + float(offset[1])
-        aper = CircularAperture((float(x0), float(y0)), r=float(radius_pix))
-        phot = aperture_photometry(tmpl.data, aper, method="exact")
-        return float(phot["aperture_sum"][0])
+        box, frac = _aperture_weights(x0, y0, radius_pix, tmpl.data.shape)
+        return _weighted_sum(tmpl.data[box], frac)
 
     def _catalog_aperture_maps(self) -> tuple[np.ndarray, np.ndarray | None]:
         """Segmentation map and detection weight the catalog apertures were measured with.
@@ -6538,26 +6569,41 @@ class Pipeline:
         id_to_row = {int(i): k for k, i in enumerate(cat["id"])}
         wcs_hi = self.wcs[0] if self.wcs is not None else None
 
+        def _values(name: str) -> np.ndarray:
+            """A catalog column as plain floats, NaN where it is masked."""
+            return np.ma.filled(np.ma.asarray(source_cat[name]).astype(float), np.nan)
+
+        radec = None
+        if psf_hi is not None and wcs_hi is not None:
+            radec = np.column_stack(wcs_hi.wcs_pix2world(_values("x"), _values("y"), 0)).tolist()
+        totcor = _values(col) if col is not None else None
+        if rebuild:
+            kron_flux, aper_flux, kron_radius = (_values(c) for c in kron_cols)
+        # the sum of each PSF stamp, by its index: a region holds many sources
+        stamp_sums: dict[int, float] = {}
+
+        col_tcc, col_ee = cat["totcor_cat"], cat["ee_psf_hi"]
         out: dict[int, float] = {}
         ee_hi_by_id: dict[int, float] = {}
         both: list[tuple[float, float]] = []  # (rebuilt, column) where both exist
         n_bad = 0
         # Kron-route sources without a total, by catalog input (one source can count twice)
         why = {"kron_flux": 0, "aper_flux": 0, "kron_radius": 0}
-        for row in source_cat:
-            sid = int(row["id"])
+        for n, sid in enumerate(int(i) for i in source_cat["id"]):
             ci = id_to_row.get(sid)
             if ci is None:
                 continue
-            stamp = None
+            stamp, tot = None, np.nan
             if psf_hi is not None:
-                ra = dec = None
-                if wcs_hi is not None:
-                    ra, dec = (float(v) for v in wcs_hi.wcs_pix2world(
-                        float(row["x"]), float(row["y"]), 0))
-                stamp = (psf_hi.get_psf(ra, dec) if isinstance(psf_hi, PSFRegionMap)
-                         else np.asarray(psf_hi))
-            tot = float(np.nansum(stamp)) if stamp is not None else np.nan
+                key = 0
+                if isinstance(psf_hi, PSFRegionMap):
+                    key = psf_hi.stamp_index(*(radec[n] if radec is not None else (None, None)))
+                    stamp = psf_hi.psfs[key]
+                else:
+                    stamp = np.asarray(psf_hi)
+                if key not in stamp_sums:
+                    stamp_sums[key] = float(np.nansum(stamp))
+                tot = stamp_sums[key]
             # fraction of a point source's light inside the hi-res PSF stamp
             if explicit is not None:
                 ee_hi = float(explicit)
@@ -6566,28 +6612,25 @@ class Pipeline:
             else:
                 ee_hi = 1.0
             ee_hi_by_id[sid] = ee_hi
-            cat["ee_psf_hi"][ci] = ee_hi
+            col_ee[ci] = ee_hi
 
             rebuilt = np.nan
             if rebuild and stamp is not None and np.isfinite(tot) and tot > 0:
-                f_kron = float(row[cfg.phot.kron_flux_col])
-                f_aper = float(row[cfg.phot.aper_flux_col])
-                r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
+                f_kron, f_aper = float(kron_flux[n]), float(aper_flux[n])
+                r_kron = float(kron_radius[n])  # arcsec
                 if (np.isfinite(f_kron) and f_kron > 0 and np.isfinite(f_aper) and f_aper > 0
                         and np.isfinite(r_kron) and r_kron > 0):
                     r_pix = float(cfg.phot.kron_k) * r_kron / pscale
                     cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
-                    aper = CircularAperture((cx, cy), r=max(r_pix, 0.5))
-                    inside = float(
-                        aperture_photometry(stamp, aper, method="exact")["aperture_sum"][0]
-                    )
+                    box, frac = _aperture_weights(cx, cy, max(r_pix, 0.5), stamp.shape)
+                    inside = _weighted_sum(stamp[box], frac)
                     if np.isfinite(inside) and inside > 0:
                         # absolute: stamp-relative fraction times the stamp's own EE
                         ee_h = min(inside / tot * ee_hi, 1.0)
                         rebuilt = (f_kron / f_aper) / ee_h
 
             if col is not None:
-                tcc = float(row[col])
+                tcc = float(totcor[n])
                 if not (np.isfinite(tcc) and tcc > 0):
                     tcc = np.nan
                 elif np.isfinite(rebuilt):
@@ -6597,13 +6640,13 @@ class Pipeline:
             if not np.isfinite(tcc):
                 n_bad += 1
                 if col is None and rebuild:
-                    f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
+                    f_kron, f_aper, r_kron = kron_flux[n], aper_flux[n], kron_radius[n]
                     why["kron_flux"] += not (np.isfinite(f_kron) and f_kron > 0)
                     why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
                     why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
             out[sid] = tcc
-            cat["totcor_cat"][ci] = tcc
+            col_tcc[ci] = tcc
         if n_bad:
             if col is not None:
                 cause = f"column '{col}' empty or <= 0"
@@ -6783,8 +6826,6 @@ class Pipeline:
         Both raw sums are written whatever the rule picks, so the choice is
         auditable and either can be recovered without a rerun.
         """
-        from photutils.aperture import CircularAperture, aperture_photometry
-
         cfg = self.config
         if image is not None and image.shape != residual.shape:
             raise ValueError(f"image shape {image.shape} differs from the residual's {residual.shape}")
@@ -6828,39 +6869,13 @@ class Pipeline:
         ) or np.nan
         cat_maps = self._catalog_aperture_maps() if cfg.phot.aperture_neighbor_scaling else None
         scalings: list[float] = []
+        cols = {name: cat[name] for name in _aperture_column_names(idx)}
         # residual+model patch measurement (raw)
         for tmpl, fl in zip(templates, fluxes):
             pid = tmpl.id_parent if getattr(tmpl, "parent_id", None) is not None else tmpl.id
             row = id_to_row.get(int(pid))
             if row is None:
                 continue
-
-            # --- raw aperture flux on (model + residual) in the *current image* ---
-            res_patch = residual[tmpl.slices_original]
-            if weights is not None:
-                # A pixel without weight holds no data (load_data sets it to
-                # 0), so the residual there is minus the model. Zero it: the
-                # model then stands in for the missing pixel in the raw sums,
-                # and the residual sums (ap_res, est3) skip it.
-                w_cov = np.asarray(weights[tmpl.slices_original])
-                res_patch = np.where(np.isfinite(w_cov) & (w_cov > 0), res_patch, 0.0)
-            model_patch = fl * tmpl.data[tmpl.slices_cutout]
-            patch = res_patch + model_patch
-
-            # Omega = disk(R) with *other* sources' segment pixels zeroed, the
-            # region Estimator 3 sums the residual over. Neighbours are already
-            # subtracted in the model, but their residuals are not this source's
-            # to claim, and inside a shared aperture they would be.
-            res_omega = res_patch
-            other_px = None  # other sources' segment pixels in the patch, if any
-            if segmap is not None:
-                seg_patch = segmap[tmpl.slices_original]
-                if seg_patch.shape == res_patch.shape:
-                    mine = (seg_patch == int(tmpl.id)) | (seg_patch == int(pid))
-                    other = (seg_patch != 0) & ~mine
-                    if other.any():
-                        res_omega = np.where(other, 0.0, res_patch)
-                        other_px = other
 
             # Aperture at the *fitted* position: the astrometric passes moved
             # both the source and its resampled template off the catalog
@@ -6869,15 +6884,6 @@ class Pipeline:
             sx, sy = (float(v) for v in getattr(tmpl, "shifted", (0.0, 0.0))[:2])
             x0 = tmpl.input_position_cutout[0] - tmpl.slices_cutout[1].start + sx
             y0 = tmpl.input_position_cutout[1] - tmpl.slices_cutout[0].start + sy
-
-            def _sum_in(arr: np.ndarray, r_pix: float) -> float:
-                aper = CircularAperture((float(x0), float(y0)), r=float(r_pix))
-                return float(
-                    aperture_photometry(arr, aper, method="exact")["aperture_sum"][0]
-                )
-
-            def _raw(r_pix: float) -> float:
-                return _sum_in(patch, r_pix)
 
             r_cat_ref = r_cat_by_id.get(int(pid))  # reference pixels
             if not (r_cat_ref is not None and np.isfinite(r_cat_ref) and r_cat_ref > 0):
@@ -6889,9 +6895,50 @@ class Pipeline:
             # pure PSF correction at a shared radius.
             r_img_pix = max(float(r_cat_pix), float(r_ee_pix))
 
-            ap_ee = _raw(r_ee_pix)
-            ap_catap = _raw(r_cat_pix) if r_cat_pix != r_ee_pix else ap_ee
+            # --- raw aperture flux on (model + residual) in the *current image* ---
+            # A stamp is much larger than the aperture: everything below reads
+            # the pixels in the aperture's box only.
+            res_stamp = residual[tmpl.slices_original]
+            tmpl_stamp = tmpl.data[tmpl.slices_cutout]
+            wht_stamp = None if weights is None else weights[tmpl.slices_original]
+
+            def _under(r_pix: float) -> tuple:
+                """Raw sum, box, covered fractions, inverse variance, valid pixels, residual."""
+                box, frac = _aperture_weights(x0, y0, r_pix, res_stamp.shape)
+                res_px, w_px, valid = res_stamp[box], None, None
+                if wht_stamp is not None:
+                    # A pixel without weight holds no data (load_data sets it to
+                    # 0), so the residual there is minus the model. Zero it: the
+                    # model then stands in for the missing pixel in the raw sums,
+                    # and the residual sums (ap_res, est3) skip it.
+                    w_px = np.asarray(wht_stamp[box], dtype=float)
+                    valid = np.isfinite(w_px) & (w_px > 0)
+                    res_px = np.where(valid, res_px, 0.0)
+                raw = _weighted_sum(res_px + fl * tmpl_stamp[box], frac)
+                return raw, box, frac, w_px, valid, res_px
+
+            ap_ee, *under = _under(r_ee_pix)
+            ap_catap = ap_ee
+            if r_cat_pix != r_ee_pix:
+                ap_catap, *under_cat = _under(r_cat_pix)
+                if r_img_pix == r_cat_pix:
+                    under = under_cat
             ap_raw = ap_catap if r_img_pix == r_cat_pix else ap_ee
+            box, frac, w_px, valid, res_px = under  # of the measured aperture
+
+            # Omega = disk(R) with *other* sources' segment pixels zeroed, the
+            # region Estimator 3 sums the residual over. Neighbours are already
+            # subtracted in the model, but their residuals are not this source's
+            # to claim, and inside a shared aperture they would be.
+            other_px = None  # other sources' segment pixels in the box, if any
+            if segmap is not None:
+                seg_stamp = segmap[tmpl.slices_original]
+                if seg_stamp.shape == res_stamp.shape:
+                    seg_px = seg_stamp[box]
+                    mine = (seg_px == int(tmpl.id)) | (seg_px == int(pid))
+                    other = (seg_px != 0) & ~mine
+                    if other.any():
+                        other_px = other
 
             # ap_lo (times the post-conv total): the post-conv total rather
             # than 1.0 accounts for any flux lost at the template boundary
@@ -6943,20 +6990,20 @@ class Pipeline:
                     ee_hi = float(ee_psf_hi.get(int(pid), 1.0))
                     cor = (ap_f / num_hi * ee_hi) / (den / num * ee)
 
-            cat[f"ap_model_{idx}"][row] = ap_model
-            cat[f"ap_flux_{idx}"][row] = ap_raw
-            cat[f"ap_flux_ee_{idx}"][row] = ap_ee
-            cat[f"ap_flux_catap_{idx}"][row] = ap_catap
-            cat[f"aper_{idx}"][row] = 2.0 * r_img_pix * pscale_img
-            cat[f"aper_ee_{idx}"][row] = 2.0 * r_ee_pix * pscale_img
-            cat[f"ee_psf_lo_{idx}"][row] = ee
-            cat[f"stampcor_{idx}"][row] = inv_ap_b
-            cat[f"totcor_{idx}"][row] = totcor
-            cat[f"cor_{idx}"][row] = cor
-            cat[f"ap_flux_corr_{idx}"][row] = ap_corr
+            cols[f"ap_model_{idx}"][row] = ap_model
+            cols[f"ap_flux_{idx}"][row] = ap_raw
+            cols[f"ap_flux_ee_{idx}"][row] = ap_ee
+            cols[f"ap_flux_catap_{idx}"][row] = ap_catap
+            cols[f"aper_{idx}"][row] = 2.0 * r_img_pix * pscale_img
+            cols[f"aper_ee_{idx}"][row] = 2.0 * r_ee_pix * pscale_img
+            cols[f"ee_psf_lo_{idx}"][row] = ee
+            cols[f"stampcor_{idx}"][row] = inv_ap_b
+            cols[f"totcor_{idx}"][row] = totcor
+            cols[f"cor_{idx}"][row] = cor
+            cols[f"ap_flux_corr_{idx}"][row] = ap_corr
             tcc = totcor_cat.get(int(pid), np.nan)
             if np.isfinite(cor) and np.isfinite(tcc):
-                cat[f"ap_flux_cat_{idx}"][row] = ap_raw * cor * tcc
+                cols[f"ap_flux_cat_{idx}"][row] = ap_raw * cor * tcc
 
             # Estimator 3 (flux_estimator_comparison.pdf, Eq. 12):
             #   aper(model - model_nn, R) * cor * totcor_cat + sum_Omega(res)
@@ -6964,46 +7011,39 @@ class Pipeline:
             # added unscaled. `ap_flux_cat_{idx}` above scales `ap_raw`, which
             # already contains the residual, so the two are different
             # estimators and not two spellings of one.
-            ap_res = _sum_in(res_omega, r_img_pix)
-            cat[f"ap_res_{idx}"][row] = ap_res
+            ap_res = _weighted_sum(
+                res_px if other_px is None else np.where(other_px, 0.0, res_px), frac)
+            cols[f"ap_res_{idx}"][row] = ap_res
             if image is not None:
                 # the raw aperture flux: the image as fitted, no model removed
-                cat[f"ap_flux_obs_{idx}"][row] = _sum_in(
-                    np.asarray(image[tmpl.slices_original], dtype=float), r_img_pix
+                cols[f"ap_flux_obs_{idx}"][row] = _weighted_sum(
+                    np.asarray(image[tmpl.slices_original][box], dtype=float), frac
                 )
             if np.isfinite(cor) and np.isfinite(tcc):
-                cat[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
+                cols[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
 
             # --- errors: see the docstring and _aperture_variances ---
             if weights is not None:
-                w_patch = np.asarray(weights[tmpl.slices_original], dtype=float)
-                valid = np.isfinite(w_patch) & (w_patch > 0)
-                var_patch = np.zeros(w_patch.shape)
-                var_patch[valid] = 1.0 / w_patch[valid]
-                tmpl_patch = tmpl.data[tmpl.slices_cutout]
-                # One overlap mask for the four sums, all at the measured
+                # One set of weights for the four sums, all at the measured
                 # radius. A pixel the aperture covers by a fraction m enters
                 # the flux sum as m * value, so it enters the variance as
                 # m**2 / w: summing m / w instead overstates the noise of
                 # every edge pixel.
-                ap_mask = CircularAperture(
-                    (float(x0), float(y0)), r=float(r_img_pix)
-                ).to_mask(method="exact")
-                sl_patch, sl_mask = ap_mask.get_overlap_slices(var_patch.shape)
                 v_disk = v_omega = t_disk = t_disk_valid = t_omega = np.nan
-                if sl_patch is not None:
-                    m = ap_mask.data[sl_mask]
-                    v_px = m**2 * var_patch[sl_patch]
-                    t_px = m * tmpl_patch[sl_patch]
-                    # the residual sums skip pixels without weight (res_patch
-                    # above), so the template share the fit took out of them
+                if frac.size:
+                    var_px = np.zeros(w_px.shape)
+                    var_px[valid] = 1.0 / w_px[valid]
+                    v_px = frac**2 * var_px
+                    t_px = frac * tmpl_stamp[box]
+                    # the residual sums skip pixels without weight (_under),
+                    # so the template share the fit took out of them
                     # is summed over the pixels with weight only
-                    t_valid_px = np.where(valid[sl_patch], t_px, 0.0)
+                    t_valid_px = np.where(valid, t_px, 0.0)
                     v_disk = v_omega = float(v_px.sum())
                     t_disk = float(t_px.sum())
                     t_disk_valid = t_omega = float(t_valid_px.sum())
                     if other_px is not None:
-                        keep = ~other_px[sl_patch]
+                        keep = ~other_px
                         v_omega = float(v_px[keep].sum())
                         t_omega = float(t_valid_px[keep].sum())
                 err_fit = float(getattr(tmpl, "err", np.nan))
@@ -7013,15 +7053,15 @@ class Pipeline:
                     t_disk_valid=t_disk_valid,
                 )
                 if image is not None and np.isfinite(v_disk):
-                    cat[f"ap_err_obs_{idx}"][row] = float(np.sqrt(v_disk))
+                    cols[f"ap_err_obs_{idx}"][row] = float(np.sqrt(v_disk))
                 if np.isfinite(var_ap):
                     ap_err = float(np.sqrt(var_ap))
-                    cat[f"ap_err_{idx}"][row] = ap_err
-                    cat[f"ap_err_corr_{idx}"][row] = ap_err * totcor
+                    cols[f"ap_err_{idx}"][row] = ap_err
+                    cols[f"ap_err_corr_{idx}"][row] = ap_err * totcor
                     if np.isfinite(cor) and np.isfinite(tcc):
                         corr = abs(cor * tcc)
-                        cat[f"ap_err_cat_{idx}"][row] = ap_err * corr
-                        cat[f"ap_err_est3_{idx}"][row] = float(
+                        cols[f"ap_err_cat_{idx}"][row] = ap_err * corr
+                        cols[f"ap_err_est3_{idx}"][row] = float(
                             np.sqrt((den * corr * err_fit) ** 2 + var_res)
                         )
         if scalings:

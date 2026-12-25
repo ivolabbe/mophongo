@@ -373,9 +373,10 @@ Optional fields:
   the repair's halo model; empty derives
   `{prefix}_{det}_{filt}_MJD\d+_FOV30_GRID1_OS4` from `psf.pattern_hi`.
 - `repair_reuse` (*bool*, default `True`): reuse a previous repair from
-  the cache file when its recorded inputs (`sci_hi`/`wht_hi` paths and
-  modification times, patterns, `repair_kwargs`) match; the PSF fit is then
-  skipped.
+  the cache file when its recorded inputs (paths and modification times of
+  `sci_hi`, `wht_hi`, `segmap` and `catalog`, the patterns, `repair_kwargs`,
+  the trial patch) and the version of the repair code match; the PSF fit is
+  then skipped. A cache without one of these records counts as stale.
 - `repair_cache_path` (*str | None*, default `".."`): the repair cache.
   Relative paths resolve against `out_dir`, and a directory gets
   `repair_cache.fits` appended, so the default is

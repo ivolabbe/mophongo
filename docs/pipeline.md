@@ -933,7 +933,7 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
   `psf_key_2`); nothing is drizzled again.
 
 Each cached map carries provenance columns recording what produced it. PSF
-maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
+maps record the STDPSF `pattern`, `psf_size`, `blur_fwhm` and `center`; the kernel map
 records `kernel_method`, `kernel_reg`, and `psf_size`. On reload,
 `build_psfs` compares the cached provenance against the current config and
 rebuilds when any field disagrees (a map written before provenance existed

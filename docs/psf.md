@@ -197,6 +197,13 @@ ratios. An odd pixel count is bumped to the next even one by default
 (`parity="even"`), and no stamp is smaller than 9 pixels. Runs use
 `psf.size`, 4 arcsec by default.
 
+By default the stamp keeps the pixels of the mosaic, so the PSF sits up to
+half a pixel from the stamp center, depending on where the position falls.
+With `center=True` the output grid moves by that fraction of a pixel and every
+PSF sits at `(size - 1) / 2`. The pipeline uses this for its region maps: a
+kernel matched between two stamps carries the difference of their offsets into
+the model position.
+
 A stamp wider than the field of view of the grid it comes from is padded with
 zeros: the wings outside the grid are missing from the kernel and from every
 template. The pipeline warns when `psf.size` exceeds the `FOV` of any loaded

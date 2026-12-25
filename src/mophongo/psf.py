@@ -2861,6 +2861,7 @@ class DrizzlePSF:
         verbose: bool = False,
         kernel: str = "square",
         pixfrac: float = 0.75,
+        center: bool = False,
     ) -> np.ndarray:
         """Return a cube of drizzled PSFs evaluated at given coordinates.
 
@@ -2905,6 +2906,13 @@ class DrizzlePSF:
             ``(RA, Dec)``. ``"any"`` keeps the requested size as-is.
         verbose : bool, optional
             Emit progress information if ``True``.
+        center : bool, optional
+            ``False`` (default) drizzles onto the pixels of the mosaic, so the
+            PSF sits up to half a pixel from the stamp center, wherever the
+            position falls. ``True`` moves the output grid by that fraction of
+            a pixel, which puts every PSF at ``(size - 1) / 2``: what stamps
+            of different positions or bands need when they are compared, as in
+            a matching kernel.
 
         Returns
         -------
@@ -2985,6 +2993,10 @@ class DrizzlePSF:
                 search_boxsize=11,
                 cutout_data=driz_data,
             )
+            if center:
+                x, y = cutout.wcs.world_to_pixel_values(ra, dec)
+                ny, nx = cutout.shape
+                cutout.wcs.wcs.crpix += [(nx - 1) / 2 - x, (ny - 1) / 2 - y]
 
             psf = self.get_psf(
                 ra=ra,

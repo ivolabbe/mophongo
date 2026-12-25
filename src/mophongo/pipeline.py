@@ -1673,6 +1673,8 @@ class Pipeline:
         self.tmpls: Templates | None = None
         self.templates_extracted: Templates | None = None
         self.templates_extended: Templates | None = None
+        # sky per scene (FitConfig.fit_sky); set when it is subtracted from the image
+        self.group_sky = None
         # derived from images/residuals on access, never stored (see _ModelImages)
         self.model_images = _ModelImages(self)
 
@@ -4695,6 +4697,8 @@ class Pipeline:
         self.load_outputs()
         residual = np.asarray(self.residuals[0], dtype=np.float32)
 
+        in_memory = getattr(self, "all_templates", None) or []
+        bin_factors = getattr(self, "fit_bin_factors", [])
         self.fit_bin_factors = []
         self.all_scenes = []
         # prefer HDF5, fall back to a stamps file written before the switch
@@ -4705,6 +4709,22 @@ class Pipeline:
         )
         if f_stamps.exists():
             self._templates_from_stamps(f_stamps, ifilt)
+        elif getattr(self, "_det_weight_released", False) and len(in_memory) >= ifilt:
+            # run() on this instance: a rebuild needs the detection weight it
+            # released, and the fitted templates are still here
+            templates = in_memory[ifilt - 1]
+            ttab = getattr(self, "template_table", None)
+            if ttab is None or not np.array_equal(
+                [t.flux for t in in_memory[0]], np.asarray(ttab["flux"], float), equal_nan=True
+            ):
+                raise ValueError(
+                    f"{self.f_templates.name} is not from the fit in memory: call "
+                    "write_outputs() first, or use a fresh Pipeline"
+                )
+            logger.info("no stamps file: using the fitted templates in memory")
+            self.fit_bin_factors = [bin_factors[ifilt - 1]]
+            self.templates = templates
+            self.all_templates = [templates]
         else:
             logger.warning(
                 "stamps file %s not found; regenerating templates through the "
@@ -4746,7 +4766,8 @@ class Pipeline:
             self.all_templates = [templates]
             self.write_stamps(ifilt=ifilt)
 
-        if config.fit_sky:
+        # once only: after a run or an earlier load_fit the image has no sky left
+        if config.fit_sky and self.group_sky is None:
             from .group_sky import read_sky_map
 
             # the residual was made with the fitted sky subtracted

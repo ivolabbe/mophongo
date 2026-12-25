@@ -107,3 +107,17 @@ def test_missing_psf_map_is_named_when_the_aperture_falls_back(tmp_path, caplog)
     assert "12 of 12 sources (100.0%)" in text
     assert "aperture_ee=0.5" in text
     assert "psfs phot" in text
+
+
+@pytest.mark.parametrize("fit_sky", [False, True])
+def test_phot_after_all_in_one_process_without_stamps(tmp_path, fit_sky):
+    """run() releases the detection weight; the pass takes the fitted templates still in memory,
+    and the image, from which the run has already subtracted the fitted sky."""
+    path = _mock(tmp_path)
+    with fits.open(tmp_path / "lo.fits", mode="update") as hdul:
+        hdul[0].data += np.linspace(0, 2, 40, dtype=np.float32)  # sky of up to 40 times the noise
+    pipeline.main([_config(path, fit={"fit_sky": fit_sky}), "all", "phot"])
+    fit = Table.read(tmp_path / "out" / "imgpsf_fit_table.v1.fits", hdu=1)
+    redone = Table.read(tmp_path / "out" / "imgpsf_fit_table.fits", hdu=1)
+    for col in ("flux_1", "flux_1_total", "ap_flux_1", "ap_err_1", "ap_flux_corr_1", "ap_flux_obs_1"):
+        np.testing.assert_allclose(redone[col], fit[col], rtol=1e-5, err_msg=col)

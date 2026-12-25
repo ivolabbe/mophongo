@@ -624,7 +624,9 @@ full API documentation.
 - {meth}`~mophongo.templates.Templates.apply_template_shifts` applies each
   template's pending `to_shift = (dx, dy)` astrometric offset in place with
   cubic-spline interpolation, always restarting from a cached unshifted copy
-  so repeated passes do not compound the interpolation smoothing.
+  so repeated passes do not compound the interpolation smoothing. For a
+  template on native-pixel blocks that copy is the stamp from before the block
+  projection: it is shifted and then projected again.
 - {meth}`~mophongo.templates.Templates.quick_flux` returns per-source scalar
   least-squares amplitudes over each template footprint, ignoring source
   blending; used as an initial estimate before the full sparse fit.

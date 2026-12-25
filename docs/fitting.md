@@ -422,7 +422,9 @@ $+\boldsymbol{\delta}$ — so with `apply_shifts=True`
 {func}`mophongo.templates.Templates.apply_template_shifts` resamples each
 template by $(+dx, +dy)$ onto the image, always interpolating from the
 original unshifted stamp with the accumulated total shift so repeated passes
-do not accumulate interpolation smoothing. The accumulated offset is tracked
+do not accumulate interpolation smoothing. On the upsample path the shift is
+applied to the convolved stamp from before the block projection, and the result
+is projected onto the native-pixel blocks again. The accumulated offset is tracked
 on `tmpl.shifted` and `FLAG_SHIFTED` is set. Passes whose increment is below
 0.01 pixel in both axes are skipped.
 

@@ -16,6 +16,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 
 import numpy as np
+import pytest
 from numpy.polynomial.chebyshev import chebval
 from scipy.ndimage import shift as nd_shift
 
@@ -139,6 +140,47 @@ def test_apply_template_shifts_uses_shift_field():
     # the catalog position
     assert np.allclose(tmpl.shifted, (0.5, -0.25))
     assert np.allclose(tmpl.to_shift, (0.0, 0.0))
+
+
+@pytest.mark.parametrize("k", [2, 3, 6])
+def test_shift_on_native_pixel_blocks_keeps_the_flux(k):
+    """A shift by part of a native pixel moves the source under the pixels.
+
+    The data are a Gaussian (FWHM 2.7 native pixels) summed over native pixels
+    and block-replicated ``k`` x ``k``, as the upsample path does. A template
+    built at the unshifted position must match them after the shift.
+    """
+    n, h = 40 * k, 12 * k
+    sigma = 2.7 * k / 2.3548
+    x0 = y0 = 20.3 * k
+
+    def on_grid(dx, dy):
+        x = np.arange(n)
+        gx = np.exp(-0.5 * ((x - x0 - dx) / sigma) ** 2)
+        gy = np.exp(-0.5 * ((x - y0 - dy) / sigma) ** 2)
+        return np.outer(gy, gx) / (2 * np.pi * sigma**2)
+
+    for shift in (0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0):  # native pixels
+        dx, dy = shift * k, -0.6 * shift * k
+        native = on_grid(dx, dy).reshape(n // k, k, n // k, k).sum(axis=(1, 3))
+        data = np.repeat(np.repeat(native, k, axis=0), k, axis=1) / k**2
+        tmpl = Template(on_grid(0, 0), (x0, y0), (2 * h, 2 * h), label=1)
+        tmpl = tmpl.project_to_block_replicated_grid(k)
+        # two passes: the second one adds to the first
+        for part in (0.8, 0.2):
+            tmpl.to_shift = part * np.array([dx, dy])
+            Templates.apply_template_shifts([tmpl])
+
+        model = tmpl.data[tmpl.slices_cutout]
+        cut = data[tmpl.slices_original]
+        assert np.sum(model * cut) / np.sum(model**2) == pytest.approx(1.0, abs=0.002)
+        assert np.abs(model - cut).max() < 0.002 * cut.max()
+
+    # block-replicated pixels alone cannot be shifted
+    del tmpl._data_unshifted
+    tmpl.to_shift = np.array([0.5, 0.5])
+    with pytest.raises(RuntimeError, match="released"):
+        Templates.apply_template_shifts([tmpl])
 
 
 def test_build_poly_predictor_returns_expected_shift():

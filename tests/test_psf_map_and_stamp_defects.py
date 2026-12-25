@@ -72,3 +72,13 @@ def test_position_cards_name_the_stored_planes(tmp_path):
         y, x = (float(v) for v in hdr[f"DETYX{i}"].strip("()").split(","))
         assert 10000 * x + y == plane[0, 0]
     assert "GRIDXYPO" not in hdr and hdr["FOV"] == 1.0
+
+
+def test_halo_scale_ignores_the_pedestal_of_the_core():
+    """blend_psf scales the halo to the core without its background pedestal (F059)."""
+    yy, xx = np.indices((201, 201)) - 100
+    halo = (1 + (xx**2 + yy**2) / 9.0) ** -2.0
+    halo /= halo.sum()
+    core = halo[80:121, 80:121] + 2e-5
+    blended = blend_psf(core, halo, Rcore_px=15, Rnorm_px=15, subtract_bg=True)
+    np.testing.assert_allclose(blended[100, 130:180], halo[100, 130:180], rtol=2e-3)     # was 1.04 x

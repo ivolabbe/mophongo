@@ -268,15 +268,18 @@ def blend_psf(
     r = np.hypot(*np.indices(core_psf.shape) - N)
 
     mask_norm = r <= min(Rnorm_px, N)
-    scl_ext = core_psf[mask_norm].sum() / ext_cutout_data[mask_norm].sum()
-
     core_psf_out = core_psf
     if subtract_bg:
-        bgmask = ~(core_psf > np.nanpercentile(core_psf[core_psf > 0.0], bg_pct)) & (r < N - buf_px)
+        # percentile of the pixels that can enter: over the whole stamp, the faintest
+        # pixels of a smooth core all lie in the corners and the mask is empty
+        inner = r < N - buf_px
+        bgmask = ~(core_psf > np.nanpercentile(core_psf[inner & (core_psf > 0.0)], bg_pct)) & inner
         if np.any(bgmask):
             offset = np.nanmedian((core_psf - ext_cutout_data)[bgmask])
             core_psf_out = core_psf - offset
             logger.debug("blend_psf: bg offset (core-ext) = %.3g", offset)
+    # after the pedestal is gone: the halo must match the core's flux, not core plus pedestal
+    scl_ext = core_psf_out[mask_norm].sum() / ext_cutout_data[mask_norm].sum()
 
     buf_px = int(buf_px)
     R_inner = min(Rcore_px, core_psf_out.shape[0] // 2 - buf_px)

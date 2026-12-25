@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import shlex
 import subprocess
 import time
@@ -219,7 +220,53 @@ PSF_GLOBS = ["*_NRC*_F444W_MJD*_GRID25_OS4.fits",
              "*_MIRI_*_MJD*_GRID9_OS4.fits"]
 
 
-def push(names: list[str], psf_globs: list[str] | None = None) -> None:
+def source_config(name: str, config_dir: Path | None = None) -> Path | None:
+    """The run config that ozify.py rewrote into ``<name>_ozstar.json``.
+
+    It has the same name, less an ozify ``--suffix`` (the longest match wins),
+    in ``config_dir`` or, by default, in ``examples/minerva`` or
+    ``examples/uncovered``. None when there is no such file.
+    """
+    dirs = [config_dir] if config_dir else [HERE.parent / "minerva", HERE.parent / "uncovered"]
+    found = [p for d in dirs for p in sorted(d.glob("*.json")) if name.startswith(p.stem)]
+    return max(found, key=lambda p: len(p.stem), default=None)
+
+
+def run_settings(path: Path) -> dict[str, object]:
+    """The settings of a run config that ozify.py does not change, nested keys joined by dots, paths as file names."""
+    def flat(block: dict, prefix: str = "") -> dict[str, object]:
+        out: dict[str, object] = {}
+        for key, value in block.items():
+            if isinstance(value, dict):
+                out |= flat(value, f"{prefix}{key}.")
+            else:
+                out[prefix + key] = Path(value).name if isinstance(value, str) and "/" in value else value
+        return out
+
+    config = json.loads(re.sub(r"(?m)^\s*#.*$", "", path.read_text()))
+    return {k: v for k, v in flat({k: v for k, v in config.items() if k != "trial"}).items()
+            if k not in ("name", "out_dir", "repair_cache_path", "psf.dir")}
+
+
+def check_against_source(name: str, config_dir: Path | None = None) -> None:
+    """Stop when ``<name>_ozstar.json`` differs from its source config in more than paths and trial patch.
+
+    A cluster config is a copy made when ozify.py last ran. After a change to
+    the source, a push without ozify.py would run the old settings.
+    """
+    source = source_config(name, config_dir)
+    if source is None:
+        log.warning("%s: no source config found, settings not compared; give --config-dir", name)
+        return
+    want, got = run_settings(source), run_settings(HERE / f"{name}_ozstar.json")
+    diff = [f"{k} {got.get(k, '(none)')} (source {want.get(k, '(none)')})"
+            for k in sorted(want.keys() | got.keys()) if want.get(k, "(none)") != got.get(k, "(none)")]
+    if diff:
+        raise SystemExit(f"{name}_ozstar.json differs from {source}: {'; '.join(diff)}. Re-run ozify.py")
+
+
+def push(names: list[str], psf_globs: list[str] | None = None,
+         config_dir: Path | None = None) -> None:
     """Upload the job scripts and, if named, the rewritten configs.
 
     The mophongo source is not uploaded: ``setup`` clones it from GitHub on the
@@ -230,6 +277,8 @@ def push(names: list[str], psf_globs: list[str] | None = None) -> None:
     building a grid needs a MAST query for the wavefront OPD and so can only
     happen on the login node, one field at a time. Grids that already exist on
     a laptop are much cheaper to copy than to rebuild.
+
+    ``config_dir`` holds the source configs, see :func:`source_config`.
     """
     # files only: importing a job module leaves a __pycache__ directory here,
     # and scp refuses a directory without -r
@@ -250,6 +299,7 @@ def push(names: list[str], psf_globs: list[str] | None = None) -> None:
             raise SystemExit(f"{name}_ozstar.json writes to {got}, not "
                              f"{ozroot.out_dir(name)}; re-run ozify.py under the "
                              "current OZSTAR_RUN and OZSTAR_BASE")
+        check_against_source(name, config_dir)
     upload(files, ozroot.config_dir())
     log.info("pushed %d job script(s), %d config file(s)", len(scripts), len(files))
     if psf_globs:
@@ -634,7 +684,7 @@ def do_cert(args: argparse.Namespace) -> None:
 
 
 def do_push(args: argparse.Namespace) -> None:
-    push(args.names, PSF_GLOBS if args.psf else None)
+    push(args.names, PSF_GLOBS if args.psf else None, args.config_dir)
 
 
 def do_psf(args: argparse.Namespace) -> None:
@@ -795,6 +845,9 @@ def main() -> None:
     p.add_argument("names", nargs="*")
     p.add_argument("--psf", action="store_true",
                    help="also ship the local ePSF grids, saving a login-node build")
+    p.add_argument("--config-dir", type=Path, default=None,
+                   help="where the source configs are (default ../minerva and ../uncovered); push "
+                        "stops when a cluster config no longer has their settings")
     p.set_defaults(func=do_push)
 
     p = sub.add_parser("psf", help="build missing ePSF grids on the login node")

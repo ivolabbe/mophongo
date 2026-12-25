@@ -431,7 +431,7 @@ def main() -> None:
         log.info("+ submit.push(%d configs)%s", len(names),
                  " with the local PSF grids" if args.push_psf else "")
         if not args.dry_run:
-            submit.push(names, submit.PSF_GLOBS if args.push_psf else None)
+            submit.push(names, submit.PSF_GLOBS if args.push_psf else None, args.config_dir)
     if "setup" in todo:
         run_step(["submit.py", "setup", "--branch", args.ref], args.dry_run)
     if "seed" in todo and args.seed_from is not None:

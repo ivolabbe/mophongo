@@ -260,7 +260,10 @@ name; a new staged input), regenerate the source configs
 rewrite and push the cluster ones (`ozify.py`, `submit.py push`) before the
 next job. A campaign does the rewrite as its first step; a job started with
 `submit.py run` alone, such as a photometry pass (3.6), runs whatever config
-was pushed last. The September 2026 MINERVA configs, for example, predate the
+was pushed last. `submit.py push` compares each cluster config with its source
+and stops when a setting differs; paths, the run name and the trial patch may
+differ. `--config-dir` names a source directory other than `../minerva` and
+`../uncovered`. The September 2026 MINERVA configs, for example, predate the
 catalog columns of `fit.phot` and would give `ap_flux_est3` NaN.
 
 ### 3.2 Stage the inputs

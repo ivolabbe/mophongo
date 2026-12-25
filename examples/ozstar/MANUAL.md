@@ -346,7 +346,7 @@ $P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json   # ... every ba
 $P submit.py push uds_f770w egs_f770w
 $P submit.py run uds_f770w --step phot --time 01:00:00   # one band first
 $P submit.py run egs_f770w uds_f1280w --step phot        # then the rest
-$P submit.py fetch uds_f770w --psf                       # tables, logs and the rescaled maps
+$P submit.py fetch uds_f770w --psf                       # tables, logs and the PSF maps
 ```
 
 `setup` moves the run's clone to the current code and installs what that
@@ -361,10 +361,10 @@ What it does:
   and `<name>_residual.fits`. No scene is solved; the fitted amplitudes
   (`flux`, `err`, `err_pred`), scene and astrometry flags stay as they are.
 - Reads the PSF maps of the run directory and, with `psf.ee_anchor = "crds"`
-  (the default), ties their stamps to the CRDS encircled-energy curves and
-  saves them rescaled in place. The factor is recorded on the map and in the
-  table header (`EESCL<i>`), so the grids' own scale stays recoverable, and a
-  pass with `psf.ee_anchor = "none"` undoes it.
+  (the default), ties their stamps to the CRDS encircled-energy curves for
+  this pass. The factor is in the table header (`EESCL<i>`). The PSF and kernel
+  maps on disk stay as the fit left them; a missing map, or a kernel map that
+  does not fit the PSF maps, stops the pass.
 - Rewrites the total-flux columns (`flux_<i>_total`, `err_<i>_total`): a total
   is the fitted amplitude over the stamp sum `ee_psf_lo` of the PSF map, so it
   follows the scale of the stamps.

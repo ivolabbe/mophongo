@@ -81,17 +81,23 @@ def run_dir(tmp_path):
     gdf = gpd.GeoDataFrame(
         {
             "psf_key": [0, 1],
+            "psf_key_1": [0, 1],
+            "psf_key_2": [0, 1],
             "kernel_method": ["wiener", "wiener"],
             "kernel_reg": [1e-3, 1e-3],
             "kernel_psf_source": [_KERNEL_PSF_SOURCE] * 2,
             "psf_size": [4.0, 4.0],
+            "grid": ["detection"] * 2,
         },
         geometry=halves,
         crs="EPSG:4326",
     )
     prm = PSFRegionMap(gdf, psfs=np.stack([_kernel(1.0), _kernel(2.5)]))
-    for kind in ("kernel", "psf_lo", "psf_hi"):
+    for kind in ("kernel", "psf_lo"):
         prm.to_file(out / f"tiny_{kind}.geojson")
+    # nearly a point, so that the kernel is the right one for psf_lo
+    prm.psfs = np.stack([_kernel(0.3)] * 2)
+    prm.to_file(out / "tiny_psf_hi.geojson")
 
     cfg = {
         "name": "tiny",
@@ -254,7 +260,7 @@ def test_stamps_and_diag_cli_from_a_run_directory(run_dir, monkeypatch):
     Table(rows=[(1, 1, 32.0, 32.0, 0.0, 0.0, 2.5, 0.1, 1)],
           names=["id", "id_parent", "x", "y", "dx", "dy", "flux", "err", "id_scene"],
           ).write(run_dir / "tiny_templates.fits")
-    monkeypatch.setattr(Pipeline, "_ensure_maps", lambda self: None)
+    monkeypatch.setattr(Pipeline, "_load_fit_maps", lambda self: None)
 
     main(["stamps", str(run_dir), "1", "--half-size", "8"])
     main(["diag", str(run_dir), "1", "--size", "21"])

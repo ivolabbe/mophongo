@@ -664,9 +664,10 @@ to a run that was fitted without them:
 ```
 
 The step needs the run's output directory as the fit left it
-(`<name>_fit_table.fits`, `<name>_residual.fits`, and `<name>_stamps.h5` or
-`<name>_templates.fits` with the kernel map) and the inputs the config names,
-since the mosaics, segmentation map and catalog are read again.
+(`<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` or
+`<name>_templates.fits`, and the PSF and kernel maps) and the inputs the config
+names, since the mosaics, segmentation map and catalog are read again. The PSF
+and kernel maps are not changed; a missing or wrong one stops the step.
 
 What it writes:
 
@@ -941,7 +942,7 @@ also counts as stale). `build_kernels` reuses a cached map only when its
 recorded method matches the requested one: the matching method changes the
 flux scale at the percent level, so a map built another way is rebuilt rather
 than silently reused. Passing `overwrite=True` to either step forces a
-rebuild.
+rebuild. Reading a finished fit rebuilds nothing ({doc}`psf_maps`).
 
 **PSF grid auto-build.** Loading the ePSF grids matches files under `psf.dir`
 against `psf.pattern_hi`/`psf.pattern_lo`. When no file matches and

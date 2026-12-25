@@ -11,6 +11,7 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 from photutils.segmentation import SegmentationImage
 from tqdm import tqdm
 from astropy.nddata import block_reduce
+from scipy.fft import irfft2, next_fast_len, rfft2
 
 from .utils import as_label_array, bin_remap, fftconvolve
 from .psf_map import PSFRegionMap
@@ -2152,28 +2153,32 @@ class Templates:
 
         tmpls = self._templates
 
-        new_templates: list[Template] = []
-        for i, tmpl in enumerate(tqdm(tmpls, desc="Convolving templates")):
-
-            # Obtain kernel for this template
-            ra = dec = None
-            if isinstance(kernel, PSFRegionMap) or psf_lo is not None:
+        # the kernel region and the encircled energy at each source
+        keys, ee_psf = [0] * len(tmpls), [np.nan] * len(tmpls)
+        if isinstance(kernel, PSFRegionMap) or psf_lo is not None:
+            for i, tmpl in enumerate(tmpls):
                 x, y = tmpl.position_original
                 w_lookup = tmpl.wcs_original if tmpl.wcs_original is not None else tmpl.wcs
-                if w_lookup is not None:
-                    ra, dec = w_lookup.wcs_pix2world(x, y, 0)
-                else:
-                    ra, dec = x, y
-            kern = kernel.get_psf(ra, dec) if isinstance(kernel, PSFRegionMap) else kernel
-            ee_lo = psf_lo.get_ee_box(ra, dec) if psf_lo is not None else np.nan
+                ra, dec = w_lookup.wcs_pix2world(x, y, 0) if w_lookup is not None else (x, y)
+                if isinstance(kernel, PSFRegionMap):
+                    keys[i] = kernel.stamp_index(ra, dec)
+                if psf_lo is not None:
+                    ee_psf[i] = psf_lo.get_ee_box(ra, dec)
 
-            if _is_identity_kernel(kern):
-                new_tmpl = tmpl if inplace else deepcopy(tmpl)
-                new_tmpl.ee_psf_lo = ee_lo
-                if not inplace:
-                    new_templates.append(new_tmpl)
+        # Region by region, so that a kernel is tested and transformed once for
+        # all its templates and only one region's transforms are held.
+        out: list[Template] = list(tmpls)
+        kern, key, spectra = None, None, {}
+        for i in tqdm(sorted(range(len(tmpls)), key=keys.__getitem__), desc="Convolving templates"):
+            tmpl = tmpls[i]
+            if keys[i] != key:
+                key, spectra = keys[i], {}
+                kern = kernel.psfs[key] if isinstance(kernel, PSFRegionMap) else kernel
+                identity = _is_identity_kernel(kern)
+            out[i] = new_tmpl = tmpl if inplace else deepcopy(tmpl)
+            new_tmpl.ee_psf_lo = ee_psf[i]
+            if identity:
                 continue
-
 
             # Convolve on the stamp footprint (shared mode="same" convention):
             # the expansion to full support and the truncation back happen
@@ -2183,7 +2188,6 @@ class Templates:
             # the stamp keeps totals meaning "flux within the stamp box",
             # corrected onward by the finite-support EE (``ee_psf_lo``), the
             # same convention as the PSF throughput.
-            new_tmpl = tmpl if inplace else deepcopy(tmpl)
             # Convolve at the stamp's own width. The upcast to float64 was
             # pointless in both directions -- the result is cast straight back
             # below -- and scipy promotes to the wider operand, so BOTH sides
@@ -2192,22 +2196,26 @@ class Templates:
             # cube leaves the band PSF maps' stamp sums (throughput metadata)
             # untouched. Halves the FFT workspace of all 138,610 convolutions.
             kern_w = np.asarray(kern, dtype=tmpl.data.dtype)
-            new_tmpl.data = _convolve2d(tmpl.data, kern_w).astype(
-                tmpl.data.dtype, copy=False
-            )
+            new_tmpl.data = _convolve2d(tmpl.data, kern_w, spectra).astype(tmpl.data.dtype)
             new_tmpl.flag = tmpl.flag | Template.FLAG_CONVOLVED
-            new_tmpl.ee_psf_lo = ee_lo
 
-            if inplace:
-                # convolve_cutout returns a new Template; store it back so the
-                # inplace path actually keeps the convolved result
-                tmpls[i] = new_tmpl
-            else:
-                new_templates.append(new_tmpl)
-
-        return new_templates if not inplace else self._templates
+        return out if not inplace else self._templates
 
 
-def _convolve2d(image: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """Convolve and return an image-sized result using the shared convention."""
-    return fftconvolve(image, kernel, mode="same")
+def _convolve2d(
+    image: np.ndarray, kernel: np.ndarray, spectra: dict[tuple[int, int], np.ndarray] | None = None
+) -> np.ndarray:
+    """Convolve and return an image-sized result using the shared convention.
+
+    ``spectra`` holds the transforms of this ``kernel`` by transform shape: it is
+    filled and read here, for calls that share one kernel and dtype. The result
+    is a view into the full convolution, equal to that of the call without it.
+    """
+    if spectra is None:
+        return fftconvolve(image, kernel, mode="same")
+    shape = tuple(next_fast_len(n + m - 1, True) for n, m in zip(image.shape, kernel.shape))
+    if shape not in spectra:
+        spectra[shape] = rfft2(kernel, shape)
+    full = irfft2(rfft2(image, shape) * spectra[shape], shape)
+    y0, x0 = kernel.shape[0] // 2, kernel.shape[1] // 2
+    return full[y0 : y0 + image.shape[0], x0 : x0 + image.shape[1]]

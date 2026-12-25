@@ -649,6 +649,10 @@ class PSFRegionMap:
         coordinate is ``None`` or NaN, or the lookup fails, a warning is
         logged and the stamp at index 0 is returned. Requires ``psfs``.
         """
+        return self.psfs[self.stamp_index(ra, dec)]
+
+    def stamp_index(self, ra: float | None, dec: float | None) -> int:
+        """Index in ``psfs`` of the stamp :meth:`get_psf` returns at (ra, dec)."""
         if ra is None or dec is None or np.isnan(ra) or np.isnan(dec):
             key = 0
             logging.warning("RA/Dec is None or NaN, returning default kernel at index 0.")
@@ -658,7 +662,7 @@ class PSFRegionMap:
                 logging.warning("key are requested ra,dec is None or NaN, returning default kernel at index 0.")
                 key = 0
 
-        return self.psfs[key]
+        return key
 
     def _dense_psf_keys(self) -> np.ndarray:
         """Validate and return the dense integer key sequence of ``psfs``."""

@@ -33,6 +33,34 @@ def test_resampling_preserves_ee_metadata():
                 assert getattr(out, attr) == getattr(tmpl, attr), attr
 
 
+def test_region_by_region_equals_one_template_at_a_time():
+    """Kernel regions, stamp sizes and an identity kernel in mixed order: same pixels, same list order."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from mophongo.psf_map import PSFRegionMap
+
+    dtype = np.float32
+    rng = np.random.default_rng(4)
+    regions = gpd.GeoDataFrame({"psf_key": range(3)}, geometry=[box(100 * k, 0, 100 * (k + 1), 100) for k in range(3)])
+    kernels = rng.random((3, 14, 15))
+    kernels[1] = 0
+    kernels[1, 7, 7] = 1  # identity
+    kmap = PSFRegionMap(regions=regions, psfs=kernels)
+    parent, tmpls = np.zeros((100, 300), dtype), Templates()
+    for i, x in enumerate((250, 40, 150, 260, 60, 30, 240)):  # no WCS: positions are looked up as they are
+        tmpls._templates.append(Template(parent, (x, 50), (20 + 6 * (i % 3), 24), label=i))
+        tmpls._templates[-1].data = rng.random(tmpls._templates[-1].data.shape).astype(dtype)
+
+    want = [t.data if t.position_original[0] == 150 else
+            fftconvolve(t.data, kmap.get_psf(*t.position_original).astype(dtype)) for t in tmpls]
+    for got in (tmpls.convolve_templates(kmap), tmpls.convolve_templates(kmap, inplace=True)):
+        assert [t.id for t in got] == list(range(7))
+        for g, w in zip(got, want):
+            assert g.data.dtype == dtype and np.array_equal(g.data, w)
+            assert g.data.base is None  # not a view that keeps the full convolution
+
+
 def _paste_template(tmpl: Template, shape: tuple[int, int]) -> np.ndarray:
     image = np.zeros(shape, dtype=float)
     image[tmpl.slices_original] += tmpl.data[tmpl.slices_cutout]

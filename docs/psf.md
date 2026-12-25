@@ -273,7 +273,8 @@ The low-resolution model PSF can be broadened by an extra Gaussian before the
 kernels are built (`psf.blur_fwhm`). The `"default"` setting looks the FWHM up
 per filter in `mophongo.mock_mosaic.DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC`, which
 holds MIRI values (0.08 arcsec at F560W and F770W rising to 0.30 arcsec at
-F2100W; no broadening for filters it does not list). The broadening accounts
+F2100W; no broadening and a warning for filters it does not list, F1130W and
+F2550W among them: measure those on stars of the mosaic). The broadening accounts
 for real MIRI mosaics being broader than the optical `stpsf` model. Keep it on
 for MIRI bands in production; disable it (`psf.blur_fwhm` null) only to test
 the unbroadened model, for example when comparing drizzled model PSFs with

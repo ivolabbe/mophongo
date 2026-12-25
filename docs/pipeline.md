@@ -454,8 +454,9 @@ their defaults.
   {func}`mophongo.psf_factory.dates_from_csv`).
 - `blur_fwhm` (*float | str | None*, default `"default"`): extra Gaussian
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
-  per-filter value keyed by `filter_lo`; a number applies that value; `None`
-  applies no broadening.
+  per-filter value keyed by `filter_lo`; a band without a value (F1130W,
+  F2550W, every non-MIRI band) gets no broadening and a warning in the log. A
+  number applies that value; `None` applies no broadening.
 - `pixfrac_hi`, `pixfrac_lo` (*float | None*, default `None`): drizzle pixfrac
   of the mosaics. The model PSFs are drizzled with it, so a wrong value changes
   every flux (F560W: 1.0 in place of 0.75, at the same `blur_fwhm`, raises point

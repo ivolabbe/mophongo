@@ -2392,7 +2392,19 @@ class Pipeline:
         if blur == "default":
             from .mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
 
-            return DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC.get(self._filter_lo())
+            band = self._filter_lo()
+            fwhm = DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC.get(band)
+            if fwhm is None and not getattr(self, "_warned_no_blur", False):
+                self._warned_no_blur = True
+                logger.warning(
+                    'psf.blur_fwhm is "default", but %s has no entry in '
+                    "DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC (it has %s): the lo-res PSF model is NOT "
+                    "broadened. Measure the broadening on stars of this mosaic and set "
+                    "psf.blur_fwhm to it (FWHM in arcsec), or to null if none is intended.",
+                    band.upper() or "a band without a name",
+                    ", ".join(b.upper() for b in DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC),
+                )
+            return fwhm
         return float(blur) if blur else None
 
     def _size_kw(self) -> dict:

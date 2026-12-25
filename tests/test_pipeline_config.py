@@ -112,6 +112,23 @@ def test_blur_resolution_modes(tmp_path):
     assert pipe._blur_fwhm() is None
 
 
+@pytest.mark.parametrize("band, blur, warns", [
+    ("f1130w", "default", True), ("f2550w", "default", True), ("f1130w", None, False),
+    ("f1130w", 0.11, False), ("f770w", "default", False)])
+def test_default_blur_of_a_band_without_an_entry_warns_once(tmp_path, caplog, band, blur, warns):
+    """F103: a missing entry means an unbroadened PSF model; the log must say so."""
+    pipe = Pipeline.from_config(_write_config(tmp_path, {"filter_lo": band}))
+    pipe.run_config.psf.blur_fwhm = blur
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        for _ in range(3):  # a run asks for it several times
+            pipe._blur_fwhm()
+    messages = [m for m in caplog.messages if "blur_fwhm" in m]
+    assert len(messages) == int(warns), messages
+    if warns:
+        assert band.upper() in messages[0] and "NOT broadened" in messages[0]
+        assert "Measure the broadening on stars" in messages[0]
+
+
 def test_cache_paths_and_step_registry(tmp_path):
     pipe = Pipeline.from_config(_write_config(tmp_path))
     assert pipe.out_dir.exists()

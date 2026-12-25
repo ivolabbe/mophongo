@@ -198,3 +198,52 @@ def test_coarse_lo_psf_file_warns(tmp_path, caplog):
         pipe.build_psfs()
     assert pipe.prm_lo.pscale == pytest.approx(0.6, rel=1e-3)
     assert any("resizes it onto the detection grid" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("size", [None, 8.0])
+@pytest.mark.parametrize("n", [120, 121])
+def test_even_psf_file_ends_on_the_middle_pixel(tmp_path, caplog, n: int, size: float | None) -> None:
+    """A PSF file at the mosaic scale gives an odd stamp with the PSF on its middle pixel, also when its side is even.
+
+    An even file kept its center between two pixels, half a pixel from where the crop and the
+    kernel step put the center of an odd one, and the kernel shifted every model by that half pixel.
+    """
+    path = _mock(tmp_path)
+    _psf_file(tmp_path / "psf_n.fits", 1.2, 0.1, n)
+    cfg = json.loads(path.read_text())
+    cfg["psf"] = {"file_hi": str(tmp_path / "psf_n.fits"), "file_lo": str(tmp_path / "psf_n.fits"),
+                  "size": size, "blur_fwhm": None}
+    path.write_text(json.dumps(cfg))
+    pipe = pipeline.Pipeline.from_config(str(path))
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        stamp, scale, _ = pipe._image_psf_stamp(cfg["psf"]["file_lo"], cfg["sci_hi"])
+    m = stamp.shape[0]
+    assert m % 2 == 1 and stamp.shape == (m, m) and scale == pytest.approx(0.1, rel=1e-3)
+    truth = _gauss(m, 1.2 / scale, m // 2, m // 2)
+    np.testing.assert_allclose(stamp, truth, atol=2e-3 * truth.max())
+    assert any("even-sided" in r.getMessage() for r in caplog.records) == (n == 120)
+
+
+@pytest.mark.parametrize("scale_p", [0.05, 0.1 / 3, 0.0625])
+def test_finer_psf_file_is_summed_over_the_mosaic_pixels(tmp_path, scale_p: float) -> None:
+    """A PSF file on finer pixels than the mosaic gives the PSF of the binned image, not a point-sampled one.
+
+    Point sampling left out the larger pixel: a 0.13" PSF came out 16% too narrow at a 2x
+    binning, with 61% instead of 48% of its light in the central pixel.
+    """
+    from scipy.special import erf
+
+    def pixel_integrated(n: int, scale: float) -> np.ndarray:
+        s = 0.16 / scale / 2.3548 * np.sqrt(2)
+        e = erf((np.arange(n + 1) - n / 2) / s)
+        return np.outer(np.diff(e), np.diff(e)) / 4
+
+    path = _mock(tmp_path)
+    cfg = json.loads(path.read_text())
+    n = 2 * int(2.0 / scale_p) + 1
+    fits.writeto(tmp_path / "fine.fits", pixel_integrated(n, scale_p), fits.Header({"PIXSCALE": scale_p}))
+    pipe = pipeline.Pipeline.from_config(str(path))
+    stamp, scale, _ = pipe._image_psf_stamp(str(tmp_path / "fine.fits"), cfg["sci_hi"])
+    truth = pixel_integrated(stamp.shape[0], scale)
+    assert stamp.sum() == pytest.approx(1.0, abs=1e-6)
+    assert np.abs(stamp - truth).max() < 0.02 * truth.max()

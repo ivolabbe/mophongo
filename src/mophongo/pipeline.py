@@ -259,7 +259,7 @@ class PsfConfig:
     # Spatially constant PSFs read from image files, for facilities without
     # STDPSF grids or grizli per-frame WCS tables (Roman, Euclid, HST, Spitzer,
     # WISE, ground-based imaging). Each file is a centered stamp in the primary
-    # HDU; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
+    # HDU, best with an odd side; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
     # WCS, and is otherwise taken to be the band's mosaic scale. Stamps on
     # another scale are resampled onto the mosaic grid. The stamp sum is the PSF
     # throughput (encircled energy inside the stamp), so normalize the file to
@@ -2607,12 +2607,17 @@ class Pipeline:
         the model by half a detection pixel (k = 2) and changes its shape: +3.6% flux at
         a 6x nesting, +0.7% at 3x (tests/test_image_psf.py mock); at 2x, -1.1% to -0.3%
         without the astrometry fit and +0.6% to 0.0% with it (TODO.md).
+        The center of the file is ``(n - 1) / 2``: its middle pixel, or for an even side the
+        corner between the four middle pixels. The stamp returned has an odd side with the
+        PSF on its middle pixel, so an even file is resampled also at the same scale.
         Resampling is cubic about the center and keeps the sum, which is the
-        throughput. ``psf.size`` crops the stamp.
+        throughput. A target pixel larger than the file's gets the sum over its area,
+        as when the image is binned; the file's values are taken to be integrated over
+        the file's own pixels. ``psf.size`` crops the stamp.
         """
         from astropy.io import fits
         from astropy.wcs.utils import proj_plane_pixel_scales
-        from scipy.ndimage import map_coordinates
+        from scipy.ndimage import map_coordinates, spline_filter
 
         hdr_m = fits.getheader(mosaic)
         wcs_m = WCS(hdr_m).celestial
@@ -2629,13 +2634,26 @@ class Pipeline:
         total = float(stamp.sum())
         if finer is not None and scale_p < scale_m * (1 - 1e-3):
             scale_m = float(np.mean(proj_plane_pixel_scales(WCS(fits.getheader(finer)).celestial)) * 3600.0)
-        if abs(scale_p / scale_m - 1.0) > 1e-3:
+        even = any(side % 2 == 0 for side in stamp.shape)
+        if even:
+            logger.warning("%s: even-sided PSF stamp %s; its center is taken to be between the middle pixels "
+                           "and it is resampled onto an odd side, which blurs a sharp PSF. Give an odd side", Path(path).name, stamp.shape)
+        if even or abs(scale_p / scale_m - 1.0) > 1e-3:
             half_arcsec = (min(stamp.shape) - 1) / 2 * scale_p
             n = 2 * int(np.floor(half_arcsec / scale_m)) + 1
             c_in = (np.array(stamp.shape) - 1) / 2.0
             g = (np.arange(n) - (n - 1) / 2.0) * scale_m / scale_p
-            yy, xx = np.meshgrid(g + c_in[0], g + c_in[1], indexing="ij")
-            out = map_coordinates(stamp, [yy, xx], order=3, mode="constant", cval=0.0)
+            # A coarser pixel sums the file over its area: m x m samples, spaced so that they add
+            # the second moment of the larger pixel, (r^2 - 1) / 12. For an integer ratio r this
+            # is the r x r block sum.
+            r = max(scale_m / scale_p, 1.0)
+            m = int(np.ceil(r - 1e-3))
+            step = np.sqrt((r**2 - 1) / (m**2 - 1)) if m > 1 else 0.0
+            sub = (np.arange(m) - (m - 1) / 2.0) * step
+            coef = spline_filter(stamp, order=3)  # once, not for each of the m x m samples
+            out = sum(map_coordinates(coef, np.meshgrid(g + c_in[0] + dy, g + c_in[1] + dx, indexing="ij"),
+                                      order=3, mode="constant", cval=0.0, prefilter=False)
+                      for dy in sub for dx in sub)
             stamp = out * (total / out.sum()) if out.sum() != 0 else out
             logger.info("%s: resampled PSF from %.4f to %.4f arcsec/pix (%dx%d)",
                         Path(path).name, scale_p, scale_m, n, n)

@@ -18,13 +18,14 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 import numpy as np
 import pytest
 from numpy.polynomial.chebyshev import chebval
+from astropy.table import Table
 from scipy.ndimage import shift as nd_shift
 
 from utils import make_simple_data
 from mophongo.psf import PSF
 from mophongo.templates import Templates, Template
 from mophongo.fit import SparseFitter, FitConfig
-from mophongo.astrometry import AstroCorrect, AstroMap, cheb_basis
+from mophongo.astrometry import AstroCorrect, AstroMap, cheb_basis, measure_template_shifts
 from mophongo.scene import make_scene_basis, assemble_scene_system_AB
 from mophongo.scene_fitter import SceneFitter, build_normal
 
@@ -117,6 +118,29 @@ def test_astromap_recovers_shift():
 # ---------------------------------------------------------------------------
 # applying a solved field, and the basis it is expressed in
 # ---------------------------------------------------------------------------
+
+
+def test_correlation_shift_has_no_zero_point_offset():
+    """The correlation method returns the true shift at every sub-pixel phase of the source.
+
+    It measured from the source position in the cutout instead of the zero-lag pixel, which
+    gave 0 to -1 pixel per axis for two identical images.
+    """
+    y, x = np.mgrid[:80, :80]
+
+    def star(x0: float, y0: float) -> np.ndarray:
+        return np.exp(-((x - x0) ** 2 + (y - y0) ** 2) / (2 * 2.0**2))
+
+    am = AstroMap(order=0, method="correlation")
+    for x0, y0 in np.random.default_rng(1).uniform(35, 45, (10, 2)):
+        for sx, sy in ((0.0, 0.0), (0.4, -0.3)):
+            img1, img2 = star(x0, y0), star(x0 + sx, y0 + sy)
+            _, dx, dy, _ = am._measure(img1, img2, Table({"x": [x0], "y": [y0]}))
+            np.testing.assert_allclose([dx[0], dy[0]], [sx, sy], atol=0.05)
+            tmpl = Template(img1, (x0, y0), (40, 40), label=1)
+            tmpl.flux, tmpl.err = 100.0, 1.0
+            _, dx, dy, _ = measure_template_shifts([tmpl], [1.0], img2 - img1, method="correlation")
+            np.testing.assert_allclose([dx[0], dy[0]], [sx, sy], atol=0.05)
 
 
 def test_apply_template_shifts_uses_shift_field():

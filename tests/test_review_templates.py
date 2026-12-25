@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
+import dis
+import types
+from collections.abc import Iterator
+from pathlib import Path
+
 import numpy as np
 import pytest
 from astropy.wcs import WCS, Sip
 
+from mophongo import templates
 from mophongo.templates import AlignedCutout, Template, Templates, scale_wcs_pixel
 from mophongo.utils import bin_remap
 
@@ -212,3 +219,50 @@ def test_convolve_templates_on_an_empty_list_names_the_likely_causes() -> None:
         tmpls.convolve_templates(np.ones((3, 3)) / 9.0)
     msg = str(exc.value)
     assert "catalog" in msg and "weight" in msg and "segmentation" in msg
+
+
+# ---------------------------------------------------------------------------
+# F097: the cutout holds the whole segment
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fx", [-0.5, -0.3, 0.0, 0.3, 0.5])
+@pytest.mark.parametrize("fy", [-0.5, -0.3, 0.0, 0.3, 0.5])
+def test_template_cutout_holds_the_whole_segment(fx: float, fy: float) -> None:
+    """Every segment pixel is in the template at any sub-pixel position and off-center segment.
+
+    A position above the pixel center dropped the lowest row and column of a segment that
+    reaches farther down (left) than up (right).
+    """
+    for dy, dx in ((0, 0), (-9, 0), (0, -9), (9, 9)):
+        segmap = np.zeros((80, 80), np.int32)
+        segmap[25 + min(dy, 0) : 56 + max(dy, 0), 25 + min(dx, 0) : 56 + max(dx, 0)] = 1
+        tmpls = Templates()
+        tmpls.extract_templates(np.ones((80, 80)), segmap, [(40.0 + fx, 40.0 + fy)])
+        assert np.count_nonzero(tmpls.templates[0].data) == np.count_nonzero(segmap), (dy, dx)
+
+
+# ---------------------------------------------------------------------------
+# F008: names that no function can resolve
+# ---------------------------------------------------------------------------
+
+
+def test_every_global_name_used_in_templates_exists() -> None:
+    """No function of the module reads a name that is neither defined nor imported there.
+
+    AlignedCutout.upsample called expand_remap, which was not imported, so it raised NameError
+    for every factor above one.
+    """
+
+    def global_reads(code: types.CodeType) -> Iterator[tuple[str, str]]:
+        for ins in dis.get_instructions(code):
+            if ins.opname == "LOAD_GLOBAL":
+                yield code.co_name, ins.argval
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                yield from global_reads(const)
+
+    path = Path(templates.__file__)
+    code = compile(path.read_text(), str(path), "exec")
+    known = set(vars(templates)) | set(dir(builtins))
+    assert not {(fn, name) for fn, name in global_reads(code) if name not in known}

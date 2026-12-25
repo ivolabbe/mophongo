@@ -406,31 +406,6 @@ class AlignedCutout:
         out.data[...] = data_lo
         return out
 
-    def upsample(self, factor: int, conserve_sum: bool = True) -> "AlignedCutout":
-        """
-        Return a new cutout expanded by integer `factor`:
-          • uses block replication (optionally flux-conserving)
-          • correct position & WCS updates
-        """
-        f = int(factor)
-        if f < 1:
-            raise ValueError("factor must be >= 1")
-        if f == 1:
-            return deepcopy(self)
-
-        data_hi = _block_replicate(self.data, f, conserve_sum=conserve_sum)
-
-        pos_hi = expand_remap(self.input_position_original, f)  # (x, y)
-        shape_input_hi = (self.shape_input[0] * f, self.shape_input[1] * f)
-        wcs_hi = scale_wcs_pixel(self.wcs, pixel_scale_factor=1.0 / f, new_shape=shape_input_hi)
-
-        align_hi = self.align * f
-
-        dummy = np.zeros(shape_input_hi, dtype=np.float32)
-        out = AlignedCutout(dummy, tuple(pos_hi), data_hi.shape, align=align_hi, copy=True, wcs=wcs_hi)
-        out.data[...] = data_hi
-        return out
-
 
 class Template(Cutout2D):
     """Cutout-based template storing slice bookkeeping."""
@@ -1677,6 +1652,8 @@ class Templates:
         keep, dropped = [], []
         for tmpl in self._templates:
             if tmpl.wcover > atol:
+                # the bit may be left from an earlier band that did not cover it
+                tmpl.flag &= ~Template.FLAG_OUTSIDE_WEIGHT
                 keep.append(tmpl)
             else:
                 # Flag before dropping. The template objects are shared with
@@ -1937,9 +1914,11 @@ class Templates:
             bbox = seg_bbox[int(np.searchsorted(seg_labels, label))]
 
             # Make bbox symmetric around the center to ensure proper centering
-            # enfore minimum size
-            height = max(y - bbox.iymin, bbox.iymax - y, min_size // 2) * 2
-            width = max(x - bbox.ixmin, bbox.ixmax - x, min_size // 2) * 2
+            # enfore minimum size. Both extents count the center pixel (iymax is
+            # exclusive): Cutout2D starts at ceil(pos - size / 2), one pixel
+            # higher when the position is above the pixel center.
+            height = max(y - bbox.iymin + 1, bbox.iymax - y, min_size // 2) * 2
+            width = max(x - bbox.ixmin + 1, bbox.ixmax - x, min_size // 2) * 2
             sized.append((pos, int(label), height, width))
 
         if n_uncovered:

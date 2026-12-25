@@ -67,7 +67,7 @@ from scipy.ndimage import binary_dilation
 import numpy as np
 
 import numpy as np
-from scipy.ndimage import binary_dilation, gaussian_filter, zoom
+from scipy.ndimage import binary_dilation, gaussian_filter
 from astropy.stats import mad_std
 from photutils.segmentation import detect_sources
 from skimage.morphology import disk
@@ -106,28 +106,26 @@ def bg_gaussian_normalized(img, bgmask, sigma=20.0, truncate=3.0):
 
 def expand_to_full(img_binned: np.ndarray, step: int, full_shape: tuple[int, int]) -> np.ndarray:
     """
-    Linearly upsample a coarse image/mask to `full_shape` with bilinear interpolation.
+    Upsample a block-binned image/mask to `full_shape` with bilinear interpolation.
+
+    Coarse sample ``i`` sits at the center of its block, pixel ``i * step + (step - 1) / 2``.
+    Pixels beyond the outermost block centers, also those of an incomplete last block, get
+    the value of the nearest block.
 
     Parameters
     ----------
     img_binned : (Hc, Wc) coarse array (float or bool)
-    step       : nominal binning factor (unused in math, kept for API symmetry)
+    step       : binning factor
     full_shape : (H, W) target shape
 
     Returns
     -------
     (H, W) float32 interpolated array in [0, 1] if input was a mask.
     """
-    Hc, Wc = img_binned.shape
-    H, W = full_shape
-    zy = H / float(Hc)
-    zx = W / float(Wc)
-    out = zoom(img_binned.astype(np.float32), (zy, zx), order=1, mode="nearest", prefilter=False)
-    # Ensure exact shape
-    out = out[:H, :W]
-    if out.shape[0] < H or out.shape[1] < W:
-        out = np.pad(out, ((0, H - out.shape[0]), (0, W - out.shape[1])), mode="edge")
-    return out.astype(np.float32)
+    return ndi.affine_transform(
+        img_binned.astype(np.float32), (1.0 / step,) * 2, offset=0.5 / step - 0.5,
+        output_shape=tuple(full_shape), order=1, mode="nearest", prefilter=False,
+    )
 
 
 #: Minimum fraction of valid coarse blocks that must survive the source mask

@@ -61,10 +61,8 @@ def _safe_centroid_quadratic(img, x0, y0, box):
     return cx, cy
 
 
-def _xcorr_shift(
-    model: np.ndarray, tmpl: np.ndarray, centre: Tuple[float, float], box: int = 5
-) -> np.ndarray:
-    """Sub-pixel shift from the peak of the normalised cross-correlation."""
+def _xcorr_shift(model: np.ndarray, tmpl: np.ndarray, box: int = 5) -> np.ndarray:
+    """Sub-pixel shift ``(dx, dy)`` of ``model`` against ``tmpl``, from the cross-correlation peak."""
     cc = fftconvolve(model, tmpl[::-1, ::-1], mode="same")
     j, i = np.unravel_index(np.argmax(cc), cc.shape)
     sl_y = slice(max(0, j - box), min(cc.shape[0], j + box + 1))
@@ -78,9 +76,10 @@ def _xcorr_shift(
         cx, cy = centroid_com(sub)
     if np.isnan(cx) or np.isnan(cy):
         return np.array([np.nan, np.nan])
-    xc, yc = centre
-    dx = (sl_x.start + cx) - xc
-    dy = (sl_y.start + cy) - yc
+    # zero lag of the "same" crop: n - 1 of the full array minus its start, n // 2
+    ny, nx = tmpl.shape
+    dx = (sl_x.start + cx) - (nx - 1 - nx // 2)
+    dy = (sl_y.start + cy) - (ny - 1 - ny // 2)
     return np.array([dx, dy])
 
 
@@ -137,7 +136,7 @@ def measure_template_shifts(
         centre = cut_tmpl.input_position_cutout
 
         if use_xcorr:
-            shift = _xcorr_shift(model, cut_tmpl.data, centre, box=box_size)
+            shift = _xcorr_shift(model, cut_tmpl.data, box=box_size)
         else:
             try:
                 cx_m, cy_m = centroid_quadratic(model, *centre, fit_boxsize=box_size)
@@ -495,7 +494,7 @@ class AstroMap:
                 centre1 = centre2 = cut1.input_position_cutout
 
             if self.method.lower() == "correlation" and (wcs1 is None or wcs2 is None):
-                shift = _xcorr_shift(cut2.data, cut1.data, centre2, box=self.box_size)
+                shift = _xcorr_shift(cut2.data, cut1.data, box=self.box_size)
             else:
                 try:
                     cx1, cy1 = _safe_centroid_quadratic(

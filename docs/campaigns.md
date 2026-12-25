@@ -37,8 +37,12 @@ belong to the field rather than to any band:
 - the **30" halo grids**, when `repair_saturated` is on — their pattern is
   derived from `psf.pattern_hi`, so they are shared the same way;
 - the **saturation repair**. `Pipeline._repair_provenance` keys the cache on
-  the detection image, its weight, `psf.pattern_hi`, the halo pattern,
-  `repair_kwargs` and the trial box. Nothing in that varies between bands.
+  the detection image, its weight, the segmentation map and the catalog (path
+  and modification time of each), `psf.pattern_hi`, the halo pattern,
+  `repair_kwargs`, the trial box and the version of the repair code
+  (`REPAIR_CACHE_VERSION`). None of these varies between the bands of a field,
+  as long as their configs name the same segmentation map and catalog. Bands
+  that name different ones do not share a cache and rebuild each other's.
 
 Submit a field's bands together without preparing any of it and every band
 rebuilds the same grids and re-runs the same repair. Worse, they do it at the

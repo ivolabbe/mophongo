@@ -126,8 +126,13 @@ MIRI fluxes on F444W high: +1.3% F560W, +0.7% F770W, +0.2% F1000W, 0.0%
 F1800W on a mock with centered stamps.
 
 Two attributes expose the exposure geometry: `footprint`, a dict mapping each
-exposure key to its sky-footprint `shapely` Polygon, and `driz_footprint`,
-the mosaic outline. The region maps of {doc}`psf_maps` are built from them.
+exposure key to the sky area where it has data in the mosaic (`shapely`
+Polygon or MultiPolygon), and `driz_footprint`, the mosaic outline. The region
+maps of {doc}`psf_maps` are built from them, and an exposure enters the PSF only
+at positions inside its own footprint. For a full-array MIRI image the footprint
+is the imager and the Lyot field: the mosaics have no data from the 4QPM
+coronagraphs, a quarter of the array. Until 2026-12-25 the whole array counted;
+PSF maps built before that keep those stacks until they are rebuilt.
 
 ```python
 from mophongo.psf import DrizzlePSF

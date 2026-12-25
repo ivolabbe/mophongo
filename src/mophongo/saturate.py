@@ -723,6 +723,7 @@ def repair_saturated_holes(
     if sky_sample and valid.size > sky_sample:
         rng = np.random.default_rng(0)
         valid = rng.choice(valid, size=sky_sample, replace=False)
+    valid = valid[np.isfinite(valid)]  # one NaN would make the sky NaN and reject every hole
     sky = float(np.median(valid)) if valid.size else 0.0
     sky_noise = float(mad_std(valid, ignore_nan=True)) if valid.size else 1.0
     if not np.isfinite(sky_noise) or sky_noise <= 0:

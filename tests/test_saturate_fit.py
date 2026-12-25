@@ -1,0 +1,113 @@
+"""Regression tests for the star fit of :func:`mophongo.saturate.repair_saturated_holes`.
+
+Findings of the reviews of 2026-12-06 (F###) and 2026-12-25 (UTIL-##). Every star is
+drizzled with the PSF that the fit uses, so its true flux is known. The ePSF is a fake
+Gaussian: no PSF grids, exposure listings or network access.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from pathlib import Path
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.wcs import WCS
+from shapely.geometry import Polygon
+
+from mophongo.psf import DrizzlePSF
+from mophongo.saturate import repair_saturated_holes
+from mophongo.utils import get_wcs_pscale
+
+SIZE = 160
+C = SIZE // 2
+NOISE = 0.01
+STAR = 5000.0
+
+
+class _FakeEPSF:
+    """Unit-integral Gaussian ePSF (sigma in pixels) on a grid of 100 native pixels."""
+
+    filter_pattern = "TEST"
+
+    def __init__(self, sigma: float = 2.0) -> None:
+        self.epsf = OrderedDict({"TEST": np.ones((401, 401, 1), dtype=np.float32)})
+        self.extended_epsf: dict = {}
+        self.sigma = sigma
+
+    def get_at_position(self, x: float, y: float, filter: str, rot90: int = 0) -> np.ndarray:
+        return self.epsf[filter][:, :, 0]
+
+    def eval_ePSF(self, psf_xy, dx, dy, extended_data=None) -> np.ndarray:
+        g = np.exp(-0.5 * (dx**2 + dy**2) / self.sigma**2)
+        return (g / (2.0 * np.pi * self.sigma**2)).astype(np.float32)
+
+
+def _wcs() -> WCS:
+    w = WCS(naxis=2)
+    w.wcs.crpix = [SIZE / 2 + 0.5, SIZE / 2 + 0.5]
+    w.wcs.crval = [34.5, -5.2]
+    w.wcs.cdelt = [-0.04 / 3600.0, 0.04 / 3600.0]
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.pixel_shape = (SIZE, SIZE)
+    w.pscale = get_wcs_pscale(w)
+    return w
+
+
+def _header() -> fits.Header:
+    """Header of the mosaic, with the drizzle cards that the PSF drizzle reads."""
+    hdr = _wcs().to_header()
+    hdr["KERNEL"], hdr["PIXFRAC"] = "square", 0.75
+    return hdr
+
+
+def _dpsf(tmp_path: Path, epsf: _FakeEPSF) -> DrizzlePSF:
+    """One exposure on the pixel grid of the mosaic."""
+    path = tmp_path / "mosaic.fits"
+    fits.writeto(path, np.zeros((SIZE, SIZE), np.float32), _header(), overwrite=True)
+    flt = _wcs()
+    flt.expweight = 1.0
+    key = ("synthetic_flt.fits", 1)
+    info = ([key], {key: flt}, {key: Polygon(flt.calc_footprint())}, {key: fits.Header()})
+    return DrizzlePSF(driz_image=str(path), info=info, epsf_obj=epsf)
+
+
+def _psf_at(dpsf: DrizzlePSF, x: float, y: float) -> np.ndarray:
+    ra, dec = (float(v) for v in _wcs().pixel_to_world_values(x, y))
+    return np.asarray(dpsf.get_psf(ra=ra, dec=dec, filter="TEST", wcs_slice=_wcs()), dtype=float)
+
+
+def _images(truth: np.ndarray, hole: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Truth plus noise, without data in the hole."""
+    sci = (truth + np.random.default_rng(3).normal(0.0, NOISE, truth.shape)).astype(np.float32)
+    wht = np.full(truth.shape, NOISE**-2, dtype=np.float32)
+    sci[hole] = wht[hole] = 0.0
+    return sci, wht
+
+
+def _radius(x: float = C, y: float = C) -> np.ndarray:
+    yy, xx = np.indices((SIZE, SIZE))
+    return np.hypot(yy - y, xx - x)
+
+
+def _repair(sci: np.ndarray, wht: np.ndarray, dpsf: DrizzlePSF, **kw) -> dict:
+    kw = {"fwhm_pix": 4.7, "min_buffer_snr": 50.0, **kw}
+    return repair_saturated_holes(sci, wht, dpsf=dpsf, wcs=_wcs(), psf_filter="TEST", **kw)
+
+
+def test_a_nan_pixel_does_not_switch_the_repair_off(tmp_path: Path) -> None:
+    """UTIL-05 = F064: one NaN at positive weight gave sky = NaN, and every star was
+    rejected as 'not saturation'.
+    """
+    dpsf = _dpsf(tmp_path, _FakeEPSF())
+    truth = STAR * _psf_at(dpsf, C, C)
+    hole = _radius() <= 3
+    sci, wht = _images(truth, hole)
+    sci[5, 7] = np.nan
+
+    res = _repair(sci, wht, dpsf)
+
+    assert np.isfinite(res["sky"])
+    assert res["fits"]["ok"].tolist() == [True]
+    assert res["sci"][hole].sum() == pytest.approx(truth[hole].sum(), rel=0.01)

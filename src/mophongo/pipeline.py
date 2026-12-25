@@ -6583,6 +6583,7 @@ class Pipeline:
             if self.weights is not None and len(self.weights):
                 scheme_kw.setdefault("detection_weight", self.weights[0])
             positions = list(zip(cat["x"], cat["y"]))
+            ids = [int(i) for i in cat["id"]]
             min_snr = float(config.template_min_snr)
             if min_snr > 0:
                 snr = self._template_snr(cat)
@@ -6593,12 +6594,14 @@ class Pipeline:
                     min_snr, int(keep.sum()), len(keep), int((~keep).sum()),
                 )
                 positions = [p for p, k in zip(positions, keep) if k]
+                ids = [i for i, k in zip(ids, keep) if k]
             self.tmpls.extract_templates(
                 images[0],
                 segmap,
                 positions,
                 wcs=wcs[0] if wcs is not None else None,
                 dilate_segmap=config.template_dilate_segmap,
+                ids=ids,
                 **scheme_kw,
             )
             if "is_deblended" in cat.colnames:

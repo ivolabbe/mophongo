@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
+import pickle
 import types
 from pathlib import Path
 
@@ -445,6 +447,22 @@ def test_photometry_on_the_pages_has_the_zeropoints_of_the_fit(tmp_path: Path, d
                          Table({"id": np.arange(1, n + 1), "use_phot": np.ones(n, int)}))
     stats = Table.read(tmp_path / "miri_fit_residuals.csv")
     assert list(stats["band"]) == ["f444w", "f770w", "f1500w"] and np.allclose(stats["median"], 1.0)
+
+
+def test_overview_with_a_source_requested_by_id(tmp_path: Path, driver: types.ModuleType,
+                                                tables: tuple[Table, Table, Table]) -> None:
+    """targets.json may hold the class of ids given with --ids, which select_classes does not return."""
+    for name, table in zip(("cat", "zout", "rel"), tables):
+        table.write(tmp_path / f"{name}.fits")
+    (tmp_path / "targets.json").write_text(json.dumps({"red": [6], sp.REQUESTED: [8]}))
+    (tmp_path / "eazy_fits.pkl").write_bytes(pickle.dumps(
+        {i: {"release": _fit(2.0, 1.0), driver.NEW: _fit(2.1, 1.0)} for i in (6, 8)}))
+    args = argparse.Namespace(command="overview", catalog=tmp_path / "cat.fits", zout=tmp_path / "zout.fits",
+                              release_zout=tmp_path / "rel.fits", out=tmp_path, lrds=None, survey="test",
+                              release_label="release")
+    driver.cmd_overview(args, driver.read_table(args.catalog))
+    for name in (f"sed_{sp.REQUESTED}.png", "photoz_comparison.png", "diagnostics.md"):
+        assert (tmp_path / name).stat().st_size > 0
 
 
 def test_load_run_reads_a_relative_h5_from_the_callers_directory(tmp_path: Path,

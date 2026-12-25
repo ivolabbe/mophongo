@@ -283,8 +283,9 @@ def cmd_overview(args: argparse.Namespace, cat: Table) -> None:
         titles, notes = sp.panel_text(cls, cat, rows, q)
         left_out = {i: sp.catalog_miri(cat, row[i], eazy_fits[i][NEW]["band"]) for i in ids}
         sp.overview_page(eazy_fits, ids, titles, notes, args.out / f"sed_{cls}.png",
-                         f"{survey}: {sp.class_title(cls)}. The first {len(ids)} of {len(every[cls])}.", left_out,
-                         label=NEW, draw_fit=cls != "stars", overlay=args.release_label if cls == "z9" else None)
+                         f"{survey}: {sp.class_title(cls)}. The first {len(ids)} of {len(every.get(cls, ids))}.",
+                         left_out, label=NEW, draw_fit=cls != "stars",
+                         overlay=args.release_label if cls == "z9" else None)
     use = np.asarray(cat["use_phot"]) == 1
     lines = [f"# {survey}: EAZY with MIRI, diagnostics", "",
              f"Catalog {args.catalog.name}; new run {args.zout.name}; release run {args.release_zout.name}. "

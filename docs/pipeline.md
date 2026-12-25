@@ -442,8 +442,9 @@ their defaults.
   {func}`mophongo.psf_factory.dates_from_csv`).
 - `blur_fwhm` (*float | str | None*, default `"default"`): extra Gaussian
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
-  per-filter value keyed by `filter_lo`; a number applies that value; `None`
-  applies no broadening.
+  per-filter value keyed by `filter_lo`; a band without a value (F1130W,
+  F2550W, every non-MIRI band) gets no broadening and a warning in the log. A
+  number applies that value; `None` applies no broadening.
 
 ### PSFs from image files (any facility)
 

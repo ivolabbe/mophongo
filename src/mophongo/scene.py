@@ -736,11 +736,10 @@ def measure_anchor_shifts(
         if kind == FLUX:
             return t.data[t.slices_cutout]
         if j not in grads:
-            arr = np.asarray(t.data, dtype=float)
-            if arr.shape[0] < 2 or arr.shape[1] < 2:
+            if t.data.shape[0] < 2 or t.data.shape[1] < 2:
                 grads[j] = None
             else:
-                gy_j, gx_j = np.gradient(arr)
+                gx_j, gy_j = t.gradients()
                 sc_j = t.slices_cutout
                 grads[j] = (-gx_j[sc_j], -gy_j[sc_j])
         g = grads[j]
@@ -1017,12 +1016,11 @@ def assemble_scene_system_AB(
 
     def _gx_gy_for(i_local: int) -> tuple[np.ndarray, np.ndarray]:
         if i_local not in grad_cache:
-            arr = templates[i_local].data.astype(float)
-            if arr.shape[0] < 2 or arr.shape[1] < 2:
-                gy = np.zeros_like(arr)
-                gx = np.zeros_like(arr)
+            shape = templates[i_local].data.shape
+            if shape[0] < 2 or shape[1] < 2:
+                gx, gy = np.zeros(shape), np.zeros(shape)
             else:
-                gy, gx = np.gradient(arr)  # gy=d/dy, gx=d/dx
+                gx, gy = templates[i_local].gradients()
             grad_cache[i_local] = (gx, gy)
         return grad_cache[i_local]
 

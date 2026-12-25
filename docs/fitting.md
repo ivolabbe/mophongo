@@ -345,7 +345,10 @@ T_i(\mathbf{r} - \boldsymbol{\delta}) \approx
 T_i - \delta x\,\partial_x T_i - \delta y\,\partial_y T_i ,
 $$
 
-with gradients from `np.gradient` of the template stamp. The shift field is a
+with gradients from `np.gradient` of the template stamp
+({meth}`mophongo.templates.Template.gradients`). On the upsample path that is
+the shifted stamp from before the block projection, and the gradients are then
+averaged over the native-pixel blocks like the template. The shift field is a
 Chebyshev polynomial over scene coordinates scaled to roughly $[-1, 1]$:
 $\delta x(x,y) = \sum_k \beta^x_k\,\phi_k(u,v)$ and likewise for $\delta y$,
 where $\phi_k$ are the 2-D Chebyshev cross terms

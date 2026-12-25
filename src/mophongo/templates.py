@@ -136,6 +136,14 @@ def _project_blocks(arr: np.ndarray, fact: int) -> np.ndarray:
     return np.repeat(np.repeat(native, fact, axis=0), fact, axis=1) / float(fact * fact)
 
 
+def _shift_stamp(arr: np.ndarray, shift_xy: Sequence[float]) -> np.ndarray:
+    """Cubic-spline shift by ``(dx, dy)`` pixels, zero outside the stamp."""
+    from scipy.ndimage import shift as nd_shift
+
+    dx, dy = shift_xy
+    return nd_shift(arr, (dy, dx), order=3, mode="constant", cval=0.0, prefilter=True)
+
+
 def _is_identity_kernel(kernel: np.ndarray | None) -> bool:
     """Return True for a centered delta-function convolution kernel."""
     if kernel is None:
@@ -715,6 +723,29 @@ class Template(Cutout2D):
 
         return new_template
 
+    def gradients(self) -> tuple[np.ndarray, np.ndarray]:
+        """Derivatives ``(d/dx, d/dy)`` of ``data`` for a move of the source.
+
+        For a template on native-pixel blocks these are the block means of the
+        gradient of the shifted stamp from before the projection. The gradient
+        of the block-replicated pixels themselves is zero inside a block and
+        steep at its edges: its square sum is about ``factor / 2`` too high.
+        """
+        f = self._block_factor
+        if f == 1:
+            gy, gx = np.gradient(self.data.astype(float))
+            return gx, gy
+        if "_data_unshifted" not in self.__dict__:
+            raise RuntimeError(
+                f"the pre-shift pixels of template {self.id} were released; "
+                "rebuild the template before fitting a shift"
+            )
+        stamp = self._data_unshifted
+        if np.any(self.shifted):
+            stamp = _shift_stamp(stamp, self.shifted)
+        gy, gx = np.gradient(stamp.astype(float))
+        return _project_blocks(gx, f), _project_blocks(gy, f)
+
     # ------------------------------------------------------------------
     # centred, even-padding convolution
     # ------------------------------------------------------------------
@@ -1158,8 +1189,6 @@ class Templates:
         When applied to template, we must shift the template by (-dx,-dy).
         And scipy.ndimage.shift takes shifts in (axis0, axis1) = (y, x) order.
         """
-        from scipy.ndimage import shift as nd_shift
-
         for tmpl in templates:
             #            if not tmpl.is_dirty:  # skip if shift was already applied
             #                continue
@@ -1195,14 +1224,7 @@ class Templates:
             total_dy = float(tmpl.shifted[1]) + dy
             # sign convention: the template is resampled by +(dx, dy), moving
             # its light in the same direction as the measured offset
-            tmpl.data = nd_shift(
-                tmpl._data_unshifted,
-                (total_dy, total_dx),
-                order=3,
-                mode="constant",
-                cval=0.0,
-                prefilter=True,
-            )
+            tmpl.data = _shift_stamp(tmpl._data_unshifted, (total_dx, total_dy))
             if tmpl._block_factor > 1:
                 tmpl.data = _project_blocks(tmpl.data, tmpl._block_factor)
             tmpl.shifted[:] = [total_dx, total_dy]

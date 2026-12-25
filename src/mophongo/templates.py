@@ -130,6 +130,12 @@ def _block_replicate(arr: np.ndarray, fact: int, conserve_sum: bool = True) -> n
     return np.kron(a, tile)
 
 
+def _project_blocks(arr: np.ndarray, fact: int) -> np.ndarray:
+    """Mean over ``fact x fact`` blocks, on the input grid (shape divisible by ``fact``)."""
+    native = block_reduce(arr, fact, func=np.sum)
+    return np.repeat(np.repeat(native, fact, axis=0), fact, axis=1) / float(fact * fact)
+
+
 def _is_identity_kernel(kernel: np.ndarray | None) -> bool:
     """Return True for a centered delta-function convolution kernel."""
     if kernel is None:
@@ -442,6 +448,10 @@ class Template(Cutout2D):
     #: all, so this marks the partial case -- the flux is measured over the
     #: covered pixels only and is a lower limit on the segment's light.
     FLAG_NO_COVERAGE = 0x400
+
+    #: Size of a native pixel in template pixels when ``data`` is block-replicated
+    #: (:meth:`project_to_block_replicated_grid`), else 1.
+    _block_factor: int = 1
 
     def __init__(
         self,
@@ -896,6 +906,10 @@ class Template(Cutout2D):
         residual depends on the source phase inside the native pixel.  This
         method integrates the template over global native-pixel blocks and
         then replicates those block sums back to the high-resolution grid.
+
+        The result keeps the pixels from before the projection, because
+        :meth:`Templates.apply_template_shifts` must move those and project
+        again: block-replicated pixels cannot be moved by part of a block.
         """
         f = int(factor)
         if f < 1:
@@ -922,8 +936,7 @@ class Template(Cutout2D):
         px = x0 - ax0
         padded[py : py + h, px : px + w] = self.data
 
-        native = block_reduce(padded, f, func=np.sum)
-        projected = np.repeat(np.repeat(native, f, axis=0), f, axis=1) / float(f * f)
+        projected = _project_blocks(padded, f)
         if preserve_dtype:
             projected = projected.astype(self.data.dtype, copy=False)
 
@@ -941,6 +954,8 @@ class Template(Cutout2D):
             copy=False,
         )
         out.data = projected
+        out._data_unshifted = padded
+        out._block_factor = f
         out.input_position_original = self.input_position_original
         out.position_original = self.position_original
         true_origin_x, true_origin_y = map(int, out._origin_original_true)
@@ -1158,18 +1173,19 @@ class Templates:
             # spline smoothing once per iteration; scenes that need several
             # astrometric passes then fit progressively blurred templates,
             # which biases the linearized shift estimator and stalls
-            # convergence short of the true offset.
+            # convergence short of the true offset. For a template on native-pixel
+            # blocks the original is the stamp from before the projection: the
+            # source moves under the native pixels, so shift first, then project.
             base = getattr(tmpl, "_data_unshifted", None)
             if base is None:
-                if tmpl.flag & Template.FLAG_SHIFTED:
+                if tmpl.flag & Template.FLAG_SHIFTED or tmpl._block_factor > 1:
                     # the pre-shift pixels were released after the solve (see
                     # Pipeline.run); shifting from tmpl.data would resample
                     # already-resampled data, the exact failure this cache
                     # exists to prevent
                     raise RuntimeError(
-                        f"template {tmpl.id} has already been shifted and its "
-                        "pre-shift pixels were released; rebuild the template "
-                        "before shifting it again"
+                        f"the pre-shift pixels of template {tmpl.id} were "
+                        "released; rebuild the template before shifting it"
                     )
                 # no copy: tmpl.data is rebound to the shifted array below, so
                 # this reference is what keeps the original alive
@@ -1187,6 +1203,8 @@ class Templates:
                 cval=0.0,
                 prefilter=True,
             )
+            if tmpl._block_factor > 1:
+                tmpl.data = _project_blocks(tmpl.data, tmpl._block_factor)
             tmpl.shifted[:] = [total_dx, total_dy]
             tmpl.to_shift[:] = 0.0
             tmpl.flag |= Template.FLAG_SHIFTED  # mark as shifted

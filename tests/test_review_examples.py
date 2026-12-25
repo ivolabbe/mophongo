@@ -189,11 +189,13 @@ def _image(path: Path, n: int, scale: float, value: float) -> Path:
 
 
 def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray,
-           staged: bool = False) -> Path:
+           phot: dict | None = None, photcfg: str | None = None, staged: bool = False) -> Path:
     """Run make_mmiri_catalog.main() for UDS F770W on synthetic inputs; return the output dir.
 
     The band config names the base catalog, which ``sites.find_input`` finds in
     the local tree; the fit table holds the same ids at the positions ``fit_x``.
+    ``phot`` goes into the config as ``fit.phot``, ``photcfg`` into the fit
+    table as the card a photometry pass writes.
     With ``staged`` the config names a staged copy (``staged_name``, header
     ``ORIGFILE``) instead.
     """
@@ -222,10 +224,11 @@ def _mmiri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fit_x: np.ndarray,
     cfgdir.mkdir()
     (cfgdir / "uds_f770w.json").write_text(json.dumps(
         {"name": "uds_f770w", "sci_hi": str(sci_hi), "sci_lo": str(sci_lo), "wht_lo": str(wht_lo),
-         "catalog": str(named)}))
+         "catalog": str(named), **({"fit": {"phot": phot}} if phot else {})}))
     (tables / "uds_f770w").mkdir(parents=True)
     Table({"id": ids, "x": fit_x, "y": np.full(5, 200.0), "ap_flux_est3_1": 10.0 * ids,
-           "ap_err_est3_1": np.ones(5), "flag_astrom_1": np.zeros(5, np.int16)}
+           "ap_err_est3_1": np.ones(5), "flag_astrom_1": np.zeros(5, np.int16)},
+          meta={"PHOTCFG": photcfg} if photcfg else {}
           ).write(tables / "uds_f770w" / "uds_f770w_fit_table.fits")
     monkeypatch.setattr(mmc, "DATA", data)
     monkeypatch.setattr(mm.sites, "HERE", cfgdir)
@@ -250,6 +253,25 @@ def test_mmiri_joins_a_fit_on_the_base_catalog(tmp_path: Path, monkeypatch: pyte
     tab = Table.read(next(out.glob("*_mMIRI_v0.1.fits")))
     assert list(tab["id"]) == [1, 2, 3, 4, 5]
     assert np.allclose(tab["f_f770w"], [10.0, 20.0, 30.0, 40.0, 50.0])
+
+
+ON_CATALOG = np.array([50.0, 100.0, 150.0, 250.0, 350.0])
+
+
+@pytest.mark.parametrize("phot, photcfg, label", [
+    # est3 written by the fit itself (no phot pass): the config says which column
+    ({"totcor_col": "tot_cor_cen"}, None, "tot_cor_cen, centered apertures"),
+    (None, None, "rebuilt from the Kron columns"),
+    # a phot pass records its own settings, and they win over the config
+    (None, "PhotConfig(totcor_col='tot_cor_cen')", "tot_cor_cen, centered apertures"),
+    ({"totcor_col": "tot_cor_cen"}, "PhotConfig(totcor_col=None)", "rebuilt from the Kron columns"),
+], ids=["fit-config", "fit-kron", "phot-pass", "phot-pass-wins"])
+def test_mmiri_totcor_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                            phot: dict | None, photcfg: str | None, label: str) -> None:
+    """MIRITOT names the aperture-to-total the est3 totals used (COSMOS v1.3 mMIRI v0.3, 2026-12-20:
+    fits with totcor_col tot_cor_cen and no phot pass were labelled Kron)."""
+    out = _mmiri(tmp_path, monkeypatch, ON_CATALOG, phot=phot, photcfg=photcfg)
+    assert fits.getheader(next(out.glob("*_mMIRI_v0.1.fits")), 1)["MIRITOT"] == label
 
 
 def test_mmiri_adds_to_the_release_behind_a_staged_catalog(tmp_path: Path,

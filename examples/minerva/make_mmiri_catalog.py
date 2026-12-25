@@ -103,6 +103,19 @@ def bin_factor(sci_hi: str, sci_lo: str) -> int:
     return int(round(k))
 
 
+def totcor_label(columns: dict, configs: dict[str, dict]) -> str:
+    """The ``MIRITOT`` card: which aperture-to-total the bands' ``est3`` totals used.
+
+    A photometry pass records its settings in the fit table (card ``PHOTCFG``);
+    a fit that wrote ``est3`` itself has no such card, and its run config's
+    ``fit.phot.totcor_col`` says which column it read.
+    """
+    used = [str(c.meta.get("PHOTCFG") or configs[b].get("fit", {}).get("phot", {}).get("totcor_col"))
+            for b, c in columns.items()]
+    return ("tot_cor_cen, centered apertures" if all("tot_cor_cen" in u for u in used)
+            else "rebuilt from the Kron columns")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -145,9 +158,7 @@ def main() -> None:
     out = value_added.add_band_columns(base, columns, UNIT)
 
     psf = value_added.anchor_meta(columns)
-    phot = {str(c.meta.get("PHOTCFG", "")) for c in columns.values()}
-    totcor = ("tot_cor_cen, centered apertures" if all("tot_cor_cen" in p for p in phot)
-              else "rebuilt from the Kron columns")
+    totcor = totcor_label(columns, configs)
     out.meta["MIRIVER"] = (args.version, "version of the MIRI photometry")
     out.meta["MIRIRUN"] = (args.run, "mophongo run it was made from")
     out.meta["MIRIPHOT"] = ("mophongo ap_flux_est3", "source of the MIRI f_/e_ columns")

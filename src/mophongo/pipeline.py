@@ -6190,6 +6190,43 @@ class Pipeline:
         phot = aperture_photometry(tmpl.data, aper, method="exact")
         return float(phot["aperture_sum"][0])
 
+    def _catalog_aperture_maps(self) -> tuple[np.ndarray, np.ndarray | None]:
+        """Segmentation map and detection weight the catalog apertures were measured with.
+
+        A config-driven run maps its files again and reads only the pixels under
+        the apertures: :meth:`run` has released the weight by then, and the
+        saturation repair changes both maps in memory.
+        """
+        cfg = getattr(self, "run_config", None)
+        if cfg is not None:
+            return _read_image(cfg.segmap), _read_image(self.resolve_wht_hi())
+        if self.segmap is None:
+            raise ValueError("phot.aperture_neighbor_scaling needs a segmentation map")
+        return self.segmap, self.weights[0] if self.weights else None
+
+    @staticmethod
+    def _neighbor_area_scaling(
+        position: tuple[float, float], radius_pix: float, own: tuple[int, ...],
+        segmap: np.ndarray, weight: np.ndarray | None,
+    ) -> float:
+        """Area of an aperture over its part outside other segments; NaN if none is left.
+
+        This is the factor by which ``sep.sum_circle`` with ``segmap`` and
+        ``seg_id`` scales a sum up for the pixels of other segments. Pixels
+        without weight count in neither area: the catalog scales for them as
+        well, but its aperture-to-total already carries that part.
+        """
+        mask = CircularAperture(position, r=float(radius_pix)).to_mask(method="exact")
+        sl, sl_mask = mask.get_overlap_slices(segmap.shape)
+        if sl is None:
+            return np.nan
+        area, seg = mask.data[sl_mask], segmap[sl]
+        if weight is not None:
+            w = weight[sl]
+            area = np.where(np.isfinite(w) & (w > 0), area, 0.0)
+        kept = np.where((seg == 0) | np.isin(seg, own), area, 0.0).sum()
+        return float(area.sum() / kept) if kept > 0 else np.nan
+
     def _totcor_cat(self, cat: Table) -> tuple[dict[int, float], dict[int, float]]:
         """Catalog-side aperture-to-total and hi-res stamp EE, per source id.
 
@@ -6422,7 +6459,9 @@ class Pipeline:
                                ``psfcor`` (the name of this column before) had
                                both sums at one radius and both relative to
                                their stamps: equal to this wherever R = R_cat
-                               and the two stamps hold the same fraction
+                               and the two stamps hold the same fraction.
+                               ``phot.aperture_neighbor_scaling`` multiplies
+                               ap_hi by :meth:`_neighbor_area_scaling`
         ee_psf_hi            – fraction of a point source's light the hi-res
                                PSF stamp holds (band-independent)
         ap_flux_corr_{idx}   – ap_flux * totcor: total flux
@@ -6532,6 +6571,8 @@ class Pipeline:
         pscale_img = self._pixel_scale_arcsec(
             self.wcs[idx] if self.wcs is not None else None
         ) or np.nan
+        cat_maps = self._catalog_aperture_maps() if cfg.phot.aperture_neighbor_scaling else None
+        scalings: list[float] = []
         # residual+model patch measurement (raw)
         for tmpl, fl in zip(templates, fluxes):
             pid = tmpl.id_parent if getattr(tmpl, "parent_id", None) is not None else tmpl.id
@@ -6637,6 +6678,11 @@ class Pipeline:
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
                 ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
+                if cat_maps is not None:
+                    scalings.append(self._neighbor_area_scaling(
+                        t_hi.input_position_original, r_cat_pix, (int(tmpl.id), int(pid)), *cat_maps
+                    ))
+                    ap_f *= scalings[-1]
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
                     ee_hi = float(ee_psf_hi.get(int(pid), 1.0))
                     cor = (ap_f / num_hi * ee_hi) / (den / num * ee)
@@ -6722,6 +6768,13 @@ class Pipeline:
                         cat[f"ap_err_est3_{idx}"][row] = float(
                             np.sqrt((den * corr * err_fit) ** 2 + var_res)
                         )
+        if scalings:
+            s = np.asarray(scalings)
+            logger.info(
+                "aperture_neighbor_scaling: cor_%d of %d of %d templates raised for the area under "
+                "other segments (largest factor %.3f); %d with no other area left get none",
+                idx, int((s > 1).sum()), s.size, float(np.nanmax(s, initial=1.0)), int(np.isnan(s).sum()),
+            )
 
     def _fit_catalog(self, config: _FitConfig) -> Table:
         """Output-catalog skeleton :meth:`run` fits into: id/x/y + provenance."""

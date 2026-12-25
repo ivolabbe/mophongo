@@ -9,6 +9,8 @@ and nothing the fit itself produced is touched.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -109,6 +111,31 @@ def test_catalog_aperture_added_after_the_fit_is_picked_up(finished_run):
     np.testing.assert_array_equal(np.asarray(new["use_aper"]), 9.0)
     # the two raw sums now come from two different apertures
     assert not np.allclose(new["ap_flux_catap_1"][fitted], new["ap_flux_ee_1"][fitted])
+
+
+def test_neighbor_scaling_of_a_pass_equals_a_fit_with_it(finished_run, tmp_path):
+    """The pass and the fit scale alike: both read the catalog's maps from the files of the run."""
+    first, fresh = finished_run
+    seg = np.asarray(first.segmap)
+    weight = np.ones(seg.shape, dtype=np.float32)
+    weight[:, 50] = 0.0
+    fits.writeto(tmp_path / "seg.fits", seg)
+    fits.writeto(tmp_path / "wht_hi.fits", weight)
+    phot = {"aperture_catalog": 30.0, "units": "pix"}  # wide enough to reach neighbors
+
+    def pipe(**kw) -> pipeline.Pipeline:
+        p = fresh(**phot, **kw)
+        p.run_config = replace(p.run_config, segmap=str(tmp_path / "seg.fits"), wht_hi=str(tmp_path / "wht_hi.fits"))
+        return p
+
+    off = pipe().rerun_photometry().table["cor_1"]
+    redone = pipe(aperture_neighbor_scaling=True).rerun_photometry().table["cor_1"]
+    fitted = pipe(aperture_neighbor_scaling=True)
+    fitted.run()
+
+    np.testing.assert_allclose(redone, fitted.table["cor_1"], rtol=2e-5)
+    factor = np.asarray(redone / off)
+    assert np.nanmax(factor) > 1.05 and np.nanmin(factor) >= 1.0
 
 
 def test_replaced_table_is_archived_and_the_scene_extension_carried_over(finished_run):

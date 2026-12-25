@@ -700,3 +700,103 @@ def test_missing_totals_are_explained_in_the_log(caplog: pytest.LogCaptureFixtur
     msg = " ".join(r.getMessage() for r in caplog.records if "totcor_cat:" in r.getMessage())
     for part in ("2 of 3 sources (66.7%)", *parts, "mophongo run <config> phot"):
         assert part in msg, (part, msg)
+
+
+COLOR = 2.0  # flux ratio of the two bands in _blended_run
+
+
+def _blended_run(scaling: bool | None):
+    """A noise-free two-band run of blended sources with a catalog measured the aperpy way.
+
+    Every pixel belongs to the segment of the nearest source, so the templates add up to
+    the image and the fit is exact. The catalog flux is ``sep.sum_circle`` with ``mask``,
+    ``segmap`` and ``seg_id``: other segments and pixels without weight left out, the sum
+    scaled up for their area. ``scaling`` None leaves the option out of the settings.
+
+    Returns:
+        The fit table, the catalog fluxes, and the level ``.4`` factor from sep: the aperture
+        area with weight over its part outside other segments (NaN if there is none).
+    """
+    import sep
+    from astropy.table import Table
+    from scipy.signal import fftconvolve
+
+    from mophongo import pipeline
+    from mophongo.templates import Templates
+
+    shape, radius, tot_cor = (90, 200), 4.0, 1.5
+    xy = np.array([[30.3, 45.0], [35.1, 46.2],         # a pair
+                   [75.0, 45.4],                       # nothing else in the aperture
+                   [110.0, 45.0], [114.6, 45.0],       # a pair; part of the first aperture has no weight
+                   [150.0, 2.2], [154.7, 2.0],         # a pair, apertures over the image edge
+                   [180.0, 60.0]])                     # aperture without any weight
+    yy, xx = np.mgrid[: shape[0], : shape[1]]
+    dist = np.hypot(xx[..., None] - xy[:, 0], yy[..., None] - xy[:, 1])
+    segmap = (dist.argmin(axis=-1) + 1).astype(np.int32)
+    hi = sum(f * _unit_gaussian(shape, x, y, 3.0)
+             for (x, y), f in zip(xy, (1000, 600, 800, 700, 900, 500, 900, 800)))
+    kernel = _unit_gaussian((61, 61), 30, 30, np.sqrt(6.0**2 - 3.0**2))
+    lo = COLOR * fftconvolve(hi, kernel, mode="same")
+    weight = np.ones(shape)
+    weight[44:47, 104:112] = 0.0
+    weight[50:71, 170:191] = np.nan
+
+    ids = np.arange(1, len(xy) + 1, dtype=np.int32)
+    bad = (~(weight > 0)).astype(np.float32)
+    none = np.full(shape, 0, dtype=np.int32)
+
+    def catalog_sum(image, **kw):
+        return sep.sum_circle(image.astype(np.float32), *xy.T, radius, subpix=0, **kw)[0]
+
+    with np.errstate(all="ignore"):
+        flux = tot_cor * catalog_sum(hi, mask=bad, segmap=segmap, seg_id=ids)
+    kept = np.array([catalog_sum((weight > 0) & (segmap == i))[i - 1] for i in ids])
+    with np.errstate(all="ignore"):
+        factor = np.where(kept > 0, catalog_sum(weight > 0, segmap=none, seg_id=ids) / kept, np.nan)
+
+    catalog = Table({"id": ids, "x": xy[:, 0], "y": xy[:, 1], "tot_cor": np.full(len(xy), tot_cor),
+                     "use_aper": np.full(len(xy), 2 * radius * PSCALE)})
+    phot = {"aperture_catalog": "use_aper", "totcor_col": "tot_cor"}
+    if scaling is not None:
+        phot["aperture_neighbor_scaling"] = scaling
+    table, _res, _pipe = pipeline.run(
+        [hi, lo], segmap, catalog=catalog, weights=[weight, np.ones(shape)], kernels=[None, kernel],
+        templates=Templates.from_image(hi, segmap, list(map(tuple, xy))),
+        wcs=[_wcs(shape), _wcs(shape)],
+        psfs=[PSF.gaussian(81, fwhm=3.0).array, PSF.gaussian(81, fwhm=6.0).array],
+        config=FitConfig(fit_method="lls", reg_flux=0.0, fit_astrometry_niter=0,
+                         fit_astrometry_joint=False, astrom_minimum_snr=0.0, phot=phot),
+    )
+    return table, flux, factor
+
+
+
+def test_aperture_neighbor_scaling_puts_est3_on_the_catalog_scale():
+    """The template's catalog-aperture sum gets the catalog's own scaling for the area of neighbors.
+
+    Without it est3 is low against the catalog flux by the area fraction that other segments
+    cover. With it every aperture correction is multiplied by sep's factor for that area, also
+    where the aperture has pixels without weight or crosses the image edge.
+    """
+    off, flux, factor = _blended_run(None)
+    explicit_off, *_ = _blended_run(False)
+    on, *_ = _blended_run(True)
+
+    assert np.array_equal(off["ap_flux_est3_1"], explicit_off["ap_flux_est3_1"], equal_nan=True)
+    assert np.isnan(factor[7]) and factor[2] == pytest.approx(1, abs=1e-6)
+    blended = [0, 1, 3, 4, 5, 6]
+    assert (factor[blended] > 1.05).all()
+
+    color_off, color_on = off["ap_flux_est3_1"] / flux, on["ap_flux_est3_1"] / flux
+    np.testing.assert_allclose(color_off[[0, 1]], COLOR / factor[[0, 1]], rtol=2e-3)
+    np.testing.assert_allclose(color_on[[0, 1, 2]], COLOR, rtol=2e-3)
+
+    for col in ("cor_1", "ap_flux_cat_1"):
+        np.testing.assert_allclose((on[col] / off[col])[:7], factor[:7], rtol=1e-6, err_msg=col)
+    np.testing.assert_allclose((on["ap_flux_est3_1"] / off["ap_flux_est3_1"])[:7], factor[:7], rtol=1e-3)
+    assert on["ap_flux_est3_1"][2] == off["ap_flux_est3_1"][2]
+    # nothing of the aperture was measured: no est3, as level .4 leaves it
+    assert np.isnan(on["ap_flux_est3_1"][7])
+    # the measured fluxes and the fitted total do not depend on the option
+    for col in ("ap_flux_1", "ap_model_1", "flux_1_total", "totcor_cat"):
+        assert np.array_equal(on[col], off[col]), col

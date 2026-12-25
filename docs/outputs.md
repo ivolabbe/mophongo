@@ -276,7 +276,9 @@ which convention is meant and the bare name does not.
   correction `psfcor`. (Written as `psfcor_<i>` before 2026-12-03, with both
   sums at the measured radius and relative to their stamps. est3 was then too
   high wherever the encircled-energy aperture had replaced a smaller catalog
-  aperture, and too low everywhere by `ee_psf_lo`.)
+  aperture, and too low everywhere by `ee_psf_lo`.) With
+  `phot.aperture_neighbor_scaling` on, `ap_hi` is also scaled up for the area
+  of the catalog aperture under other segments.
 
 `ee_psf_hi`
 : Band-independent. The fraction of a point source's light inside the

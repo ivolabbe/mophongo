@@ -49,7 +49,9 @@ that isophotal S/N on the template image get no template, see `snr_tmpl`).
 `PhotConfig` (`fit.phot`): `aperture_diam` (`null`: size by `aperture_ee` instead),
 `aperture_ee` (0.50; 0.70 until 2026-12-05), `aperture_catalog` (diameter or a catalog
 column, e.g. `"use_aper"`), `units` (`"arcsec"`), `totcor_col`, `kron_flux_col`,
-`aper_flux_col`, `kron_radius_col`, `kron_k` (1.0). The measured aperture per source is
+`aper_flux_col`, `kron_radius_col`, `kron_k` (1.0), `aperture_neighbor_scaling` (false; true
+puts the est3 colors of blended sources on the scale of an aperpy catalog, and their totals
+take over its excess: `docs/TOTAL_CORRECTIONS.md`, section 6). The measured aperture per source is
 the larger of the catalog and encircled-energy apertures (`docs/outputs.md`).
 
 Refused on load, with a message saying what replaced them: `r_trial` and `trial_center`

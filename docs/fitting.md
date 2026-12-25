@@ -326,7 +326,7 @@ makes every `err_pred` equal to 1, so the floor is NNLS on `x_w + k`, the same
 routine with the right-hand side shifted by `k A_w 1`. Whichever runs, the
 unconstrained fluxes are returned in `info["flux_uncon"]` and
 `info["at_bound"]` marks the components sitting on the bound (zero or the
-floor); their `err` is the unconstrained `sqrt(diag(A^-1))`, which is not a
+floor), written to the fit table as `flag_bound_<i>`; their `err` is the unconstrained `sqrt(diag(A^-1))`, which is not a
 symmetric 1σ interval for a parameter at a constraint. On the joint
 flux+shift path `"nnls"` and `"floor"` constrain the fluxes only; the shift
 coefficients stay free. {func}`mophongo.scene_fitter.build_normal` is the module-level,

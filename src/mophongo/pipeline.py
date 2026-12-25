@@ -5257,6 +5257,8 @@ class Pipeline:
         # int16, not int8: astropy writes an int8 column as a FITS logical,
         # and -1 comes back as True.
         cat[f"flag_astrom_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
+        # 1 where the solve held the flux at its lower bound (FitConfig.fit_method)
+        cat[f"flag_bound_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
         # Anchor weight from FitConfig.astrom_robust: 1.0 when the pass is off,
         # declined, or found nothing to downweight; 0.0 for a rejected anchor.
         # Always written, so an A/B pair of runs differs in the column values
@@ -5293,6 +5295,7 @@ class Pipeline:
         # minimum rather than a mean, because the question the column answers
         # is whether any part of this source was thrown out of the shift fit.
         astrom_w_of_parent: dict[int, float] = {}
+        bound_of_parent: dict[int, bool] = {}
         for k, (tmpl, pid, fl, er, ep) in enumerate(
             zip(templates, parent_ids, fluxes, errs, err_pred)
         ):
@@ -5302,6 +5305,9 @@ class Pipeline:
                 scene_of_parent.setdefault(pid, int(scene_ids[k]))
             aw = float(getattr(tmpl, "astrom_weight", 1.0))
             astrom_w_of_parent[pid] = min(astrom_w_of_parent.get(pid, 1.0), aw)
+            bound_of_parent[pid] = bound_of_parent.get(pid, False) or bool(
+                getattr(tmpl, "at_bound", False)
+            )
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
@@ -5349,6 +5355,7 @@ class Pipeline:
             cat[f"err_pred_{idx}_total"][ci] = err_pred_total_sum[pid]
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
+            cat[f"flag_bound_{idx}"][ci] = int(bound_of_parent[pid])
             sid = scene_of_parent.get(pid, -1)
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:

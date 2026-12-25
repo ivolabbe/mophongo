@@ -72,7 +72,9 @@ copied through.
   variables for conditioning, then unwhitened), so it includes the
   covariance penalty from overlapping neighbors. When a scene also solves for
   astrometric shifts, the shift block is marginalized out through its Schur
-  complement first.
+  complement first. For a flux held at the lower bound of the solve
+  (`flag_bound_<i>` = 1) it is the error of the unconstrained solution, not a
+  1-sigma interval.
 
 `err_pred_<i>`
 : Predicted uncertainty ignoring template covariance,
@@ -122,6 +124,14 @@ copied through.
   `<name>_scene_catalog.csv` carries the same verdict per scene, and the
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
+
+`flag_bound_<i>`
+: `1` where the solve held the flux at its lower bound: `-floor_sigma *
+  err_pred_<i>` for the default `fit_method = "floor"`, zero for `"nnls"` and
+  `"clip"`. `0` for a free flux, `-1` for sources with no template. The value
+  of `flux_<i>` is then the bound, not a measurement: the data prefer a lower
+  value. Stacks and depth estimates from the negative tail must treat these rows
+  as limits. `"lls"` has no bound and writes `0`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from

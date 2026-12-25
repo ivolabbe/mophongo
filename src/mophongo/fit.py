@@ -130,8 +130,9 @@ class FitConfig:
     # Neither constrained mode is free at the faint end: truncating the
     # negative half of the noise distribution biases any stack or average of
     # faint sources high, and removes the negative tail empirical depth
-    # estimates rely on. The unconstrained fluxes come back in
-    # `info["flux_uncon"]` whichever mode runs, so nothing is lost.
+    # estimates rely on. The fit table marks the fluxes held at the bound with
+    # `flag_bound_<i>` = 1. The unconstrained fluxes come back in
+    # `info["flux_uncon"]` of the scene solution, which is not written to disk.
     #
     # "floor" is the default (2026-12-05; "nnls" before): feasible and
     # self-consistent like "nnls", without its faint-end bias (below). "clip"

@@ -42,6 +42,7 @@ the detection image. Sources with no template carry NaN (`FitConfig.bad_value`).
 | `ee_psf_lo_<i>`, `ee_psf_hi` | encircled energy of the band and detection PSF stamps at the source |
 | `scene_<i>` | scene id (-1 without a template); not stable across runs |
 | `flag_astrom_<i>` | 0 converged, 1 still moving after `fit_astrometry_niter` passes, -1 no template |
+| `flag_bound_<i>` | 1 where the flux sits at the lower bound of the solve (`-floor_sigma * err_pred`, or 0 for `nnls` and `clip`), 0 free, -1 no template |
 | `astrom_weight_<i>` | weight as an astrometric anchor (1.0 non-anchor, 0.0 rejected) |
 | `is_deblended`, `deblend_*`, `FLAG_SATURATED_*` | copied through from the input catalog when present |
 | `snr_tmpl` | isophotal S/N on the template image; written when `fit.template_min_snr > 0`, and sources below that cut have no template |

@@ -29,7 +29,7 @@ from astropy.table import Table
 from astropy.wcs import WCS
 from astropy.nddata import Cutout2D, block_replicate, block_reduce
 from astropy.stats import mad_std
-from photutils.aperture import CircularAperture, aperture_photometry
+from photutils.aperture import CircularAperture
 from astropy.wcs.utils import proj_plane_pixel_scales
 from astropy.wcs.utils import proj_plane_pixel_scales
 
@@ -6551,26 +6551,41 @@ class Pipeline:
         id_to_row = {int(i): k for k, i in enumerate(cat["id"])}
         wcs_hi = self.wcs[0] if self.wcs is not None else None
 
+        def _values(name: str) -> np.ndarray:
+            """A catalog column as plain floats, NaN where it is masked."""
+            return np.ma.filled(np.ma.asarray(source_cat[name]).astype(float), np.nan)
+
+        radec = None
+        if psf_hi is not None and wcs_hi is not None:
+            radec = np.column_stack(wcs_hi.wcs_pix2world(_values("x"), _values("y"), 0)).tolist()
+        totcor = _values(col) if col is not None else None
+        if rebuild:
+            kron_flux, aper_flux, kron_radius = (_values(c) for c in kron_cols)
+        # the sum of each PSF stamp, by its index: a region holds many sources
+        stamp_sums: dict[int, float] = {}
+
+        col_tcc, col_ee = cat["totcor_cat"], cat["ee_psf_hi"]
         out: dict[int, float] = {}
         ee_hi_by_id: dict[int, float] = {}
         both: list[tuple[float, float]] = []  # (rebuilt, column) where both exist
         n_bad = 0
         # Kron-route sources without a total, by catalog input (one source can count twice)
         why = {"kron_flux": 0, "aper_flux": 0, "kron_radius": 0}
-        for row in source_cat:
-            sid = int(row["id"])
+        for n, sid in enumerate(int(i) for i in source_cat["id"]):
             ci = id_to_row.get(sid)
             if ci is None:
                 continue
-            stamp = None
+            stamp, tot = None, np.nan
             if psf_hi is not None:
-                ra = dec = None
-                if wcs_hi is not None:
-                    ra, dec = (float(v) for v in wcs_hi.wcs_pix2world(
-                        float(row["x"]), float(row["y"]), 0))
-                stamp = (psf_hi.get_psf(ra, dec) if isinstance(psf_hi, PSFRegionMap)
-                         else np.asarray(psf_hi))
-            tot = float(np.nansum(stamp)) if stamp is not None else np.nan
+                key = 0
+                if isinstance(psf_hi, PSFRegionMap):
+                    key = psf_hi.stamp_index(*(radec[n] if radec is not None else (None, None)))
+                    stamp = psf_hi.psfs[key]
+                else:
+                    stamp = np.asarray(psf_hi)
+                if key not in stamp_sums:
+                    stamp_sums[key] = float(np.nansum(stamp))
+                tot = stamp_sums[key]
             # fraction of a point source's light inside the hi-res PSF stamp
             if explicit is not None:
                 ee_hi = float(explicit)
@@ -6579,28 +6594,25 @@ class Pipeline:
             else:
                 ee_hi = 1.0
             ee_hi_by_id[sid] = ee_hi
-            cat["ee_psf_hi"][ci] = ee_hi
+            col_ee[ci] = ee_hi
 
             rebuilt = np.nan
             if rebuild and stamp is not None and np.isfinite(tot) and tot > 0:
-                f_kron = float(row[cfg.phot.kron_flux_col])
-                f_aper = float(row[cfg.phot.aper_flux_col])
-                r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
+                f_kron, f_aper = float(kron_flux[n]), float(aper_flux[n])
+                r_kron = float(kron_radius[n])  # arcsec
                 if (np.isfinite(f_kron) and f_kron > 0 and np.isfinite(f_aper) and f_aper > 0
                         and np.isfinite(r_kron) and r_kron > 0):
                     r_pix = float(cfg.phot.kron_k) * r_kron / pscale
                     cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
-                    aper = CircularAperture((cx, cy), r=max(r_pix, 0.5))
-                    inside = float(
-                        aperture_photometry(stamp, aper, method="exact")["aperture_sum"][0]
-                    )
+                    box, frac = _aperture_weights(cx, cy, max(r_pix, 0.5), stamp.shape)
+                    inside = _weighted_sum(stamp[box], frac)
                     if np.isfinite(inside) and inside > 0:
                         # absolute: stamp-relative fraction times the stamp's own EE
                         ee_h = min(inside / tot * ee_hi, 1.0)
                         rebuilt = (f_kron / f_aper) / ee_h
 
             if col is not None:
-                tcc = float(row[col])
+                tcc = float(totcor[n])
                 if not (np.isfinite(tcc) and tcc > 0):
                     tcc = np.nan
                 elif np.isfinite(rebuilt):
@@ -6610,13 +6622,13 @@ class Pipeline:
             if not np.isfinite(tcc):
                 n_bad += 1
                 if col is None and rebuild:
-                    f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
+                    f_kron, f_aper, r_kron = kron_flux[n], aper_flux[n], kron_radius[n]
                     why["kron_flux"] += not (np.isfinite(f_kron) and f_kron > 0)
                     why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
                     why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
             out[sid] = tcc
-            cat["totcor_cat"][ci] = tcc
+            col_tcc[ci] = tcc
         if n_bad:
             if col is not None:
                 cause = f"column '{col}' empty or <= 0"

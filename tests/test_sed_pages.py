@@ -114,6 +114,8 @@ ROWS = [
     dict(z_old=5.0, quiescent=True, f444=990.0),                                         # 27 q, outside bins
     dict(),                                                                              # 28 LRD, in MIRI
     dict(f770=np.nan, e770=np.nan),                                                      # 29 LRD, no MIRI
+    dict(z_old=15.0, z_new=9.0, f444=160.0),                                             # 30 z_old > 12: no
+    dict(z_spec=1.2, z_old=8.0, z_new=8.0, f444=170.0),                                  # 31 z_spec 1.2: no
 ]
 
 

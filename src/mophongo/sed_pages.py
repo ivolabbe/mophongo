@@ -79,7 +79,7 @@ STAR_RADIUS, STAR_SNR, STAR_FALL = 0.5, 10.0, 0.6
 RED_COLOR, RED_SNR, RED_ZMIN = 1.0, 5.0, 1.0
 #: z > 9: spectroscopic, or release z_phot above Z9 with z16 above Z9_Z16 and F444W S/N above Z9_SNR.
 Z9, Z9_Z16, Z9_SNR = 9.0, 8.0, 5.0
-#: High z: z_spec above HIGHZ, or HIGHZ < z_phot < HIGHZ_MAX in both runs.
+#: High z: z_spec above HIGHZ, or no z_spec and HIGHZ < z_phot < HIGHZ_MAX in both runs.
 HIGHZ, HIGHZ_MAX = 7.0, 12.0
 #: Redshift bins of the quiescent class (UVJ-quiescent in the release run).
 QUIESCENT_BINS = ((1.0, 1.5), (1.5, 2.0), (2.0, 3.0), (3.0, 4.0))
@@ -313,8 +313,8 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
       arcsec of a catalog source measured in MIRI, in list order, each once;
       empty when ``lrds`` is None.
     * ``highz``: ``use_phot = 1``, not a star, detected in MIRI, no NOT_CLEAN
-      bit in any band; z_spec above HIGHZ, or HIGHZ < z_phot < HIGHZ_MAX in both
-      runs; by F444W flux.
+      bit in any band; z_spec above HIGHZ, or no z_spec and HIGHZ < z_phot <
+      HIGHZ_MAX in both runs; by F444W flux.
     * ``quiescent``: as ``highz`` but UVJ-quiescent in the release run with z
       (spectroscopic, else release z_phot) in QUIESCENT_BINS; the brightest in
       F444W of each bin in turn, listed in bin order.
@@ -361,7 +361,8 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
         clean = np.all([(q.flags[b] & NOT_CLEAN) == 0 for b in q.flags], axis=0)
         good = use & clean & (q.n_det > 0) & ~star_flag
         highz = good & ((has_z & (q.z_spec > HIGHZ))
-                        | ((q.z_old > HIGHZ) & (q.z_new > HIGHZ) & (q.z_new < HIGHZ_MAX)))
+                        | (~has_z & (np.minimum(q.z_old, q.z_new) > HIGHZ)
+                           & (np.maximum(q.z_old, q.z_new) < HIGHZ_MAX)))
         rows["highz"] = _order(highz, f444)
 
         quiescent = good & (uvj(zout_release) == 1)

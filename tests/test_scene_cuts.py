@@ -1,17 +1,19 @@
-"""Scenes cut through blends (FitConfig.scene_max_size): the mark and the cure.
+"""The fluxes do not depend on where scenes end.
 
-A crowded field of point sources with known fluxes is one scene. With a cap on the scene
-size it is cut into several, each solved on an image that still holds the others.
+A crowded field of point sources with known fluxes is one scene. The limits on scene size and
+width cut it through blends. Scenes serve the astrometry; the fluxes are solved for the field.
 """
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from astropy.table import Table
 
 from mophongo import pipeline
 from mophongo.fit import FitConfig
 from mophongo.psf import PSF
 from mophongo.scene import generate_scenes
+from mophongo.scene_fitter import SceneFitter
 
 FWHM, FWHM_HI, NOISE = 6.0, 2.0, 0.11  # px; flux error of an isolated source: 1
 
@@ -49,83 +51,62 @@ def _run(field, **fit):
 
 
 @pytest.fixture(scope="module")
-def runs():
-    field = _field()
-    return field[4], {
-        "cut": _run(field, scene_max_size=40)[0],
-        "overlap": _run(field, scene_max_size=40, scene_cut_overlap=True)[0],
-        "joint": _run(field, scene_max_size=None)[0],
-    }
+def joint():
+    """The field as one scene: nothing is cut."""
+    return _run(_field(), scene_max_size=None)[0]
 
 
-def test_scene_leak_marks_the_sources_at_a_cut(runs):
-    """The column is the flux offset that the cut causes; without a cut it is zero."""
-    _, t = runs
-    assert len(np.unique(t["cut"]["scene_1"])) > 1 and len(np.unique(t["joint"]["scene_1"])) == 1
-    offset = np.asarray((t["cut"]["flux_1"] - t["joint"]["flux_1"]) / t["joint"]["err_1"])
-    leak = np.asarray(t["cut"]["scene_leak_1"])
-    assert np.abs(offset).max() > 3  # the cut matters here
-    assert np.mean(np.abs(leak[np.abs(offset) > 0.5]) > 0.3) > 0.95  # affected sources are marked
-    assert np.all(np.abs(offset[np.abs(leak) < 0.05]) < 0.3)  # and the others are not affected
-    assert np.corrcoef(offset, leak)[0, 1] > 0.9
-    assert np.all(t["joint"]["scene_leak_1"] == 0)
+def _offset(table, joint):
+    return np.abs(np.asarray((table["flux_1"] - joint["flux_1"]) / joint["err_1"]))
 
 
-@pytest.mark.parametrize("limit", [{"scene_max_size": 40}, {"scene_max_merge_radius": 45.0}])
-def test_scene_cut_overlap_gives_the_joint_fit(runs, limit):
-    """With the option the cut field has the fluxes and errors of the fit without a cut."""
-    truth, t = runs
-    joint, today, cured = t["joint"], _run(_field(), **limit)[0], _run(_field(), scene_cut_overlap=True, **limit)[0]
-    assert len(np.unique(cured["scene_1"])) > 1
-    for table, small in ((today, False), (cured, True)):
-        offset = np.abs(np.asarray((table["flux_1"] - joint["flux_1"]) / joint["err_1"]))
-        assert (offset.max() < 0.2) == small
-    np.testing.assert_allclose(cured["err_1"], joint["err_1"], rtol=0.05)
-    assert np.std((cured["flux_1"] - truth) / cured["err_1"]) < 1.3
+@pytest.mark.parametrize("limit", [{"scene_max_size": 40}, {"scene_max_size": 12}, {"scene_max_merge_radius": 45.0}])
+def test_fluxes_do_not_depend_on_the_scene_limits(joint, limit):
+    table = _run(_field(), **limit)[0]
+    assert len(np.unique(table["scene_1"])) > 1 and len(np.unique(joint["scene_1"])) == 1
+    assert _offset(table, joint).max() < 1e-3
+    np.testing.assert_allclose(table["err_1"], joint["err_1"], rtol=1e-3)
 
 
-def test_overlap_changes_nothing_without_a_cut(runs):
-    """No scene next to another: the option is not used."""
-    _, t = runs
-    again = _run(_field(), scene_max_size=None, scene_cut_overlap=True)[0]
-    for c in ("flux_1", "err_1", "scene_leak_1"):
-        np.testing.assert_array_equal(again[c], t["joint"][c])
+def test_the_fluxes_of_a_crowded_field_are_right(joint):
+    pull = (np.asarray(joint["flux_1"]) - _field()[4]) / np.asarray(joint["err_1"])
+    assert np.std(pull) < 1.3
 
 
-def test_a_source_at_a_cut_is_no_anchor_with_overlap():
+def test_the_neighbors_of_a_saturated_star_do_not_keep_its_light(joint, monkeypatch):
+    """A saturated star has a scene of its own; its neighbors lie in others."""
+    star = int(np.argmax(_field()[4]))
+
+    def with_star(templates, *args, **kwargs):
+        templates[star].is_saturated = True
+        return generate_scenes(templates, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "generate_scenes", with_star)
+    table = _run(_field(), scene_max_size=None)[0]
+    assert np.sum(table["scene_1"] == table["scene_1"][star]) == 1
+    assert _offset(table, joint).max() < 1e-3
+
+
+def test_a_source_at_a_cut_is_no_anchor():
     """Isolated in its own scene, blended in the field: such a source must not set the shift."""
-    field = _field(offset=0.3)
-    for overlap in (False, True):
-        _, pipe = _run(field, scene_max_size=40, fit_astrometry_niter=2, scene_cut_overlap=overlap)
-        blended = [
-            bool(np.any(s.is_bright & ~s.isolated_in_field)) for s in pipe.all_scenes[0]
-        ]
-        # is_bright of the closing solve: the anchors as the shift fit chose them
-        assert any(blended) != overlap
+    _, pipe = _run(_field(offset=0.3), scene_max_size=40, fit_astrometry_niter=2)
+    scenes = pipe.all_scenes[0]
+    assert any(np.any(~s.isolated_in_field) for s in scenes)
+    assert not any(np.any(s.is_bright & ~s.isolated_in_field) for s in scenes)
 
 
-def test_the_neighbors_of_a_saturated_star_lose_its_light():
-    """A saturated star is held in its own scene, which is a cut like the others."""
-    from mophongo.scene import measure_scene_leaks, solve_cut_scenes
-
-    hi, lo, _, cat, flux = field = _field()
-    _, pipe = _run(field, scene_max_size=None)
-    ts = pipe.all_templates[0]
-    star = int(np.argmax(flux))
-    ts[star].is_saturated = True
-    w = np.full(lo.shape, NOISE**-2, np.float32)
-    cfg = FitConfig(fit_astrometry_niter=0)
-    scenes, _ = generate_scenes(ts, lo, w, coupling_thresh=1e-3, max_size=None)
-    for s in scenes:
-        s.set_band(lo, w, config=cfg)
-        s.solve()
-    leak = np.abs(measure_scene_leaks(scenes, ts))
-    before = np.array([t.flux for t in ts])
-    assert solve_cut_scenes(scenes, ts, lo, w, cfg) == 2
-    after = np.array([t.flux for t in ts])
-    err = np.array([t.err for t in ts])
-    near = np.argmax(np.where(np.arange(len(ts)) == star, 0, leak))
-    assert abs(before[near] - flux[near]) / err[near] > 5
-    assert abs(after[near] - flux[near]) / err[near] < 4
-    for s in scenes:
-        np.testing.assert_array_equal(s.solution.flux, [t.flux for t in s.templates])
+@pytest.mark.parametrize("method", ["floor", "nnls", "clip", "lls"])
+def test_field_solve_is_the_scene_solve(method):
+    """The same solution as the dense solver of a scene, with the same sources at the bound."""
+    rng = np.random.default_rng(2)
+    n = 300
+    x = np.sort(rng.uniform(0, 500, n))  # sources on a line, 1.7 apart on average, width 1
+    A = np.exp(-((x[:, None] - x) ** 2) / 4) * np.outer(*2 * [rng.uniform(1, 30, n)])
+    b = A @ np.where(rng.random(n) < 0.3, rng.exponential(20, n), 0.0) + np.linalg.cholesky(A + 1e-8 * np.eye(n)) @ rng.normal(size=n)
+    A, config = sp.csr_matrix(np.where(np.abs(A) > 1e-9, A, 0)), FitConfig(fit_method=method, reg_flux=1.0)
+    scene, field = SceneFitter.solve(A, b, config=config), SceneFitter.solve_field(A, b, config)
+    size = np.sqrt(A.diagonal())
+    np.testing.assert_allclose(field.flux * size, scene.flux * size, atol=1e-2)
+    np.testing.assert_allclose(field.err, scene.err, rtol=0.02)
+    np.testing.assert_array_equal(field.at_bound, scene.info.get("at_bound", np.zeros(n, bool)))
+    assert (field.at_bound.sum() > 20) == (method != "lls")

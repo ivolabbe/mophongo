@@ -379,14 +379,8 @@ class FitConfig:
     # length its shift field assumes, tight enough to break up the dendritic
     # cases. np.inf disables all three, the behaviour before 2026-08-13.
     scene_max_merge_radius: float = 1500.0
-    # Both limits above cut through blends in a dense field. Each scene is solved
-    # alone, on an image that still holds its neighbor scenes, so the sources at a
-    # cut take each other's light: most are too bright, and with straight cuts the
-    # errors are too small. The fit table marks them (`scene_leak_<i>`). True solves the
-    # cut scenes once more, together with the sources just across the cut and with
-    # the light of all others subtracted (scene.solve_cut_scenes). A saturated star,
-    # alone in its scene, counts as a cut: the option also corrects its neighbors.
-    scene_cut_overlap: bool = False
+    # Both limits cut through blends in a dense field. That is no harm: scenes serve the
+    # astrometry only, and the fluxes of the whole field are solved together afterwards.
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
     # Fit one constant sky level per scene together with the fluxes, instead of
     # subtracting the smooth background map (group_sky.py). For confused images

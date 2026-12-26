@@ -1330,12 +1330,6 @@ def generate_scenes(
         )
 
     # 4) Instantiate per-scene objects with sub-blocks of ATA/ATb and links to data
-    # What the scene solves leave out: the couplings between different scenes.
-    between = ATA.tocoo()
-    other = labels[between.row] != labels[between.col]
-    between = sp.csr_matrix(
-        (between.data[other], (between.row[other], between.col[other])), shape=ATA.shape
-    )
     scenes: List[Scene] = []
     # labels are 1-based; build index lists
     for sid in range(1, labels.max() + 1):
@@ -1363,7 +1357,6 @@ def generate_scenes(
         # attach per-scene normal blocks
         scn.A = A_s  # flux block (csr_matrix)
         scn.b = b_s  # rhs (ndarray)
-        scn.A_other = between[idx]
         scn.isolated_in_field = isolated[idx]
         scn.is_bright = bright_mask[idx]
 
@@ -1378,117 +1371,6 @@ def generate_scenes(
             int(np.median(sizes)), int(sum(not s.is_bright.any() for s in scenes)),
         )
     return scenes, labels
-
-
-#: A scene is solved again by :func:`solve_cut_scenes` when the light of other scenes
-#: under one of its templates exceeds this many flux errors (covariance-free).
-CUT_MIN_LIGHT = 0.05
-#: Templates of other scenes are solved along with a cut scene when their normalized
-#: coupling ``A_ij / sqrt(A_ii A_jj)`` to a member exceeds this: for a Gaussian PSF,
-#: the sources closer than 1.8 FWHM.
-CUT_MARGIN_COUPLING = 0.01
-
-
-def _light_of_other_scenes(scene: "Scene", flux: np.ndarray) -> np.ndarray:
-    """``T^T W (models of the other scenes)`` per member of ``scene``; ``flux`` of all templates."""
-    if scene.A_other is None:
-        return np.zeros(len(scene.templates))
-    return scene.A_other @ np.nan_to_num(flux)
-
-
-def measure_scene_leaks(scenes: Sequence["Scene"], templates: Sequence[Template]) -> np.ndarray:
-    """Expected flux offset of each template from the light of other scenes, in flux errors.
-
-    A scene is solved alone, on an image that still holds its neighbor scenes. Where the
-    size or extent limit cut a blend, their light ``c`` stays in the right-hand side, and
-    the unconstrained solution moves by ``A^-1 c``. Changes no flux.
-
-    Args:
-        scenes: solved scenes of :func:`generate_scenes`.
-        templates: the templates given to :func:`generate_scenes`, in the same order.
-
-    Returns:
-        The offset over the flux error, per template. Zero in scenes without a cut
-        (light below :data:`CUT_MIN_LIGHT` everywhere). Also set as ``Template.scene_leak``.
-    """
-    flux = np.array([t.flux for t in templates], dtype=float)
-    for s in scenes:
-        light = _light_of_other_scenes(s, flux)
-        d = np.sqrt(np.maximum(s.A.diagonal(), 1e-12))
-        leak = np.zeros(light.size)
-        if np.any(np.abs(light) > CUT_MIN_LIGHT * d):
-            sol = SceneFitter.solve(s.A, light, config=FitConfig(fit_method="lls"), errors=False)
-            leak = sol.flux / np.array([t.err for t in s.templates], dtype=float)
-        for t, v in zip(s.templates, leak):
-            t.scene_leak = float(v)
-    return np.array([t.scene_leak for t in templates], dtype=float)
-
-
-def solve_cut_scenes(
-    scenes: Sequence["Scene"],
-    templates: Sequence[Template],
-    image: np.ndarray,
-    weight: np.ndarray,
-    config: FitConfig,
-) -> int:
-    """Solve the fluxes of cut scenes once more, across the cut (``FitConfig.scene_cut_overlap``).
-
-    For each scene that holds light of others, one flux-only solve of its members and a
-    margin: the templates of other scenes that overlap a member
-    (:data:`CUT_MARGIN_COUPLING`). The light of everything beyond the margin is
-    subtracted with its last fluxes. The solve updates the margin too, so each one lowers
-    the chi-square of the whole field, and the next scene starts from better neighbors.
-    Flux errors come from the same solve, so they know the neighbors across the cut.
-    The astrometric shifts stay as they are. A saturated star, which has its own scene,
-    counts as a cut scene too.
-
-    Args:
-        scenes, templates: as in :func:`measure_scene_leaks`, after the scene solves.
-        image, weight: the band as fitted.
-        config: the fit configuration.
-
-    Returns:
-        Number of scenes solved again.
-    """
-    from .scene_fitter import build_normal
-
-    flux = np.nan_to_num(np.array([t.flux for t in templates], dtype=float))
-    cut = [
-        s for s in scenes
-        if np.any(np.abs(_light_of_other_scenes(s, flux))
-                  > CUT_MIN_LIGHT * np.sqrt(np.maximum(s.A.diagonal(), 1e-12)))
-    ]
-    if not cut:
-        return 0
-    A, b, _ = build_normal(list(templates), image, weight)
-    d = np.sqrt(np.maximum(A.diagonal(), 1e-12))
-    scene_id = np.array([t.id_scene for t in templates])
-    solved = np.zeros(flux.size, dtype=bool)
-    at_bound = np.zeros(flux.size, dtype=bool)
-    for s in cut:
-        own = np.flatnonzero(scene_id == s.id)
-        near = A[own].tocoo()
-        near = near.col[np.abs(near.data) > CUT_MARGIN_COUPLING * d[own][near.row] * d[near.col]]
-        block = np.union1d(own, near)
-        A_rows = A[block]
-        A_block = A_rows[:, block]
-        rhs = b[block] - A_rows @ flux + A_block @ flux[block]
-        sol = SceneFitter.solve(A_block, rhs, config=config)
-        flux[block], solved[block] = sol.flux, True
-        at_bound[block] = sol.info.get("at_bound", False)
-        member = np.searchsorted(block, own)
-        s.solution = SimpleNamespace(
-            flux=sol.flux[member], err=sol.err[member], shifts=None, shift_cov=None,
-            info={k: v[member] if isinstance(v, np.ndarray) else v for k, v in sol.info.items()},
-        )
-        for t, e in zip(s.templates, s.solution.err):
-            t.err = e
-    for i in np.flatnonzero(solved):
-        templates[i].flux = flux[i]
-        templates[i].at_bound = bool(at_bound[i])
-    for s in scenes:  # a margin reaches into scenes that are not in ``cut`` too
-        s.solution.flux = np.array([t.flux for t in s.templates])
-    return len(cut)
 
 
 @dataclass
@@ -1526,14 +1408,9 @@ class Scene:
         Scene-local normal block (``csr_matrix``), right-hand side
         (``ndarray``), and spatial index (``STRtree``); rebuilt from the
         current band by :meth:`solve` when absent.
-    A_other
-        Couplings of the members to the templates of other scenes (members x all
-        templates of the band), on the unshifted templates of
-        :func:`generate_scenes`. :meth:`solve` does not use them.
     isolated_in_field
         Per-template isolation mask against the sources of all scenes, from
-        :func:`generate_scenes`; :meth:`solve` applies it to the anchors when
-        ``FitConfig.scene_cut_overlap`` is on.
+        :func:`generate_scenes`; :meth:`solve` applies it to the anchors.
     """
 
     id: int
@@ -1559,7 +1436,6 @@ class Scene:
     A: sp.csr_matrix | None = None
     b: np.ndarray | None = None
     tree: STRtree | None = None  # STRtree over templates in this scene
-    A_other: sp.csr_matrix | None = None
     isolated_in_field: np.ndarray | None = None
     # astrometric-refinement bookkeeping, written by the caller driving the
     # passes (Pipeline.run): scenes converge at their own rate, so each one
@@ -1660,7 +1536,7 @@ class Scene:
             b, np.sqrt(np.maximum(d, 1e-12)), out=np.zeros_like(b, dtype=float), where=d > 0
         )
         isolated = _astrom_isolation_mask(A, b, float(cfg.astrom_isolation_thresh))
-        if cfg.scene_cut_overlap and self.isolated_in_field is not None:
+        if self.isolated_in_field is not None:
             # A source at a cut looks isolated inside its own scene, while the light of
             # the scene next to it pulls the shift: such an anchor sent whole scenes off
             # by several pixels in a dense mock.

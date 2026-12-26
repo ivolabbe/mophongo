@@ -206,8 +206,8 @@ templates (COSMOS F770W: 192,555 of 275,118), and `scene_max_size` and
 `scene_max_merge_radius` cut it, through blends too. That does not touch the
 fluxes. Scenes serve the astrometry: when their shifts have settled,
 {meth}`mophongo.scene_fitter.SceneFitter.solve_field` solves the fluxes of the
-whole field together, with the bound of `fit_method`, and takes the error of each
-source from the block of the sources that overlap it. The solve is sparse
+whole field together, with the bound of `fit_method`, and takes the errors
+from groups of neighboring sources with all sources that overlap them. The solve is sparse
 (conjugate gradients on an active set) and takes seconds for a full field.
 
 A saturated star has a scene of its own (see below). The field solve includes

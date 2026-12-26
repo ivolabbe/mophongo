@@ -21,8 +21,8 @@ Notes
   applies the recovered shift, and re-drizzles the PSF stamp at the refined
   center until the shift converges.
 - The PSF beyond the empirical stamp is unknown; pixels outside PSF support
-  are excluded from the fit. If ``r_in`` exceeds the PSF half-width, the
-  source is skipped.
+  are excluded from the fit. ``r_out`` ends at the untapered part of the PSF
+  grid; if ``r_in`` exceeds it, the source is skipped.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from scipy.ndimage import (
     find_objects,
     label as nd_label,
 )
+from shapely.geometry import Point
 
 from .psf import DrizzlePSF
 from .utils import get_slice_wcs
@@ -86,12 +87,7 @@ def _drizzle_psf_on_cut(
     kernel: str | None = None,
 ) -> np.ndarray:
     """Drizzle the ePSF onto a cutout WCS aligned with the science cutout."""
-    px = pixfrac if pixfrac is not None else float(
-        dpsf.driz_header.get("PIXFRAC", 0.75)
-    )
-    kn = kernel if kernel is not None else str(
-        dpsf.driz_header.get("KERNEL", "square")
-    )
+    kn, px = dpsf.drizzle_params(kernel, pixfrac)
     psf = dpsf.get_psf(
         ra=float(ra), dec=float(dec),
         filter=filter, wcs_slice=sub_wcs,
@@ -564,6 +560,29 @@ def _native_psf_drz_size(
     return int(np.ceil(native_pix * flt_pscale / drz_pscale))
 
 
+def _psf_grid_radius(
+    dpsf: DrizzlePSF, ra: float, dec: float, pattern: str | None,
+) -> float:
+    """Radius in drizzle pixels inside which the PSF at a position is untapered.
+
+    The grids go to zero over their last 4 native pixels when they are loaded
+    (``edge_taper_pixels``). The smallest grid of the exposures at the position
+    counts; the selection is that of :meth:`DrizzlePSF.get_psf`.
+    """
+    pattern = pattern if pattern is not None else dpsf.epsf_obj.filter_pattern
+    radii = []
+    for key in dpsf.flt_keys:
+        if not dpsf.footprint[key].contains(Point(ra, dec)):
+            continue
+        hdr = dpsf.hdrs[key]
+        mjd = float(hdr.get("mjd-avg", hdr.get("MJD-AVG", 0.0)) or 0.0) or None
+        cube = dpsf.epsf_obj.epsf.get(dpsf._resolve_epsf_key(pattern, key[0], mjd))
+        if cube is None:  # no grid: the PSF drizzle reports it and fails the star
+            continue
+        radii.append((min(cube.shape[:2]) / 4 / 2 - 4.0) * get_wcs_pscale(dpsf.wcs[key]))
+    return min(radii) / dpsf.driz_pscale if radii else float("inf")
+
+
 def repair_saturated_holes(
     sci: np.ndarray,
     wht: np.ndarray,
@@ -685,7 +704,7 @@ def repair_saturated_holes(
         ``min(400, native ePSF field of view)``.
     psf_filter, psf_pixfrac, psf_kernel
         Forwarded to :meth:`DrizzlePSF.get_psf`. ``None`` falls back to
-        the dpsf defaults (drizzle-header ``PIXFRAC``/``KERNEL``).
+        the mosaic's own values (:meth:`DrizzlePSF.drizzle_params`).
     sky_sample
         Number of valid pixels sampled to estimate sky and sky_noise
         (``mad_std``). 0 → use all pixels.
@@ -710,6 +729,8 @@ def repair_saturated_holes(
     """
     if mode not in ("repair", "subtract"):
         raise ValueError(f"mode must be 'repair' or 'subtract', got {mode!r}")
+    # once, before the loop, which logs and skips a hole whose PSF fails
+    psf_kernel, psf_pixfrac = dpsf.drizzle_params(psf_kernel, psf_pixfrac)
     if holes is None:
         holes = find_wht_holes(wht, eps_wht=eps_wht, merge_radius=merge_radius)
 
@@ -723,6 +744,7 @@ def repair_saturated_holes(
     if sky_sample and valid.size > sky_sample:
         rng = np.random.default_rng(0)
         valid = rng.choice(valid, size=sky_sample, replace=False)
+    valid = valid[np.isfinite(valid)]  # one NaN would make the sky NaN and reject every hole
     sky = float(np.median(valid)) if valid.size else 0.0
     sky_noise = float(mad_std(valid, ignore_nan=True)) if valid.size else 1.0
     if not np.isfinite(sky_noise) or sky_noise <= 0:
@@ -781,10 +803,9 @@ def repair_saturated_holes(
         hole_mask_cut = hole_mask_full[sly, slx]
         # In subtract mode the cutout is large (~750 px) and likely
         # contains many unrelated wht=0 pixels (other saturated stars,
-        # CRs, chip edges). Keep only the connected component of the
-        # source's own hole — otherwise the dilation buffer ends up
-        # sampling pixels far from the source and buffer_snr is biased
-        # toward sky.
+        # CRs, chip edges). Keep only the source's own hole — otherwise
+        # the dilation buffer ends up sampling pixels far from the source
+        # and buffer_snr is biased toward sky.
         if hole_mask_cut.any():
             cy_idx = int(round(yc0 - sly.start))
             cx_idx = int(round(xc0 - slx.start))
@@ -801,7 +822,15 @@ def repair_saturated_holes(
                     j = int(np.argmin(d2))
                     center_lbl = int(lbl[ys[j], xs[j]])
             if center_lbl > 0:
-                hole_mask_cut = (lbl == center_lbl)
+                own = (lbl == center_lbl)
+                # plus the other fragments of this hole id (merge_radius): they lie
+                # inside its box; what sticks out is another hole or the field edge
+                if "xmin" in holes.colnames:
+                    box = np.zeros_like(own)
+                    box[max(int(row["ymin"]) - sly.start, 0):max(int(row["ymax"]) - sly.start + 1, 0),
+                        max(int(row["xmin"]) - slx.start, 0):max(int(row["xmax"]) - slx.start + 1, 0)] = True
+                    own |= np.isin(lbl, np.setdiff1d(lbl[box], np.append(lbl[~box], 0)))
+                hole_mask_cut = own
             else:
                 hole_mask_cut = np.zeros_like(hole_mask_cut)
         # Dilate the wht=0 mask: the repair region and the inner boundary
@@ -864,6 +893,19 @@ def repair_saturated_holes(
             ra, dec = (float(v) for v in sub_wcs.pixel_to_world_values(cx, cy))
         except Exception:
             ra, dec = (float(v) for v in wcs.pixel_to_world_values(xc0, yc0))
+
+        # Beyond the PSF grid the model has no light: the ring then holds star
+        # light that a pedestal takes up, and the amplitude comes out too low.
+        r_psf = _psf_grid_radius(dpsf, ra, dec, psf_filter)
+        if r_in >= r_psf:
+            logger.warning("hole %d: radius %.0f px exceeds the PSF grid (%.0f px); "
+                           "not repaired", hid, r_in, r_psf)
+            fit_rows.append(_failed_row(
+                hid, yc0, xc0, r_eq, r_in, r_out, "hole exceeds PSF grid",
+                significance=sig, buffer_snr=buffer_snr,
+            ))
+            continue
+        r_out = min(r_out, r_psf)
 
         psf_cut: np.ndarray | None = None
         n_iter = 0
@@ -943,8 +985,15 @@ def repair_saturated_holes(
                     dpsf, ra, dec, sub_wcs,
                     filter=psf_filter, pixfrac=psf_pixfrac, kernel=psf_kernel,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                # the PSF of the previous position does not fit this center
+                logger.warning("hole %d: final PSF drizzle failed: %s", hid, exc)
+                fit_rows.append(_failed_row(
+                    hid, yc0, xc0, r_eq, r_in, r_out, "final PSF drizzle failed",
+                    significance=sig, buffer_snr=buffer_snr,
+                    shift=tuple(shift_total),
+                ))
+                continue
 
         final = fit_psf_donut(
             sci_cut, wht_cut, psf_cut,
@@ -1029,6 +1078,29 @@ def repair_saturated_holes(
                 pedestal = float(buf["pedestal"])
                 fit_mode = "donut+pedestal"
                 final = buf
+                # the guard below must judge the model that is used
+                ring = buf["ring_mask"]
+                model_ring = A * psf_cut[ring]
+                resid_frac = float(np.sum(np.abs(sci_cut[ring] - model_ring - pedestal))
+                                   / np.sum(np.abs(model_ring)))
+
+        # A dead pixel on a bright galaxy passes the buffer filter. The fit then
+        # walks from that pixel to the nucleus, which has good data, and needs
+        # a pedestal or ends at the shift limit. A star at the onset of
+        # saturation can also lie off its hole, but follows the PSF.
+        ys, xs = np.nonzero(binary_fill_holes(hole_mask_cut))
+        off_hole = float(np.hypot(ys - cy, xs - cx).min())
+        if off_hole > 1.5 and (
+            fit_mode == "donut+pedestal"
+            or np.hypot(*shift_total) > 0.99 * shift_cap
+        ):
+            fit_rows.append(_failed_row(
+                hid, yc0, xc0, r_eq, r_in, r_out,
+                f"center {off_hole:.1f} px off the hole - not saturation",
+                significance=sig, buffer_snr=buffer_snr,
+                shift=tuple(shift_total),
+            ))
+            continue
 
         cumshift_mag = float(np.hypot(*shift_total))
 

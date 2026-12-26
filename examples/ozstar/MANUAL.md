@@ -260,7 +260,10 @@ name; a new staged input), regenerate the source configs
 rewrite and push the cluster ones (`ozify.py`, `submit.py push`) before the
 next job. A campaign does the rewrite as its first step; a job started with
 `submit.py run` alone, such as a photometry pass (3.6), runs whatever config
-was pushed last. The September 2026 MINERVA configs, for example, predate the
+was pushed last. `submit.py push` compares each cluster config with its source
+and stops when a setting differs; paths, the run name and the trial patch may
+differ. `--config-dir` names a source directory other than `../minerva` and
+`../uncovered`. The September 2026 MINERVA configs, for example, predate the
 catalog columns of `fit.phot` and would give `ap_flux_est3` NaN.
 
 ### 3.2 Stage the inputs
@@ -342,11 +345,11 @@ run3:
 export OZSTAR_RUN=run3
 $P upload_local.py ../minerva/uds_f*w.json ../minerva/egs_f*w.json   # sends what /fred lacks: the staged catalogs
 $P submit.py setup                                       # the run's clone to origin/main, new dependencies into its venv
-$P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json   # ... every band (3.1)
+$P ozify.py ../minerva/uds_f770w.json ../minerva/egs_f770w.json --r-trial 0   # ... every band (3.1); run3 is full field
 $P submit.py push uds_f770w egs_f770w
 $P submit.py run uds_f770w --step phot --time 01:00:00   # one band first
 $P submit.py run egs_f770w uds_f1280w --step phot        # then the rest
-$P submit.py fetch uds_f770w --psf                       # tables, logs and the rescaled maps
+$P submit.py fetch uds_f770w --psf                       # tables, logs and the PSF maps
 ```
 
 `setup` moves the run's clone to the current code and installs what that
@@ -361,10 +364,10 @@ What it does:
   and `<name>_residual.fits`. No scene is solved; the fitted amplitudes
   (`flux`, `err`, `err_pred`), scene and astrometry flags stay as they are.
 - Reads the PSF maps of the run directory and, with `psf.ee_anchor = "crds"`
-  (the default), ties their stamps to the CRDS encircled-energy curves and
-  saves them rescaled in place. The factor is recorded on the map and in the
-  table header (`EESCL<i>`), so the grids' own scale stays recoverable, and a
-  pass with `psf.ee_anchor = "none"` undoes it.
+  (the default), ties their stamps to the CRDS encircled-energy curves for
+  this pass. The factor is in the table header (`EESCL<i>`). The PSF and kernel
+  maps on disk stay as the fit left them; a missing map, or a kernel map that
+  does not fit the PSF maps, stops the pass.
 - Rewrites the total-flux columns (`flux_<i>_total`, `err_<i>_total`): a total
   is the fitted amplitude over the stamp sum `ee_psf_lo` of the PSF map, so it
   follows the scale of the stamps.
@@ -382,6 +385,24 @@ now (3.1), so the new run gets today's `fit.phot` and catalog. Inputs that
 changed on the laptop (a staged catalog, `examples/minerva/stage_catalogs.py`)
 go up with `upload_local.py` first. A code fix needs a commit and a push:
 `submit.py run` pulls the clone on `/fred` before it submits.
+
+The pass compares its config with the fit's own snapshot, `<name>.json` in the
+run directory, by file name. Every input that differs gives a warning in the log
+and is named in the header card `PHOTDIFF`; the pass goes on. The one to watch
+is `trial`: the source configs carry a 3 arcmin trial patch and run3 was fitted
+full field, hence `--r-trial 0` above. Without it the sources outside the patch
+get no `ap_flux_est3`. When both maps cover the same pixels, a different
+`wht_lo` or `wht_lo_kind` changes the aperture errors, and `ap_flux_obs` by a
+small part of its error; the other fluxes stay. The errors then take their pixel
+variances from the new map while `err` and `err_pred` keep the fit's
+calibration. Sources outside the footprint of the new map lose `ap_flux_est3`,
+and the warning counts them. A newly staged catalog with another file name is
+named too; that is as intended when its ids are the fit's. The source configs
+now name the rms maps and run3 was fitted with the `_drz_wht` maps; to keep the
+errors on the fit's calibration, point `wht_lo` of the cluster config back at
+the `_drz_wht` map with `wht_lo_kind` `ivar`. The cards `PHOTWHT`, `PHOTWKND`,
+`PHOTCAT` and `PHOTTRIA` record the weight map, its kind, the catalog and the
+patch of each pass.
 
 On a 1.5 arcmin COSMOS F770W patch (8290 sources) the step took 1 minute
 against 14 for the full run, and reproduced the fit's own aperture columns to

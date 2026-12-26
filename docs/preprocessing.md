@@ -217,7 +217,7 @@ centroids (with center-of-mass fallback) or the sub-pixel peak of the
 cross-correlation, depending on the chosen method. Each measurement is
 weighted by SNR squared. The collected `(position, dx, dy, weight)` samples
 are then fit with a smooth field model, and templates are resampled by
-cubic-spline interpolation (`scipy.ndimage.shift`) with the applied shift
+cubic-spline interpolation (as `scipy.ndimage.shift`) with the applied shift
 accumulated in `Template.shifted`.
 
 ### `AstroCorrect`

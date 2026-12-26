@@ -15,6 +15,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.table import Table
 
+from mophongo.mock_mosaic import gaussian_blur_psf
 from mophongo.psf import DrizzlePSF
 from mophongo.psf_map import PSFRegionMap
 from mophongo.catalog import Catalog, get_bg_and_ivar
@@ -40,8 +41,8 @@ csv_miri = mock_dir / f"mock_f{miri_filt}w_wcs.csv"
 out_root = Path(__file__).parent / f"mock_run_{miri_filt}"
 out_root.mkdir(exist_ok=True)
 
-stpsf_444 = "UDS_NRC.._F444W_OS4_GRID1"
-stpsf_miri = f"UDS_MIRI_F{miri_filt}W_OS4_GRID1"
+stpsf_444 = "STDPSF_NRC.._F444W_FOV4_GRID1_OS4"
+stpsf_miri = f"STDPSF_MIRI_F{miri_filt}W_FOV8_GRID1_OS4"
 
 # %%
 # drizzle PSF models
@@ -64,14 +65,23 @@ psf_miri_file = out_root / f"prm_f{miri_filt}w_psf.geojson"
 kern_file = out_root / f"prm_f444w_kernel_f{miri_filt}w.geojson"
 
 if not kern_file.exists():
-    pos = [np.squeeze(p.xy) for p in prm_kern.regions.geometry.centroid]
+    # each map holds one PSF per region of its own
+    pos_444, pos_miri = ([np.squeeze(p.xy) for p in prm.regions.geometry.centroid]
+                         for prm in (prm_444, prm_miri))
 
     dpsf_444.epsf_obj.load_jwst_stdpsf(local_dir=str(psf_dir), filter_pattern=stpsf_444)
     dpsf_miri.epsf_obj.load_jwst_stdpsf(local_dir=str(psf_dir), filter_pattern=stpsf_miri)
 
     # MIRI picks the size via 95% EE, F444W inherits it so pixel ratio stays clean
-    prm_miri.psfs = dpsf_miri.get_psf_radec(pos, ee_fraction=0.95, verbose=True)
-    prm_444.psfs = dpsf_444.get_psf_radec(pos, size=dpsf_miri.psf_size, verbose=True)
+    prm_miri.psfs = dpsf_miri.get_psf_radec(pos_miri, ee_fraction=0.95, verbose=True)
+    prm_444.psfs = dpsf_444.get_psf_radec(pos_444, size=dpsf_miri.psf_size, verbose=True)
+    # the mock paints MIRI with an extra Gaussian broadening (recorded in the
+    # truth table; mocks older than that column have none): the model needs it too
+    truth = Table.read(mock_dir / "mock_truth.ecsv")
+    blur_col = f"psf_gaussian_fwhm_arcsec_f{miri_filt}w"
+    if blur_col in truth.colnames and truth[blur_col][0] > 0:
+        prm_miri.psfs = gaussian_blur_psf(
+            prm_miri.psfs, float(truth[blur_col][0]), dpsf_miri.driz_pscale)
     logging.info(
         "psf_size MIRI=%.3f\" -> F444W cutout %.3f\"",
         dpsf_miri.psf_size, dpsf_444.psf_size,
@@ -82,8 +92,9 @@ if not kern_file.exists():
 
     pixel_ratio = round(dpsf_miri.driz_pscale / dpsf_444.driz_pscale)
     kernels = [
-        utils.matching_kernel(p444, pmiri, recenter=True, pixel_ratio=pixel_ratio)
-        for p444, pmiri in zip(prm_444.psfs, prm_miri.psfs)
+        utils.matching_kernel(prm_444.psfs[k444], prm_miri.psfs[kmiri], recenter=True,
+                              pixel_ratio=pixel_ratio)
+        for k444, kmiri in zip(prm_kern.regions["psf_key_1"], prm_kern.regions["psf_key_2"])
     ]
     prm_kern.psfs = np.asarray(kernels)
     prm_kern.to_file(kern_file)
@@ -127,7 +138,7 @@ pipe = Pipeline(
     segmap,
     weights=[None, ivar_miri],
     catalog=cat,
-    psfs=[None, prm_miri],
+    psfs=[prm_444, prm_miri],
     kernels=[None, prm_kern],
     wcs=[wcs_444, wcs_miri],
 )

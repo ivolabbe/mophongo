@@ -259,6 +259,47 @@ Limits:
 - Building the MIRI grids on a wide field (40" is converged) and cropping
   would fix the cause; with the anchor in place it no longer changes totals.
 
+### 6. The catalog scales its aperture sums for the area of neighbors, the template does not (2026-12-25, option)
+
+aperpy (MINERVA, UNCOVER v5.5) calls `sep.sum_circle` with `mask=`, `segmap=` and
+`seg_id=`. sep then leaves out the pixels of other segments and multiplies the sum by
+(full area) / (area kept). `tot_cor_cen` (MINERVA) and `tot_cor` (UNCOVER v5.5) are totals
+over such a scaled flux. The template is zero on other segments, and its sum in the
+catalog aperture is not scaled. With `q` the area fraction of the catalog aperture that
+other segments cover, est3 is `1 - q` times the flux on the catalog's scale: the color
+against `f_f444w` is wrong by that factor. Sources with `q = 0` are not affected.
+
+**Option: `phot.aperture_neighbor_scaling` (default `false`).** With it on, `ap_hi`, the
+template's sum in the catalog aperture, is multiplied by `1 / (1 - q)`, and with it
+`cor_<i>`, `ap_flux_cat_<i>`, `ap_flux_est3_<i>` (its model term) and their errors.
+`q` is measured on the segmentation map and `wht_hi` of the run config, as the files are
+(`Pipeline._neighbor_area_scaling`). A finished run needs a `phot` pass, no refit.
+
+- Pixels without weight: the catalog leaves them out and scales for them too. Its
+  aperture-to-total carries that part already, so they count in neither area of `q`.
+- An aperture with no pixel left outside other segments gets no est3.
+- Use it only with a catalog measured this way. UNCOVER v5.4.1 has plain apertures.
+
+It corrects the color and not the total. Injected pairs 0.2" to 0.8" apart with a catalog
+measured this way (whole-field UDS mock, F770W S/N > 20; medians, error of the median 0.1
+to 3.4):
+
+| q | n | color error, off | on | est3 / true - 1, off | on | `f_f444w` / true - 1 |
+|---|---|---|---|---|---|---|
+| 0 | 44 | +0.5% | +0.5% | +4.3% | +4.3% | +3.2% |
+| 0.03-0.10 | 63 | -7.2% | +0.1% | +11.5% | +20.0% | +19.4% |
+| 0.10-0.20 | 100 | -14.5% | -0.1% | +6.0% | +23.3% | +22.8% |
+| 0.20-0.35 | 60 | -23.9% | 0.0% | +3.3% | +41.7% | +43.0% |
+
+The catalog's own F444W totals of these sources are too high: the scaling gives the
+covered area the mean surface brightness of the rest of the aperture, and the source is
+fainter there. The same sums without the scaling give 1.01 of the true total at every `q`
+in these pairs. UDS v1.2.1 shows the same trend against totals fitted with its own
+templates (407 sources, F444W S/N > 20): 1.31, 1.58 and 1.69 at `q` of 0.03 to 0.1,
+0.1 to 0.2 and above 0.2, relative to sources with `q = 0`. So the option puts all bands
+on one scale, for colors and SED fits, and the totals carry the catalog's error.
+`flux_<i>_total` of the same pairs is within 6% of the truth at `q` up to 0.35.
+
 ### Checked and not a problem
 
 - **Template extension.** The templates are extended outside the segment with
@@ -330,7 +371,8 @@ catalog and the template fit define "total" differently.
 ## Files
 
 - Code: `Pipeline._totcor_cat`, `Pipeline._add_aperture_photometry`
-  (`src/mophongo/pipeline.py`), `PhotConfig.totcor_col` (`src/mophongo/fit.py`).
+  (`src/mophongo/pipeline.py`), `PhotConfig.totcor_col`,
+  `PhotConfig.aperture_neighbor_scaling` (`src/mophongo/fit.py`).
 - Scale of the PSF stamps: `src/mophongo/ee_anchor.py`,
   `src/mophongo/data/ee_reference.ecsv`, `PsfConfig.ee_anchor`,
   `_anchor_psf_map`, `Pipeline._read_psf_map`, `Pipeline._refresh_totals`.

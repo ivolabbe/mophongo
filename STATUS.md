@@ -3,6 +3,32 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] Code review of the whole package (2026-12-25 and 26; Ivo: "do full code review, find bugs, and create fixes
+  evidences by injection sims"). 32 fixes (#151 to #182), one field-wide flux solve (#187), the star flag (#188) and four
+  speed changes (#183 to #186). Each pull request has its test, figure and numbers. Full suite: 1266 passed, 1 skipped.
+  Finished products do not change; a new fit does. "est3" is `ap_flux_est3_<i>`.
+  * Fluxes of a new fit:
+    - #161 templates are shifted before they are binned to native pixels (flux at half a native pixel: F770W 0.943 -> 1.000 of
+      the truth, F560W 0.907 -> 1.000, IRAC1 0.916 -> 0.994); #162 the shift derivatives use the same basis.
+    - #169 the PSF sits at the center of its stamp, #170 MIRI footprints without the 4QPM area, #171 stamp corners and pixel
+      area. Together, mock point sources in `flux_1_total`: F770W -1.03 -> +0.08%, F560W -0.86 -> -0.09%.
+    - #187 one solve gives the fluxes of the whole field, so a scene boundary no longer counts the light of a blend twice.
+      Sources above 5 sigma that were off by over 0.3 errors: COSMOS F770W 308 of 16,332 -> 0, A2744 F770W 165 of 4,094 -> 0.
+      It replaces the option `scene_cut_overlap` and the column `scene_leak_<i>` of #179.
+    - #163 a scene that does not converge is fitted at zero shift, `flag_astrom` stays 1.
+    - #166 with `fit_sky`, blocks at the edge of the templates do not enter the solve of the sky level.
+    - #160 a catalog row on another row's segment gets no second template; #172 seven defects of the saturated-star repair.
+  * Aperture pass (`phot`): #153 pixels without weight, #155 missing catalog rows, #156 a config that differs from the fit's,
+    #157 the PSF and kernel maps of a finished fit are loaded as they are, #175 `phot.aperture_catalog` from the current catalog.
+  * PSF and caches: #158 `psf.pixfrac_*` and `psf.driz_kernel_*` come from the config or the mosaic, else an error; #159 no
+    holes in the kernel map; #154 the repair cache knows its segmentation map and catalog; #182 a band without a PSF
+    broadening warns.
+  * Photo-z: #177 every measured flux above -5 sigma is fitted, a missing band is not, sources without a fit have
+    `uvj_class` -1; #188 the star flag of a catalog, which also marks AGN, keeps no source out of an SED page.
+  * Flags and small defects: #151, #152, #173, #174, #176, #178 (`flag_bound_<i>`; NaN for a template without weight), #180.
+  * New options, all off: `fit.astrom_field_check` (#165), `fit.astrom_saturated_shift = false` (#164),
+    `phot.aperture_neighbor_scaling` (#167), `fit.psf_wings_norm_after_zeroing` (#168), `bg_mask_passes` (#181).
+  * Speed, same fluxes: COSMOS F770W on 4 cores 93 -> 51 min (aperture step 7 to 8 times faster, scene solves 2.8 times).
 - [x] Sky per scene, solved with the fluxes (branch `feat/group-sky`, 2026-12-24; Ivo: "i like the adding sky terms",
   "pre-processing will not be needed anymore"). `group_sky.py`, `fit.fit_sky`: on in run configs, off in a bare
   `FitConfig` and in the tracked MINERVA and Abell 2744 configs. Fits without `<name>_sky.fits` are restored with

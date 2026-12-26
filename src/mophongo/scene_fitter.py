@@ -6,7 +6,8 @@ from typing import Optional, Tuple
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import spsolve, splu
+from scipy.sparse.csgraph import reverse_cuthill_mckee
+from scipy.sparse.linalg import cg, spsolve, splu
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,11 @@ import scipy.sparse as sp
 # from scipy.sparse.csgraph import connected_components
 from .fit import FitConfig as FitConfig
 
+#: :meth:`SceneFitter.solve_field`: accuracy in units of the flux error, largest number of
+#: active-set rounds; for the errors, the sources per group and the normalized coupling
+#: ``A_ij / sqrt(A_ii A_jj)`` above which a neighbor counts.
+FIELD_TOL, FIELD_ROUNDS, FIELD_GROUP, FIELD_COUPLING = 1e-6, 50, 50, 1e-3
+
 
 def _positive_diagonal_scale(matrix: sp.spmatrix) -> float:
     """Return a finite positive diagonal scale for ridge regularization."""
@@ -26,6 +32,26 @@ def _positive_diagonal_scale(matrix: sp.spmatrix) -> float:
     if positive.size == 0:
         return 1.0
     return float(np.median(positive))
+
+
+def _with_flux_ridge(A: sp.spmatrix, config: Optional[FitConfig]) -> sp.csr_matrix:
+    """``A`` with the ridge of ``config.reg_flux`` on its diagonal (see :meth:`SceneFitter.solve`)."""
+    reg = getattr(config, "reg_flux", None)
+    lam = 1e-6 * _positive_diagonal_scale(A) if reg is None else _finite_nonnegative(reg)
+    return (A + sp.eye(A.shape[0], format="csr") * lam).tocsr()
+
+
+def _spsolve(A: sp.spmatrix, b: np.ndarray) -> np.ndarray:
+    """``spsolve``; a singular matrix gets its minimum-norm solution, with a warning."""
+    x = spsolve(A, b)
+    if np.all(np.isfinite(x)) or not (np.all(np.isfinite(b)) and np.all(np.isfinite(A.data))):
+        return x
+    logger.warning(
+        "singular normal matrix (%d parameters), for example two identical templates "
+        "without a ridge (reg_flux = 0): taking the minimum-norm solution",
+        A.shape[0],
+    )
+    return np.linalg.lstsq(A.toarray(), b, rcond=None)[0]
 
 
 def _finite_nonnegative(value: float, default: float = 0.0) -> float:
@@ -56,82 +82,66 @@ def build_normal(
     image: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[sp.csr_matrix, np.ndarray, "STRtree"]:
-    """Stateless clone of SparseFitter.build_normal_tree: returns (ATA, ATb, rtree)."""
-    from shapely.geometry import box
-    from shapely.strtree import STRtree
+    """Stateless clone of SparseFitter.build_normal_tree: returns (ATA, ATb, rtree).
+
+    Templates on native-pixel blocks (``Template._block_factor`` > 1) are constant inside
+    a block, and so must be ``image`` and ``weights``: the pipeline replicated their
+    pixels. The sums then take one pixel per block.
+
+    Raises:
+        ValueError: ``image`` or ``weights`` varies inside a block under a template.
+    """
+    import shapely
 
     n = len(templates)
-    ata = sp.lil_matrix((n, n))
-    atb = np.zeros(n)
+    slices = [t.slices_original for t in templates]
+    bounds = np.array([(y.start, y.stop, x.start, x.stop) for y, x in slices], dtype=int).reshape(n, 4)
 
-    # diagonals + RHS + bboxes
-    boxes = []
-    for i, tmpl in enumerate(templates):
-        sl_i = tmpl.slices_original
-        cut_i = tmpl.data[tmpl.slices_cutout]
-        w_i = weights[sl_i]
-        img_i = image[sl_i]
+    k = max((t._block_factor for t in templates), default=1)
+    if any(t._block_factor != k for t in templates) or np.any(bounds % k):
+        k = 1
+    stamps = [t.data[t.slices_cutout][::k, ::k] for t in templates]  # views, no copies
+    last = [a[k - 1 :: k, k - 1 :: k] for a in (image, weights)]
+    image, weights = image[::k, ::k], weights[::k, ::k]
 
-        # diag and rhs, accumulated in float64. The operands are float32
-        # stamps and weights, and np.sum without dtype= accumulates in the
-        # input width -- so these entries carried ~7 significant digits into
-        # a float64 matrix, and the whitening, Cholesky and spsolve chain
-        # downstream inherited that. The sum is ~1e4 terms over one stamp
-        # footprint, so the wider accumulator is free.
-        wi = float(np.sum(cut_i * w_i * cut_i, dtype=np.float64))
-        bi = float(np.sum(cut_i * w_i * img_i, dtype=np.float64))
-        ata[i, i] = wi
-        atb[i] = bi
+    # Diagonal and right-hand side. The operands are float32 stamps and weights: without
+    # dtype= the sum would accumulate in float32 too, and the solve would inherit that.
+    diag, atb = np.zeros(n), np.zeros(n)
+    for i, (cut, (y0, y1, x0, x1)) in enumerate(zip(stamps, bounds // k)):
+        if k > 1:  # first against last pixel of each block
+            for name, a, z in zip(("image", "weights"), (image, weights), last):
+                a, z = a[y0:y1, x0:x1], z[y0:y1, x0:x1]
+                if (a != z).any() and not np.array_equal(a, z, equal_nan=True):
+                    raise ValueError(f"build_normal: {name} varies inside the {k} x {k} pixel blocks of the templates")
+        cw = cut * weights[y0:y1, x0:x1]
+        diag[i] = (cw * cut).sum(dtype=np.float64)
+        atb[i] = (cw * image[y0:y1, x0:x1]).sum(dtype=np.float64)
 
-        # bbox geometry
-        y0, y1, x0, x1 = tmpl.bbox
-        boxes.append(box(x0, y0, x1, y1))
+    # off-diagonals: the pairs of overlapping stamps, and the pixel box they share
+    boxes = shapely.box(bounds[:, 2], bounds[:, 0], bounds[:, 3] - 1, bounds[:, 1] - 1)
+    tree = shapely.STRtree(boxes)
+    i, j = tree.query(boxes)
+    i, j = i[i < j], j[i < j]
+    is_start = [True, False, True, False]
+    shared = np.where(is_start, np.maximum(bounds[i], bounds[j]), np.minimum(bounds[i], bounds[j])) // k
+    use = (shared[:, 0] < shared[:, 1]) & (shared[:, 2] < shared[:, 3])
+    i, j, shared = i[use], j[use], shared[use]
+    origin = (bounds[:, [0, 2]] // k).tolist()
+    val = np.zeros(i.size)
+    for p, (a, b, (y0, y1, x0, x1)) in enumerate(zip(i, j, map(np.ndarray.tolist, shared))):
+        (ya, xa), (yb, xb) = origin[a], origin[b]
+        val[p] = (
+            stamps[a][y0 - ya : y1 - ya, x0 - xa : x1 - xa]
+            * stamps[b][y0 - yb : y1 - yb, x0 - xb : x1 - xb]
+            * weights[y0:y1, x0:x1]
+        ).sum(dtype=np.float64)
 
-    # off-diagonals via STRtree overlap queries
-    tree = STRtree(boxes)
-    for i, geom in enumerate(boxes):
-        sl_i = templates[i].slices_original
-        for j in tree.query(geom):
-            j = int(j)
-            if j <= i:
-                continue
-            inter = _slice_intersection(sl_i, templates[j].slices_original)
-            if inter is None:
-                continue
-
-            # map intersection to local cutouts
-            ti = templates[i]
-            tj = templates[j]
-            sl_i_local = (
-                slice(
-                    inter[0].start - sl_i[0].start + ti.slices_cutout[0].start,
-                    inter[0].stop - sl_i[0].start + ti.slices_cutout[0].start,
-                ),
-                slice(
-                    inter[1].start - sl_i[1].start + ti.slices_cutout[1].start,
-                    inter[1].stop - sl_i[1].start + ti.slices_cutout[1].start,
-                ),
-            )
-            sl_j = templates[j].slices_original
-            sl_j_local = (
-                slice(
-                    inter[0].start - sl_j[0].start + tj.slices_cutout[0].start,
-                    inter[0].stop - sl_j[0].start + tj.slices_cutout[0].start,
-                ),
-                slice(
-                    inter[1].start - sl_j[1].start + tj.slices_cutout[1].start,
-                    inter[1].stop - sl_j[1].start + tj.slices_cutout[1].start,
-                ),
-            )
-
-            w = weights[inter]
-            arr_i = ti.data[sl_i_local]
-            arr_j = tj.data[sl_j_local]
-            val = float(np.sum(arr_i * arr_j * w, dtype=np.float64))
-            ata[i, j] = val
-            ata[j, i] = val
-
-    return ata.tocsr(), atb, tree
+    d = np.arange(n)
+    ata = sp.csr_matrix(
+        (np.r_[diag, val, val] * k**2, (np.r_[d, i, j], np.r_[d, j, i])), shape=(n, n)
+    )
+    ata.eliminate_zeros()
+    return ata, atb * k**2, tree
 
 
 @dataclass
@@ -196,13 +206,7 @@ class SceneFitter:
         # is reserved for the shift block below. Three-state semantics:
         # None -> adaptive ridge 1e-6 * median positive diagonal (the
         # conditioning default), 0.0 -> genuinely no ridge, >0 -> that value.
-        scale_A = _positive_diagonal_scale(A)
-        reg_flux = getattr(config, "reg_flux", None)
-        if reg_flux is None:
-            lam_A = 1e-6 * scale_A
-        else:
-            lam_A = _finite_nonnegative(reg_flux)
-        Areg = A + sp.eye(A.shape[0], format="csr") * lam_A
+        Areg = _with_flux_ridge(A, config)
 
         # empty shift blocks (no bright member at all) fall back to flux-only
         if AB is not None and BB is not None and bB is not None and AB.shape[1] > 0:
@@ -221,6 +225,65 @@ class SceneFitter:
         return SimpleNamespace(
             flux=flux, err=err, shifts=shifts, shift_cov=shift_cov, info=info
         )
+
+    @staticmethod
+    def solve_field(
+        A: sp.spmatrix, b: np.ndarray, config: Optional[FitConfig] = None
+    ) -> SimpleNamespace:
+        """Fluxes and errors of all sources of a field together.
+
+        The solution of :meth:`solve_flux`, for a matrix too large to be made dense. The
+        bound of ``config.fit_method`` is met by an active set: solve the free sources by
+        conjugate gradients, free the held ones that want to rise, hold the free ones below
+        the bound, and stop when no source changes sides. The errors come from
+        groups of neighboring sources, each with all sources that overlap it; in two real
+        fields they are within 0.5% of the full inverse.
+
+        Args:
+            A: normal matrix of the field, without ridge.
+            b: right-hand side.
+            config: fit configuration; reads ``reg_flux``, ``fit_method``, ``floor_sigma``.
+
+        Returns:
+            Fields ``flux``, ``err`` and ``at_bound`` (held at the bound).
+        """
+        cfg = config or FitConfig()
+        method = str(cfg.fit_method).lower()
+        A = _with_flux_ridge(A, cfg)
+        d = np.sqrt(np.maximum(A.diagonal(), 1e-12))
+        W = (sp.diags(1.0 / d) @ A @ sp.diags(1.0 / d)).tocsr()  # fluxes in units of their error
+        n = d.size
+        k = float(cfg.floor_sigma) if method == "floor" else 0.0
+        rhs = b / d + k * (W @ np.ones(n))
+        y, free = np.zeros(n), np.ones(n, dtype=bool)
+        for _ in range(FIELD_ROUNDS):
+            on = sp.diags(free.astype(float))
+            y, failed = cg(on @ W @ on + sp.diags(1.0 - free), rhs * free, x0=y * free,
+                           rtol=0.0, atol=FIELD_TOL, maxiter=10000)
+            if failed:
+                logger.warning("field solve: conjugate gradients stopped before %g errors", FIELD_TOL)
+            if method not in ("floor", "nnls"):
+                break
+            now = np.where(free, y > 0, rhs - W @ y > FIELD_TOL)
+            if np.array_equal(now, free):
+                break
+            free = now
+        else:
+            logger.warning("field solve: the sources at the bound still change after %d rounds", FIELD_ROUNDS)
+        x = y - k
+        at_bound = x < 0 if method == "clip" else ~free
+        if method == "clip":
+            x = np.maximum(x, 0.0)
+
+        err = np.empty(n)
+        order = reverse_cuthill_mckee(W, symmetric_mode=True)  # neighbors next to each other
+        for start in range(0, n, FIELD_GROUP):
+            own = np.sort(order[start : start + FIELD_GROUP])
+            rows = W[own]
+            near = np.union1d(own, rows.indices[np.abs(rows.data) > FIELD_COUPLING])
+            block = SceneFitter._flux_errors(W[near][:, near].toarray())
+            err[own] = block[np.searchsorted(near, own)]
+        return SimpleNamespace(flux=x / d, err=err / d, at_bound=at_bound)
 
     @staticmethod
     def fnnls(
@@ -413,7 +476,7 @@ class SceneFitter:
         A_w = Dinv @ A @ Dinv
         b_w = Dinv @ b
 
-        x_w = spsolve(A_w, b_w)
+        x_w = _spsolve(A_w, b_w)
         x = x_w / d
         err = SceneFitter._flux_errors(A_w) / d if errors else np.full_like(x, np.nan)
         info: dict = {"solver": "spsolve", "flux_uncon": x.copy()}
@@ -472,7 +535,7 @@ class SceneFitter:
         na = A.shape[0]
         nb = rhs.size - na
 
-        sol = spsolve(K, rhs)
+        sol = _spsolve(K, rhs)
         xw_uncon = sol[:na]
 
         solver = "spsolve"
@@ -588,22 +651,35 @@ class SceneFitter:
         ``csc_matrix`` + ``splu`` factorises a dense matrix as though it were
         sparse: for a 1718-template scene, 118 MB and n back-solves (5.1
         Gflop) against 47 MB and one LAPACK inversion (1.7 Gflop).
+
+        A parameter that the data do not constrain gets NaN and a warning: all
+        of them for a singular ``A``, those with a non-positive inverse
+        diagonal for an indefinite one.
         """
         n = A.shape[0]
-        if not sp.issparse(A):
-            # dense in, dense out: converting to csc here would only add the
-            # index arrays of an n^2-nonzero matrix on top of the values
-            return np.sqrt(np.maximum(np.diag(np.linalg.inv(np.asarray(A))), 1e-12))
-        if n <= dense_threshold:
-            M = A.toarray()
-            diag = np.diag(np.linalg.inv(M))
-        else:
-            Acsc = A.tocsc() if sp.issparse(A) else sp.csc_matrix(A)
-            factor = splu(Acsc)
-            diag = np.empty(n)
-            e = np.zeros(n)
-            for i in range(n):
-                e[i] = 1.0
-                diag[i] = factor.solve(e)[i]
-                e[i] = 0.0
-        return np.sqrt(np.maximum(diag, 1e-12))
+        try:
+            if not sp.issparse(A):
+                # dense in, dense out: converting to csc here would only add the
+                # index arrays of an n^2-nonzero matrix on top of the values
+                diag = np.diag(np.linalg.inv(np.asarray(A)))
+            elif n <= dense_threshold:
+                diag = np.diag(np.linalg.inv(A.toarray()))
+            else:
+                Acsc = A.tocsc() if sp.issparse(A) else sp.csc_matrix(A)
+                factor = splu(Acsc)
+                diag = np.empty(n)
+                e = np.zeros(n)
+                for i in range(n):
+                    e[i] = 1.0
+                    diag[i] = factor.solve(e)[i]
+                    e[i] = 0.0
+        except (np.linalg.LinAlgError, RuntimeError) as exc:
+            logger.warning("no flux errors for a scene of %d templates: %s", n, exc)
+            return np.full(n, np.nan)
+        valid = diag > 0
+        if not valid.all():
+            logger.warning(
+                "no flux error for %d of %d templates in a scene: the normal matrix is not "
+                "positive definite", int((~valid).sum()), n,
+            )
+        return np.sqrt(np.where(valid, diag, np.nan))

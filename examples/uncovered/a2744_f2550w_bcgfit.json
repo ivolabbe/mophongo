@@ -38,7 +38,9 @@
     "date_mode": "all",
     "provenance": "warn",
     "blur_fwhm": "default",
-    "pattern_lo": "STDPSF_MIRI_F2550W_MJD\\d+_GRID9_OS4"
+    "pattern_lo": "STDPSF_MIRI_F2550W_MJD\\d+_GRID9_OS4",
+    "pixfrac_lo": 0.75,
+    "driz_kernel_lo": "square"
   },
   "footprint_filter": true,
   "repair_saturated": false,
@@ -59,8 +61,8 @@
       "aper_flux_col": null,
       "kron_radius_col": null
     },
-    "extend_mode": "none",
-    "template_min_snr": 0.0
+    "template_min_snr": 0.0,
+    "extend_mode": "none"
   },
   "scene_plots": true
 }

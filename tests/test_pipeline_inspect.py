@@ -111,6 +111,24 @@ def test_load_data_without_kernels(tiny_config):
     assert "catalog   1 rows" in text
 
 
+def test_bg_mask_passes_reaches_the_low_resolution_band_only(tiny_config, monkeypatch):
+    """Off by default; the detection band's weight calibration never gets it."""
+    import mophongo.catalog as catalog
+
+    real, seen = catalog.get_bg_and_ivar, {}
+
+    def spy(sci, wht, **kwargs):
+        seen["hi" if "detection" in kwargs["label"] else "lo"] = kwargs.get("mask_passes", 0)
+        return real(sci, wht, **kwargs)
+
+    monkeypatch.setattr(catalog, "get_bg_and_ivar", spy)
+    Pipeline.from_config(tiny_config).load_data(kernels=False)
+    assert seen == {"hi": 0, "lo": 0}
+    tiny_config.write_text(json.dumps({**json.loads(tiny_config.read_text()), "bg_mask_passes": 3}))
+    Pipeline.from_config(tiny_config).load_data(kernels=False)
+    assert seen == {"hi": 0, "lo": 3}
+
+
 def test_detection_ivar_read_only_for_the_snr_weighted_schemes(tiny_config):
     """weights[0] is read only by the build schemes that weight data against a
     PSF model by SNR; a full-field hi-res weight map is as big as the mosaic."""
@@ -261,7 +279,7 @@ def test_load_fit_offline_diagnostics(tiny_config, monkeypatch):
     ).write(pipe.f_templates)
 
     fresh = Pipeline.from_config(pipe.out_dir)
-    monkeypatch.setattr(fresh, "_ensure_maps", lambda: None)  # no PSF machinery
+    monkeypatch.setattr(fresh, "_load_fit_maps", lambda: None)  # no PSF maps in the fixture
     fresh.load_fit()
 
     assert fresh.template_table is not None

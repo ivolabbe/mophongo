@@ -70,9 +70,10 @@ For each detected hole:
 
 1. **Cutout** sized for the donut (repair) or to the large-PSF FOV
    (subtract), clipped to image bounds.
-2. **Restrict the hole** to its connected component containing the source
-   centre — large cutouts contain many unrelated wht=0 pixels (CRs,
-   neighbouring stars, chip edges) that would otherwise pollute the fit.
+2. **Restrict the hole** to the connected component at the source centre
+   plus the other fragments with the same hole id (`merge_radius`) — large
+   cutouts contain many unrelated wht=0 pixels (CRs, neighbouring stars,
+   chip edges) that would otherwise pollute the fit.
 3. **Dilate** by `hole_dilate=2` pixels → `dilated_mask`; the
    2-px-thick annulus `dilated_mask & ~hole_mask` is the *buffer ring*.
 4. **Saturation pre-filter**: median (data − sky) over the buffer ring,
@@ -81,6 +82,9 @@ For each detected hole:
 
 ### 3. Joint amplitude + sub-pixel shift fit
 
+* **PSF grid limit**: `r_out` ends where the edge taper of the smallest ePSF
+  grid at the position starts (`fov / 2` minus 4 native px). A hole with
+  `r_in` beyond that is skipped with status `"hole exceeds PSF grid"`.
 * **Drizzle** the STPSF onto the cutout WCS at the current `(RA, Dec)`.
 * **Linearised LSQ** on the donut `[r_in, r_out]` with `bad_mask =
   dilated_mask`, solving
@@ -103,12 +107,19 @@ For each detected hole:
 * When triggered, refit on the *same* donut with `fit_pedestal=True`:
   `data ≈ A·ψ + C` (2-column LSQ). The constant `C` absorbs the host's
   smooth surface brightness so `A` reflects the point-source flux only.
-  `fit_mode = "donut+pedestal"`. **Only `A·ψ` is replaced/subtracted —
-  the pedestal stays in the image.**
+  `fit_mode = "donut+pedestal"`. **Only `A·ψ` is
+  replaced/subtracted**: in subtract mode the pedestal stays in the image, in
+  repair mode the filled pixels hold `A·ψ` without it.
+
+* A fitted centre more than 1.5 px off the hole, with a pedestal or at
+  the shift cap, is a galaxy with a dead pixel near its nucleus: no action,
+  status `"center … off the hole - not saturation"`. A star at the onset
+  of saturation can also lie off its hole, but needs no pedestal.
 
 ### 5. Bad-fit guard
 
-If `Σ|residual| / Σ|A·ψ|` over the donut exceeds `max_resid_frac = 1.0`,
+If `Σ|residual| / Σ|A·ψ|` over the donut (residual of the model in use,
+pedestal included) exceeds `max_resid_frac = 1.0`,
 the model can't describe the data — leaving the image untouched is safer
 than corrupting it. Row written with `ok=False, status="bad fit … no action"`.
 

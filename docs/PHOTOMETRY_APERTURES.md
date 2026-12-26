@@ -51,7 +51,7 @@ Consequence: after step 2, `self._pixel_scale_arcsec(self.wcs[ifilt])` returns
 the *reference* pixel scale, and every radius computed from it is in reference
 pixels. The image aperture and the catalog aperture end up on the same grid, so
 they are directly comparable. In the `downsample` path this rebinding does not
-happen and the two are on different grids; see §6.
+happen; `_add_aperture_photometry` converts the catalog radius, see §6.
 
 ## 3. Scheme A — template-fit flux
 
@@ -222,14 +222,12 @@ resolution only because `KERNEL == f444w` and `sci_hi` happens to be F444W.
 Using the chi-mean catalog, or a non-F444W `sci_hi`, would silently invalidate
 `ap_corr_<i>`. Worth an assertion.
 
-**Mixed radius grids in the `downsample` path.** `_resolve_catalog_ap_radius_pix`
-documents its return as reference-image pixels (`pipeline.py:881`), and
-`_add_aperture_photometry` defaults it to `r_img`. In the `upsample` path this
-is correct because of the WCS rebinding in §2. In the `downsample` path
-`wcs[ifilt]` keeps the native band scale while `T_ref` stays on the reference
-grid, so the default `r_cat` is wrong by the bin factor. Only the `None` branch
-is affected; an explicit `aperture_catalog` converts through the reference pixel
-scale and is safe either way.
+**Radius grids in the `downsample` path (resolved 2026-12-25).**
+`_resolve_catalog_ap_radius_pix` returns reference-image pixels. In the
+`downsample` path the band keeps its native grid, so `_add_aperture_photometry`
+divides that radius by the bin factor for the sums on the band, keeps it for the
+sum on the high-resolution template, and samples the segmentation map at the
+centers of the native pixels.
 
 **The documented `None` fallback for `r_cat` is dead code.** `pipeline.py:886`
 promises 1.5 × FWHM of `PSF[0]`, but the only caller always passes a non-`None`

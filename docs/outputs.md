@@ -13,6 +13,8 @@ file prefixed with the run `name` from the JSON config:
 | `scenes/<name>_scene_<id>.png` | `write_outputs` (when `scene_plots` is set) | per-scene diagnostic figures |
 | `<name>_scenes.png` | `write_outputs` (when `scene_plots` is set) | the scene partition of the whole field |
 | `<name>_shift_field.png` | `write_outputs` (when astrometry was solved) | map of the fitted astrometric shift field |
+| `<name>_shift_check.png` | `write_outputs` (when the astrometric field check ran) | scene shifts on the sky, the re-solved scenes ringed with the reference shift they were given |
+| `<name>_wild_scenes.csv` | `mophongo astrometry` | the scenes of a finished run whose shift went wild, with the field and the reason |
 | `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson`, `<name>_kernel.geojson` | `build_psfs` / `build_kernels` | cached PSF and kernel region maps ({doc}`psf_maps`) |
 | `<name>.json` | {meth}`~mophongo.pipeline.Pipeline.save_config`, called by `run` | fully explicit snapshot of the executed config |
 | `<name>.log` | {meth}`~mophongo.pipeline.Pipeline.run_all` | full log of the run |
@@ -59,12 +61,13 @@ copied through.
 : Raw fitted template amplitude: the flux inside the modeled PSF support,
   with no correction for flux outside the finite PSF stamp. Templates and
   matching kernels are unit-sum, which puts the amplitude on that scale; under
-  the default `"psf_wings"` scheme a template sums to slightly less than one
-  and the amplitude is not rescaled for it; the *Normalization order* section
-  of {doc}`templates` gives the reason. Each amplitude is written to the
-  catalog row carrying the template's `id`; catalog deblend children are rows
-  of their own, so a child keeps its own flux instead of having it folded into
-  its parent.
+  the default `"psf_wings"` scheme the template of a blended source sums to
+  less than one and the amplitude is not rescaled for it; the *Normalization
+  order* section of {doc}`templates` gives the effect, and the option
+  `psf_wings_norm_after_zeroing` that makes the sum one. Each amplitude is
+  written to the catalog row carrying the template's `id`; catalog deblend
+  children are rows of their own, so a child keeps its own flux instead of
+  having it folded into its parent.
 
 `err_<i>`
 : 1-sigma uncertainty on `flux_<i>` from the solver:
@@ -72,13 +75,17 @@ copied through.
   variables for conditioning, then unwhitened), so it includes the
   covariance penalty from overlapping neighbors. When a scene also solves for
   astrometric shifts, the shift block is marginalized out through its Schur
-  complement first.
+  complement first. For a flux held at the lower bound of the solve
+  (`flag_bound_<i>` = 1) it is the error of the unconstrained solution, not a
+  1-sigma interval.
 
 `err_pred_<i>`
 : Predicted uncertainty ignoring template covariance,
   `1 / sqrt(sum(w * T^2))` over the template footprint with `w` the inverse
   variance ({meth}`mophongo.templates.Templates.predicted_errors`). Comparing
   `err_<i>` to `err_pred_<i>` measures how much blending inflates the error.
+  It is infinite for a fitted template with no pixel on positive weight; the
+  flux and error columns of that source are then `bad_value` (NaN).
 
 `throughput_<i>`
 : Filter-level PSF throughput: the mean finite-support stamp sum of the
@@ -99,6 +106,15 @@ copied through.
   for a source measured in its catalog aperture (*Encircled energy of a
   template* in {doc}`templates`).
 
+  In a blend the default `"psf_wings"` scheme counts the wing light on a
+  neighbor's segment in both sources, so this column is too high: by 2% for the
+  sum of a point-source pair at 0.25" to 1.0" and by 5% for its fainter member
+  (medians). With `fit.psf_wings_norm_after_zeroing` the light is counted once
+  and the column is the default one times `ee_tmpl` ({doc}`templates`,
+  *Normalization order*). Resolved galaxies are low here in either case (by
+  about 6% in F770W for r_e 0.08" to 0.25"), and the option lowers blended ones
+  further.
+
 `scene_<i>`
 : Id of the scene the source was fitted in, taken from the scene objects
   themselves rather than from the partitioning labels, so it names the scene
@@ -116,12 +132,38 @@ copied through.
   that scene: `0` when the scene's shifts converged, `1` when it was still
   moving after `FitConfig.fit_astrometry_niter` passes, `-1` for sources with
   no template. Convergence is a property of the scene (all its members came
-  out of the same solve/apply passes), so a `1` marks the whole group whose
-  positions, and therefore fluxes, are the last iterate rather than a
-  converged solution. The run logs a warning naming the worst offenders,
+  out of the same solve/apply passes), so a `1` marks the whole group. Such a
+  scene falls back to zero shift: its templates are returned to their catalog
+  positions and its fluxes are measured there, because the last iterate of a
+  scene that did not converge can be several pixels off. The run logs a
+  warning naming the worst offenders,
   `<name>_scene_catalog.csv` carries the same verdict per scene, and the
   `SCENES` extension of the fit table adds `astrom_niter` (passes used) and
   `astrom_step` (last increment, pixels).
+  `-1` also marks scenes with no member passing the anchor cuts, scenes of
+  saturated templates (only with `FitConfig.astrom_saturated_shift` `False`) and
+  flux-only runs: no shift was fitted there. `miri_flag` bit 1 of the
+  value-added catalogs is set for every value other than `0`.
+  `2` marks a scene whose shift was replaced by, or taken from, the shift
+  field of its trusted neighbors (`FitConfig.astrom_field_check`, off by
+  default; {doc}`fitting`, "Post-run field check"): a scene far off the
+  field, one that did not converge, a saturated group, or one with no anchor,
+  in a band with enough trusted scenes for a field (and, in a band without
+  one, a scene more than `astrom_field_abs_px` off zero, set to zero). Its
+  fluxes are measured at that shift. With the check on, `-1` and `1` are left
+  only in bands without a field: `-1` no shift fitted and none applied, `1`
+  not converged and fitted at zero shift. The `SCENES` extension keeps the
+  convergence verdict of every scene in `astrom_converged`. `miri_flag` bit 1
+  therefore marks every scene whose shift was not freely fitted and
+  converged: `flag_astrom` `-1`, `1` or `2`.
+
+`flag_bound_<i>`
+: `1` where the solve held the flux at its lower bound: `-floor_sigma *
+  err_pred_<i>` for the default `fit_method = "floor"`, zero for `"nnls"` and
+  `"clip"`. `0` for a free flux, `-1` for sources with no template. The value
+  of `flux_<i>` is then the bound, not a measurement: the data prefer a lower
+  value. Stacks and depth estimates from the negative tail must treat these rows
+  as limits. `"lls"` has no bound and writes `0`.
 
 `astrom_weight_<i>`
 : The weight this source carried as an astrometric anchor, from
@@ -256,7 +298,9 @@ which convention is meant and the bare name does not.
   correction `psfcor`. (Written as `psfcor_<i>` before 2026-12-03, with both
   sums at the measured radius and relative to their stamps. est3 was then too
   high wherever the encircled-energy aperture had replaced a smaller catalog
-  aperture, and too low everywhere by `ee_psf_lo`.)
+  aperture, and too low everywhere by `ee_psf_lo`.) With
+  `phot.aperture_neighbor_scaling` on, `ap_hi` is also scaled up for the area
+  of the catalog aperture under other segments.
 
 `ee_psf_hi`
 : Band-independent. The fraction of a point source's light inside the
@@ -396,8 +440,9 @@ uncorrelated with the fitted amplitudes, so the two terms add in quadrature:
 
 ```
 ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
+                + (t_disk^2 - t_disk_w^2) * err_pred^2
 ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
-                + V_Omega - (t_Omega * err_pred)^2
+                + V_Omega - (t_Omega_w * err_pred)^2
 ```
 
 Here `m` is the fraction of a pixel inside the aperture, `V = sum(m^2 / w)` is
@@ -413,8 +458,13 @@ two amplitude errors of the fit.
   fit absorbed `(t * err_pred)^2` of it. `ap_err_est3_<i>` is therefore smaller
   than the quadrature sum of the model error and the aperture noise.
 - `totcor`, `cor` and `totcor_cat` are treated as noiseless.
-- A pixel without weight adds no variance, as it adds no flux. A source whose
-  aperture holds no valid pixel gets no error.
+- A pixel without weight (outside the coverage, or a hole in the weight map)
+  holds no data, so the residual is set to zero there: the source's own model
+  stands in for it in `ap_flux_<i>` and its relatives, and `ap_res_<i>` skips
+  it. It adds no pixel variance; the `_w` sums of `t` run over the pixels with
+  weight only, and the last term of `ap_err^2` (zero for a fully covered disk)
+  is the error of the model on the missing pixels. A source whose aperture
+  holds no valid pixel gets no error.
 
 The expressions are exact for an isolated source and an upper bound for a
 blended one, where only the source's own share of the model variance is
@@ -488,6 +538,9 @@ astrometric anchor cuts (SNR, isolation, and optional star exclusion), so it
 counts more than brightness despite the older `is_bright` spelling), `ra`,
 `dec` of the scene center, the total astrometric shift `dx`, `dy` at that
 center in reference-grid pixels (NaN where the scene solved no astrometry),
+the shift the scene's own fit left `dx_fit`, `dy_fit` and the shift field of
+its neighbors `dx_field`, `dy_field` (both from the post-run field check;
+the field is NaN where the check did not run),
 `sigma_shift`, `shift_rms`, `astrom_floor`, `chi2_dof`, `flag_astrom`, and a
 `minerva_link` column linking
 each position to an external sky viewer. That column is written only when
@@ -524,11 +577,23 @@ amplitude of the gradient the field actually carried, which is the direct way
 to see whether the extra terms did anything.
 
 `flag_astrom` records how the shift ended: `0` converged, `1` still moving
-when the budget ran out, `-1` no verdict. Every source of the scene inherits it
+when the budget ran out and therefore fitted at zero shift (`dx`, `dy` read
+`0`), `-1` no verdict. Every source of the scene inherits it
 as the fit table's `flag_astrom_<i>`. How it got there is in the `SCENES`
 extension of the fit table, not in this file: `astrom_niter` (solve/apply
 passes this scene used before it dropped out of the loop), `astrom_step` (its
 last shift increment in pixels) and `astrom_converged`.
+
+`flag_astrom` `2` marks a scene the post-run field check re-solved at the
+shift field of its neighbors (or at zero, in a band without a field): `dx`,
+`dy` equal `dx_field`, `dy_field` there, and `dx_fit`, `dy_fit` keep the shift
+its own fit had reached (zero for a scene that fitted none or fell back to
+zero). Everywhere else
+`dx_fit`, `dy_fit` equal `dx`, `dy`. The `SCENES` extension carries the same
+four columns, `field_source` (where the field came from: `trusted_r1`,
+`trusted_r2`, `fitted_r2`, `none`, or `zero` in a band without a field;
+{doc}`fitting`) and `astrom_replaced` (1 for flag 2), so a catalog re-emitted
+from a reloaded fit is the same file.
 
 `astrom_floor` is what `FitConfig.astrom_robust` measured, NaN where the pass
 never ran or declined. It is the **systematic error floor on an anchor's
@@ -628,6 +693,38 @@ only, so the plotted field is refit at the same order to the accumulated
 {meth}`~mophongo.pipeline.Pipeline.plot_shift_field` returns `(fig, ax)`, or
 None when no scene solved for astrometry.
 
+## Astrometric field check
+
+`<name>_shift_check.png` shows the post-run field check ({doc}`fitting`,
+"Post-run field check") of the band: one arrow per scene along the shift its
+own fit reached (`dx_fit`, `dy_fit`), on a common scale where the wild
+threshold is 4% of the map and the key arrow is that threshold; saturated
+groups as orange squares, scenes that did not converge with a black edge,
+scenes without a fitted shift as gray crosses, and the re-solved scenes
+ringed, each with a thin arrow for the reference shift it was re-solved at:
+black where the field came from trusted neighbors (or is the zero of a band
+without a field), purple where it is the local fitted field. Scenes with no
+neighbors to take a field from carry a gray ring. Sky offsets in arcmin from the band's median
+position, east left. The title gives the number of trusted scenes, the
+scatter sigma or the zero-shift fallback, the threshold, the re-solved scenes
+by reason, and the wild scenes left as they were because they already sit at
+a zero reference. Written whenever the check ran
+({meth}`~mophongo.pipeline.Pipeline.plot_field_check`).
+
+`mophongo astrometry <path>` runs the same check on a finished run without
+refitting. `<path>` is a run's `out_dir`, a directory of such out_dirs (a
+campaign run with one per band), or a run config. Per run it reads
+`<name>_scene_catalog.csv` and `<name>_fit_table.fits` (`scene_1`,
+`FLAG_SATURATED_*`, and the `SCENES` extension's `astrom_converged`), takes the
+rule's numbers from `<name>.json` in the out_dir (the FitConfig defaults
+without one), and writes `<name>_wild_scenes.csv` (one row per wild scene,
+largest deviation first: `id`, `ra`, `dec`, `n_anchor`, `flag` (the
+convergence verdict), `saturated`, `dx_fit`, `dy_fit`, `flag_astrom` (as
+written), `dx_field`, `dy_field`, `field_source`, `deviation`, `trusted`,
+`replace` (whether the check moves it), `reason`) and
+`<name>_shift_check.png`, to `out_dir` or to `-o <dir>`. On a run made
+before the check existed it reports what the check would have replaced.
+
 ## The per-template fit table
 
 `<name>_templates.fits` is one row per fitted template of the first fitted
@@ -708,9 +805,12 @@ JSON file.
 
   `ee_tmpl`
   : Fraction of the normalized source model this template retains
-    (`sum(data)` after construction). Below one when wing flux was handed to
-    a neighbor. Diagnostic only; it is not applied to the fluxes, because the
-    blanked pixels carry flux but almost no fitting weight.
+    (`sum(data)` after construction). Below one when wing flux on a neighbor's
+    segment was dropped. The pipeline does not apply it to the fluxes.
+    `flux_<i>_total` therefore counts that wing flux in both sources of a
+    blend; multiplied by `ee_tmpl`, the sum is right for point sources
+    ({doc}`templates`, *Normalization order*). One for every source when the
+    fit ran with `psf_wings_norm_after_zeroing`.
 
   `err_pred`
   : Predicted covariance-free uncertainty (as `err_pred_<i>`, per template).
@@ -769,8 +869,9 @@ would carry no information. It is a *per-band* judgement, unlike
 `FLAG_NO_COVERAGE`, which describes the detection image and is therefore the
 same for all bands -- a source can be pruned from F1800W and fitted in F770W.
 Because the template is dropped, the flag never reaches a row of that band's
-outputs; it stays on the hi-res template the pruned copy came from, and the
-count (with the ids at debug level) goes to the log. `FLAG_HAS_NAN` is set
+outputs; it stays on the hi-res template the pruned copy came from until a
+later band covers the source, and the count (with the ids at debug level) goes
+to the log. `FLAG_HAS_NAN` is set
 by `extract_templates` when a stamp outside the `"psf_wings"` scheme holds
 non-finite pixels: they are set to zero before the unit-sum normalisation.
 Config-driven runs already zero non-finite detection pixels in the region
@@ -854,7 +955,8 @@ silently mixing configurations:
   the matching method, regularization value, and stamp size. `build_psfs`
   reuses cached PSF maps only when all their recorded fields match the
   current config; `build_kernels` reuses a cached kernel map only when its
-  recorded method matches the requested one. Otherwise the map is rebuilt.
+  recorded method and stamp size match the requested ones and the PSF maps were
+  not rebuilt. Otherwise the map is rebuilt.
 - **The config snapshot** (`<name>.json`) is written by `run()` before it
   fits, with every `RunConfig` field and every used `FitConfig` setting at
   its resolved value, so the run stays reproducible when code defaults change

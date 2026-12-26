@@ -107,7 +107,10 @@ Beyond 0.5 arcsec they agree to 0.5%; inside 0.2 arcsec they differ by up to
 
 A `DrizzlePSF` needs two inputs. The drizzled mosaic (`driz_image`) supplies
 the output WCS, the pixel scale and, through its `KERNEL` and `PIXFRAC`
-header keywords, the drizzle parameters. The per-exposure WCS table
+header keywords, the drizzle parameters. For a mosaic without these keywords,
+pass `kernel=` and `pixfrac=` (`psf.driz_kernel_lo` and `psf.pixfrac_lo` in a
+run config): nothing is assumed, and drizzling stops with an error when a
+value is missing. The per-exposure WCS table
 (`csv_file`, a `*_wcs.csv`) holds one row per exposure that entered the
 mosaic: file name and extension, the WCS keywords with SIP distortion,
 exposure time and observation dates. Its format and how to generate it from
@@ -126,8 +129,13 @@ MIRI fluxes on F444W high: +1.3% F560W, +0.7% F770W, +0.2% F1000W, 0.0%
 F1800W on a mock with centered stamps.
 
 Two attributes expose the exposure geometry: `footprint`, a dict mapping each
-exposure key to its sky-footprint `shapely` Polygon, and `driz_footprint`,
-the mosaic outline. The region maps of {doc}`psf_maps` are built from them.
+exposure key to the sky area where it has data in the mosaic (`shapely`
+Polygon or MultiPolygon), and `driz_footprint`, the mosaic outline. The region
+maps of {doc}`psf_maps` are built from them, and an exposure enters the PSF only
+at positions inside its own footprint. For a full-array MIRI image the footprint
+is the imager and the Lyot field: the mosaics have no data from the 4QPM
+coronagraphs, a quarter of the array. Until 2026-12-25 the whole array counted;
+PSF maps built before that keep those stacks until they are rebuilt.
 
 ```python
 from mophongo.psf import DrizzlePSF
@@ -175,7 +183,8 @@ resolved per exposure: a literal `NRC..` token is replaced by the NIRCam
 detector decoded from the exposure filename (so one pattern covers all
 detectors), the pattern is matched against the loaded grid names, and when
 several epochs match, the grid whose `MJD-AVG` is nearest the exposure's
-`mjd-avg` is chosen. Loading one grid per observation date therefore gives
+`mjd-avg` is chosen; of two grids of one epoch, the one with the larger field
+of view. Loading one grid per observation date therefore gives
 each exposure the wavefront model of its own epoch.
 
 ### Stamps and stamp sizes
@@ -186,8 +195,8 @@ a small cutout instead. It uses the drizzle kernel and `pixfrac` exactly as
 passed.
 
 {meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` returns a `(N, size, size)`
-cube of drizzled PSFs at a list of `(ra, dec)` positions, reading the drizzle
-kernel and `pixfrac` from the mosaic header. It is what the pipeline calls
+cube of drizzled PSFs at a list of `(ra, dec)` positions, with the drizzle
+kernel and `pixfrac` of the mosaic. It is what the pipeline calls
 for every region map. The stamp side is given by `size` (a float in arcsec,
 an integer in output pixels) or, when `size` is `None`, by the native ePSF
 stamp or by a requested absolute encircled-energy fraction `ee_fraction`.
@@ -196,6 +205,13 @@ so that mosaics on the nested 20/40/80 mas pixel ladder share integer pixel
 ratios. An odd pixel count is bumped to the next even one by default
 (`parity="even"`), and no stamp is smaller than 9 pixels. Runs use
 `psf.size`, 4 arcsec by default.
+
+By default the stamp keeps the pixels of the mosaic, so the PSF sits up to
+half a pixel from the stamp center, depending on where the position falls.
+With `center=True` the output grid moves by that fraction of a pixel and every
+PSF sits at `(size - 1) / 2`. The pipeline uses this for its region maps: a
+kernel matched between two stamps carries the difference of their offsets into
+the model position.
 
 A stamp wider than the field of view of the grid it comes from is padded with
 zeros: the wings outside the grid are missing from the kernel and from every
@@ -249,7 +265,7 @@ rebuilt. {meth}`~mophongo.pipeline.Pipeline.build_psfs` then drizzles one
 stamp per region at the region centroid, broadens the low-resolution stamps
 (`psf.blur_fwhm`), puts both maps on the absolute scale (`psf.ee_anchor`) and
 writes them to the run directory, where later runs reuse them while the
-pattern, stamp size and broadening are unchanged.
+pattern, stamp size, broadening and drizzle parameters are unchanged.
 
 ### Broadening the MIRI model
 
@@ -257,7 +273,8 @@ The low-resolution model PSF can be broadened by an extra Gaussian before the
 kernels are built (`psf.blur_fwhm`). The `"default"` setting looks the FWHM up
 per filter in `mophongo.mock_mosaic.DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC`, which
 holds MIRI values (0.08 arcsec at F560W and F770W rising to 0.30 arcsec at
-F2100W; no broadening for filters it does not list). The broadening accounts
+F2100W; no broadening and a warning for filters it does not list, F1130W and
+F2550W among them: measure those on stars of the mosaic). The broadening accounts
 for real MIRI mosaics being broader than the optical `stpsf` model. Keep it on
 for MIRI bands in production; disable it (`psf.blur_fwhm` null) only to test
 the unbroadened model, for example when comparing drizzled model PSFs with

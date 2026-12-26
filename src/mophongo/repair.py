@@ -43,7 +43,7 @@ from __future__ import annotations
 import argparse
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from astropy.io import fits
@@ -201,8 +201,13 @@ def drizzled_psf_stamp(
     psf_pattern: str,
     *,
     npix: int = 201,
+    ra: float | None = None,
+    dec: float | None = None,
 ) -> np.ndarray:
-    """Sum-normalised PSF stamp drizzled at the mosaic centre."""
+    """Sum-normalised PSF stamp drizzled at (ra, dec), default the mosaic centre.
+
+    The star sits on the centre pixel of the stamp.
+    """
     wcs = dpsf.driz_wcs
     if wcs.array_shape is not None:
         H, W = wcs.array_shape
@@ -213,16 +218,19 @@ def drizzled_psf_stamp(
     if npix % 2 == 0:
         npix -= 1  # odd size keeps the stamp centre on a pixel
     cy, cx = H // 2, W // 2
+    if ra is not None and dec is not None:
+        x, y = wcs.world_to_pixel_values(ra, dec)
+        cy, cx = int(round(float(y))), int(round(float(x)))
     sly = slice(cy - npix // 2, cy - npix // 2 + npix)
     slx = slice(cx - npix // 2, cx - npix // 2 + npix)
     sub = get_slice_wcs(wcs, slx, sly)
     sub.pixel_shape = (npix, npix)
     sub.pscale = get_wcs_pscale(sub)
     ra, dec = (float(v) for v in wcs.pixel_to_world_values(cx, cy))
+    kernel, pixfrac = dpsf.drizzle_params()
     stamp = np.asarray(dpsf.get_psf(
         ra=ra, dec=dec, filter=psf_pattern, wcs_slice=sub,
-        pixfrac=float(dpsf.driz_header.get("PIXFRAC", 0.75)),
-        kernel=str(dpsf.driz_header.get("KERNEL", "square")),
+        pixfrac=pixfrac, kernel=kernel,
     ), dtype=np.float64)
     stamp[stamp < 0] = 0.0
     total = float(stamp.sum())
@@ -692,16 +700,24 @@ def repair_in_memory(
         sp = stamp_pattern if stamp_pattern is not None else psf_pattern
         if stamp_npix is None:
             stamp_npix = _native_psf_drz_size(sd)
-        stamp = drizzled_psf_stamp(sd, sp, npix=int(stamp_npix))
-        if sd is not dpsf or sp != psf_pattern:
-            # Best of both worlds: keep the MJD-matched fit PSF inside its
-            # own support and continue with the halo model outside it.
-            core_npix = min(_native_psf_drz_size(dpsf), stamp.shape[0])
-            core = drizzled_psf_stamp(dpsf, psf_pattern, npix=int(core_npix))
-            stamp = hybrid_psf_stamp(core, stamp)
+
+        def star_stamp(x: float, y: float) -> np.ndarray:
+            # Drizzled at the star: the spikes turn with the position angle
+            # of the exposures, which differs between pointings.
+            ra, dec = (float(v) for v in wcs.pixel_to_world_values(x, y))
+            stamp = drizzled_psf_stamp(sd, sp, npix=int(stamp_npix), ra=ra, dec=dec)
+            if sd is not dpsf or sp != psf_pattern:
+                # Best of both worlds: keep the MJD-matched fit PSF inside its
+                # own support and continue with the halo model outside it.
+                core_npix = min(_native_psf_drz_size(dpsf), stamp.shape[0])
+                core = drizzled_psf_stamp(
+                    dpsf, psf_pattern, npix=int(core_npix), ra=ra, dec=dec)
+                stamp = hybrid_psf_stamp(core, stamp)
+            return stamp
+
         new_cat, new_seg, flag_log = _flag_segments(
             catalog, segmap, res["fits"],
-            sci=res["sci"], psf_stamp=stamp,
+            sci=res["sci"], psf_stamp=star_stamp,
             flux_frac=flux_frac, min_snr=min_snr,
             halo_nsigma=halo_nsigma,
             zero_segments=zero_segments,
@@ -737,7 +753,7 @@ def flag_catalog(
     *,
     filter_name: str = "TMPL",
     sci: np.ndarray | None = None,
-    psf_stamp: np.ndarray | None = None,
+    psf_stamp: np.ndarray | Callable[[float, float], np.ndarray] | None = None,
     merge: bool = False,
     flux_frac: float = 0.3,
     fwhm_pix: float | None = None,
@@ -778,8 +794,9 @@ def flag_catalog(
         one fixed column name.
     sci, psf_stamp
         Science image on the segmap grid (use the repaired one) and a
-        unit-sum PSF stamp. Required in flag mode; in merge mode they
-        enable the neighbour-protection flux filter.
+        unit-sum PSF stamp, or in flag mode a function that returns the
+        stamp for a star at pixel ``(x, y)``. Required in flag mode; in
+        merge mode they enable the neighbour-protection flux filter.
     merge
         Merge children into a parent row instead of flag-only.
     flux_frac
@@ -965,11 +982,19 @@ def main(argv: list[str] | None = None) -> None:
     if args.catalog:
         sci_before, _ = _read_image(Path(args.sci))
         merge_kwargs = {"n_fwhm": args.n_fwhm} if args.merge else {}
+
+        def star_stamp(x: float, y: float) -> np.ndarray:
+            ra, dec = (float(v) for v in res["dpsf"].driz_wcs.pixel_to_world_values(x, y))
+            return drizzled_psf_stamp(
+                res["dpsf"], res["psf_pattern"], npix=401, ra=ra, dec=dec)
+
         flag_catalog(
             args.catalog, args.segmap, res["fits"],
             filter_name="TMPL",
             sci=res["sci"],
-            psf_stamp=drizzled_psf_stamp(res["dpsf"], res["psf_pattern"], npix=401),
+            # the merge takes one stamp for all stars
+            psf_stamp=(drizzled_psf_stamp(res["dpsf"], res["psf_pattern"], npix=401)
+                       if args.merge else star_stamp),
             merge=args.merge,
             flux_frac=args.flux_frac,
             fwhm_pix=res["fwhm_pix"],

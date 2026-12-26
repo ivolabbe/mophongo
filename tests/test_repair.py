@@ -79,6 +79,7 @@ def scene(tmp_path):
     flt_wcs = _make_test_wcs()
     flt_wcs.expweight = 1.0
     header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
     sci_path = tmp_path / "test-f444w_drc_sci.fits"
     wht_path = tmp_path / "test-f444w_drc_wht.fits"
     fits.writeto(sci_path, np.zeros((SIZE, SIZE), dtype=np.float32), header)
@@ -464,9 +465,9 @@ def test_repair_in_memory_hybrid_when_stamp_differs(scene, monkeypatch):
     calls = []
     real_stamp = repair_mod.drizzled_psf_stamp
 
-    def spy(dpsf, pattern, *, npix=201):
+    def spy(dpsf, pattern, *, npix=201, **kw):
         calls.append((dpsf, pattern, npix))
-        return real_stamp(dpsf, pattern, npix=npix)
+        return real_stamp(dpsf, pattern, npix=npix, **kw)
 
     monkeypatch.setattr(repair_mod, "drizzled_psf_stamp", spy)
 
@@ -503,9 +504,9 @@ def test_repair_in_memory_stamp_psf_override(scene, tmp_path, monkeypatch):
     calls = []
     real_stamp = repair_mod.drizzled_psf_stamp
 
-    def spy(dpsf, pattern, *, npix=201):
+    def spy(dpsf, pattern, *, npix=201, **kw):
         calls.append((dpsf, pattern, npix))
-        return real_stamp(dpsf, pattern, npix=npix)
+        return real_stamp(dpsf, pattern, npix=npix, **kw)
 
     monkeypatch.setattr(repair_mod, "drizzled_psf_stamp", spy)
 

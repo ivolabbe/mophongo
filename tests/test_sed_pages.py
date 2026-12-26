@@ -5,6 +5,11 @@ Synthetic data only: no network (the DJA call is replaced) and no eazy-py
 """
 from __future__ import annotations
 
+import argparse
+import importlib.util
+import json
+import pickle
+import types
 from pathlib import Path
 
 import astropy.units as u
@@ -98,7 +103,7 @@ ROWS = [
     dict(z_old=7.5, z_new=7.6, f444=150.0),                                              # 16 highz
     dict(z_old=7.5, z_new=13.0, f444=140.0),                                             # 17 z_new > 12: no
     dict(z_spec=8.0, f444=130.0, f1500=10.0, e1500=1.0, flag1500=4),                     # 18 flag 4 in F1500W
-    dict(z_spec=8.0, f444=120.0, flag_star=1),                                           # 19 star flag
+    dict(z_spec=8.0, f444=120.0, flag_star=1, use_phot=0),                               # 19 an AGN with the star flag
     dict(z_old=1.2, quiescent=True, f444=900.0),                                         # 20 q, bin 0
     dict(z_old=1.3, quiescent=True, f444=800.0),                                         # 21 q, bin 0
     dict(z_old=1.4, quiescent=True, f444=700.0),                                         # 22 q, bin 0
@@ -109,6 +114,8 @@ ROWS = [
     dict(z_old=5.0, quiescent=True, f444=990.0),                                         # 27 q, outside bins
     dict(),                                                                              # 28 LRD, in MIRI
     dict(f770=np.nan, e770=np.nan),                                                      # 29 LRD, no MIRI
+    dict(z_old=15.0, z_new=9.0, f444=160.0),                                             # 30 z_old > 12: no
+    dict(z_spec=1.2, z_old=8.0, z_new=8.0, f444=170.0),                                  # 31 z_spec 1.2: no
 ]
 
 
@@ -128,7 +135,7 @@ def test_classes_order_and_membership(tables: tuple[Table, Table, Table]) -> Non
     assert got["red_flagged"] == [7]
     assert got["z9"] == [11, 12]
     assert got["lrds"] == [28]                      # once, and not the one without MIRI
-    assert got["highz"] == [11, 12, 13, 15, 16]
+    assert got["highz"] == [11, 12, 13, 15, 16, 19]     # 19: star flag and use_phot = 0, but z_spec 8
     assert got["quiescent"] == [20, 21, 22, 23, 24, 25]
 
 
@@ -151,6 +158,12 @@ def test_z_spec_argument_replaces_the_catalog_column(tables: tuple[Table, Table,
     z[7] = 1.5                                       # row of id 8: now z >= 1, so red
     assert 8 in sp.select_classes(cat, zout, release, n=None, z_spec=z)["red"]
     assert 9 not in sp.select_classes(cat, zout, release, n=None, z_spec=z)["red"]
+
+
+def test_uvj_of_a_source_without_rest_frame_fluxes_is_out_of_bounds() -> None:
+    """EAZY writes -99 for all three rest-frame fluxes of a source without a fit."""
+    zout = Table({"restU": [-99.0, 0.5], "restV": [-99.0, 1.0], "restJ": [-99.0, 1.5]})
+    assert list(sp.uvj(zout)) == [-1, 0]
 
 
 def test_rows_must_match(tables: tuple[Table, Table, Table]) -> None:
@@ -402,17 +415,69 @@ def test_run_diagnostics_render(tmp_path: Path, tables: tuple[Table, Table, Tabl
     assert lines[0] == "## Redshifts" and (tmp_path / "photoz.png").stat().st_size > 10_000
 
 
+@pytest.fixture
+def driver() -> types.ModuleType:
+    """``examples/sed_pages.py`` as a module."""
+    path = Path(__file__).resolve().parent.parent / "examples" / "sed_pages.py"
+    spec = importlib.util.spec_from_file_location("sed_pages_driver", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_photometry_on_the_pages_has_the_zeropoints_of_the_fit(tmp_path: Path, driver: types.ModuleType,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """EAZY fits catalog flux x zeropoint, so a flux that the model matches exactly must sit on the model."""
+    import h5py
+
+    n, zp = 6, np.array([0.9, 1.04, 1.0, 1.0])
+    model = np.arange(1, n + 1)[:, None] * np.array([100.0, 200.0, 300.0, 400.0])
+    ez = types.SimpleNamespace(
+        cat=Table({"id": np.arange(1, n + 1)}), param={"PRIOR_ABZP": 23.9}, flux_columns=[f"f_{b}" for b in BANDS],
+        zp=zp, ext_redden=np.ones(4), pivot=PIVOT * 1e4, zgrid=np.linspace(0.1, 2, 5), zbest=np.ones(n),
+        fnu=model / zp, efnu_orig=np.full((n, 4), 2.0), fmodel=model, ok_data=np.ones((n, 4), bool))
+    ez.show_fit = lambda k, **kwargs: {"flux_unit": u.uJy, "templz": PIVOT * 1e4, "templf": model[k],
+                                       "model": model[k], "chi2": 1.0}
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f["fit/chi2_fit"] = np.ones((n, 5))
+    fit = sp.extract_run(ez, tmp_path / "x.h5", [2], {}, tmp_path)[2]
+    assert np.allclose(fit["fnu"], fit["model"])
+    assert np.allclose(fit["efnu"], 2.0 * zp)                                    # the S/N stays the catalog's
+
+    monkeypatch.setattr(sp, "load_run", lambda h5, workdir: ez)
+    driver.cmd_residuals(argparse.Namespace(command="residuals", h5=tmp_path / "x.h5", out=tmp_path),
+                         Table({"id": np.arange(1, n + 1), "use_phot": np.ones(n, int)}))
+    stats = Table.read(tmp_path / "miri_fit_residuals.csv")
+    assert list(stats["band"]) == ["f444w", "f770w", "f1500w"] and np.allclose(stats["median"], 1.0)
+
+
+def test_overview_with_a_source_requested_by_id(tmp_path: Path, driver: types.ModuleType,
+                                                tables: tuple[Table, Table, Table]) -> None:
+    """targets.json may hold the class of ids given with --ids, which select_classes does not return."""
+    for name, table in zip(("cat", "zout", "rel"), tables):
+        table.write(tmp_path / f"{name}.fits")
+    (tmp_path / "targets.json").write_text(json.dumps({"red": [6], sp.REQUESTED: [8]}))
+    (tmp_path / "eazy_fits.pkl").write_bytes(pickle.dumps(
+        {i: {"release": _fit(2.0, 1.0), driver.NEW: _fit(2.1, 1.0)} for i in (6, 8)}))
+    args = argparse.Namespace(command="overview", catalog=tmp_path / "cat.fits", zout=tmp_path / "zout.fits",
+                              release_zout=tmp_path / "rel.fits", out=tmp_path, lrds=None, survey="test",
+                              release_label="release")
+    driver.cmd_overview(args, driver.read_table(args.catalog))
+    for name in (f"sed_{sp.REQUESTED}.png", "photoz_comparison.png", "diagnostics.md"):
+        assert (tmp_path / name).stat().st_size > 0
+
+
 def test_load_run_reads_a_relative_h5_from_the_callers_directory(tmp_path: Path,
                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     """A relative h5 path belongs to the caller's directory, not to workdir (2026-12-12: alma_eazy/alma_eazy/...)."""
     import sys
-    import types
 
     (tmp_path / "run").mkdir()
     (tmp_path / "run" / "x.h5").touch()
     opened: dict[str, Path] = {}
     hdf5 = types.ModuleType("eazy.hdf5")
     hdf5.initialize_from_hdf5 = lambda path, verbose: opened.update(path=Path(path), cwd=Path.cwd())
+    hdf5.cat_from_hdf5 = hdf5.param_from_hdf5 = None
     eazy = types.ModuleType("eazy")
     eazy.hdf5 = hdf5
     monkeypatch.setitem(sys.modules, "eazy", eazy)

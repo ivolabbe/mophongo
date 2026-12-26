@@ -46,12 +46,20 @@ setup.write(out, stem, catalog)                 # <stem>.zphot.{param,translate,
 zout = photoz.run(catalog, setup, out, inputs, n_proc=8, mask_flag=0, mask_bands=None,
                   subset=0, seed=1, write_h5=True)   # returns the zout path (or the subset table)
 photoz.mask_flagged(cat, ["f770w"], 4)          # masks f_/e_<band> where miri_flag_<band> & 4; returns counts
-photoz.uvj_class(u_v, v_j)                      # 1 quiescent, 0 star forming, -1 out of bounds
+photoz.rest_colors(zout)                        # U-V, V-J from restU, restV, restJ; NaN without a fit (-99)
+photoz.uvj_class(u_v, v_j)                      # 1 quiescent, 0 star forming, -1 out of bounds or no color
 photoz.dz_stats(z_new, z_ref)                   # n, median, p95, above_0.02, above_0.15 of |dz|/(1+z)
 ```
 
 - `MIRI_FILTERS`: band to `FILTER.RES.latest` number, `f560w` 395 through `f2550w` 403.
 - `with_bands` gives a band the setup already fits the new zeropoint and keeps its filter.
+  It also sets `NOT_OBS_THRESHOLD` to -1e9: eazy leaves out every flux below that value, and the
+  release's -90 drops real, noisy MIRI fluxes in units of 10 nJy.
+- With that threshold `run` calls `leave_out`, which takes out what -90 used to catch by accident:
+  missing bands (eazy turns an error of -99 into +99) and artifacts below -5 sigma.
+- Read a `.eazypy.h5` with `photoz.load_h5`, not with `eazy.hdf5.initialize_from_hdf5`: eazy gives
+  missing bands -99 +- 99 and fits them when the threshold is below -99. The file therefore carries
+  `NOT_OBS_THRESHOLD` -90 for other readers, and the value of the fit in `NOT_OBS_THRESHOLD_FIT`.
 - `run` links the eazy-photoz inputs, writes the setup (`RUN_KEYS`: `CATALOG_FILE`,
   `CATALOG_FORMAT`, `MAIN_OUTPUT_FILE`, `OUTPUT_DIRECTORY`, `FILTERS_RES` are set; every
   other parameter is the release's), fills masked fluxes with -99, applies the setup's

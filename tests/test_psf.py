@@ -74,6 +74,7 @@ def _make_synthetic_dpsf(
     flt_wcs = _make_test_wcs(pscale=input_pscale or driz_pscale)
     flt_wcs.expweight = 1.0
     header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
     path = tmp_path / "synthetic_driz.fits"
     fits.writeto(path, np.zeros((128, 128), dtype=np.float32), header, overwrite=True)
 
@@ -557,3 +558,64 @@ def test_record_realized_ee_leaves_metadata_unset_for_ragged_cube():
     assert dpsf.psf_size is None
     assert dpsf.ee_box is None
     assert dpsf.ee_fraction_request is None
+
+
+def test_miri_exposure_enters_the_psf_only_where_the_mosaic_has_its_data(tmp_path):
+    """A MIRI image gives no sky data through its 4QPM coronagraphs (x < 366, y < 754).
+
+    Two exposures cover one position: A sees it with its imager; B through a 4QPM, in the
+    Lyot field, or with its imager. The PSF there must hold B only in the last two cases.
+    """
+    from astropy.table import Table
+
+    scale = 0.11 / 3600
+
+    def row(name, x, y, shape=(1032, 1024)):
+        # the test position (34.5, -5.2) falls on 0-based pixel (x, y)
+        return dict(file=name, ext=1, exptime=100.0, crpix1=x + 1.0, crpix2=y + 1.0, crval1=34.5,
+                    crval2=-5.2, cd1_1=-scale, cd1_2=0.0, cd2_1=0.0, cd2_2=scale,
+                    ctype1="RA---TAN", ctype2="DEC--TAN", naxis=2, naxis1=shape[0], naxis2=shape[1])
+
+    grid = _make_test_wcs()
+    fits.writeto(tmp_path / "drz.fits", np.zeros((128, 128), np.float32), grid.to_header())
+
+    class Recorder(_FakeEffectivePSF):
+        def get_at_position(self, x, y, filter, rot90=0):
+            self.seen.append((round(x), round(y)))
+            return super().get_at_position(x, y, filter)
+
+    def frames_in_psf(*rows):
+        Table(rows).write(tmp_path / "wcs.csv", overwrite=True)
+        epsf = Recorder()
+        epsf.seen = []
+        dpsf = DrizzlePSF(driz_image=str(tmp_path / "drz.fits"), csv_file=str(tmp_path / "wcs.csv"),
+                          epsf_obj=epsf)
+        assert dpsf.get_psf(34.5, -5.2, filter="TEST", wcs_slice=grid, npix=10).sum() > 0
+        return epsf.seen
+
+    imager = row("jw1_mirimage_cal.fits", 700, 500)
+    assert frames_in_psf(imager, row("jw2_mirimage_cal.fits", 150, 300)) == [(700, 500)]
+    assert frames_in_psf(imager, row("jw2_mirimage_cal.fits", 320, 900)) == [(700, 500)]
+    assert frames_in_psf(imager, row("jw2_mirimage_cal.fits", 150, 900)) == [(700, 500), (150, 900)]
+    assert frames_in_psf(imager, row("jw2_mirimage_cal.fits", 400, 300)) == [(700, 500), (400, 300)]
+    # a MIRI subarray and every other detector have data on the whole array
+    assert len(frames_in_psf(imager, row("jw2_mirimage_cal.fits", 150, 300, (512, 512)))) == 2
+    assert len(frames_in_psf(imager, row("jw2_nrcalong_cal.fits", 150, 300, (2048, 2048)))) == 2
+
+
+def test_the_psf_of_a_region_is_taken_inside_it():
+    """The centroid of a concave or two-part region lies in another region, where other exposures overlap."""
+    import geopandas as gpd
+    from shapely.geometry import MultiPolygon, Point, box
+
+    from mophongo.pipeline import Pipeline
+    from mophongo.psf_map import PSFRegionMap
+
+    ell = Polygon([(0, 0), (40, 0), (40, 4), (4, 4), (4, 40), (0, 40)])
+    pair = MultiPolygon([box(100, 0, 110, 10), box(130, 0, 140, 10)])
+    square = box(100, 100, 110, 110)
+    assert not ell.contains(ell.centroid) and not pair.contains(pair.centroid)
+    prm = PSFRegionMap(regions=gpd.GeoDataFrame({"psf_key": [0, 1, 2]}, geometry=[ell, pair, square]))
+    points = [Point(p) for p in Pipeline._centroids(prm)]
+    assert ell.contains(points[0]) and pair.contains(points[1])
+    assert points[2].equals(square.centroid)                   # unchanged where the centroid is inside

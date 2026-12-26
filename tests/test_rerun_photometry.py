@@ -9,6 +9,8 @@ and nothing the fit itself produced is touched.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -111,6 +113,31 @@ def test_catalog_aperture_added_after_the_fit_is_picked_up(finished_run):
     assert not np.allclose(new["ap_flux_catap_1"][fitted], new["ap_flux_ee_1"][fitted])
 
 
+def test_neighbor_scaling_of_a_pass_equals_a_fit_with_it(finished_run, tmp_path):
+    """The pass and the fit scale alike: both read the catalog's maps from the files of the run."""
+    first, fresh = finished_run
+    seg = np.asarray(first.segmap)
+    weight = np.ones(seg.shape, dtype=np.float32)
+    weight[:, 50] = 0.0
+    fits.writeto(tmp_path / "seg.fits", seg)
+    fits.writeto(tmp_path / "wht_hi.fits", weight)
+    phot = {"aperture_catalog": 30.0, "units": "pix"}  # wide enough to reach neighbors
+
+    def pipe(**kw) -> pipeline.Pipeline:
+        p = fresh(**phot, **kw)
+        p.run_config = replace(p.run_config, segmap=str(tmp_path / "seg.fits"), wht_hi=str(tmp_path / "wht_hi.fits"))
+        return p
+
+    off = pipe().rerun_photometry().table["cor_1"]
+    redone = pipe(aperture_neighbor_scaling=True).rerun_photometry().table["cor_1"]
+    fitted = pipe(aperture_neighbor_scaling=True)
+    fitted.run()
+
+    np.testing.assert_allclose(redone, fitted.table["cor_1"], rtol=2e-5)
+    factor = np.asarray(redone / off)
+    assert np.nanmax(factor) > 1.05 and np.nanmin(factor) >= 1.0
+
+
 def test_replaced_table_is_archived_and_the_scene_extension_carried_over(finished_run):
     first, fresh = finished_run
     before = Table.read(first.f_fit_table, hdu=1)
@@ -185,3 +212,39 @@ def test_a_table_from_before_the_rename_does_not_keep_psfcor(finished_run):
 
     assert "psfcor_1" not in redone.table.colnames
     assert "cor_1" in redone.table.colnames
+
+
+def test_catalog_aperture_follows_the_catalog_of_the_pass(finished_run, caplog):
+    """The total correction is read from the current catalog, so the aperture it belongs to must be too."""
+    _, fresh = finished_run
+    phot = dict(aperture_catalog="use_aper", units="pix", totcor_col="tot_cor")
+    pipe = fresh(**phot)
+    pipe.catalog["tot_cor"] = 1.2
+    first = pipe.rerun_photometry().table.copy()
+
+    pipe = fresh(**phot)
+    pipe.catalog["use_aper"], pipe.catalog["tot_cor"] = 13.0, 1.1  # restaged: a larger aperture
+    lost = int(pipe.catalog["id"][-1])
+    pipe.catalog = pipe.catalog[:-1]  # and one source fewer
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        new = pipe.rerun_photometry().table
+
+    here = np.asarray(new["id"]) != lost
+    np.testing.assert_array_equal(np.asarray(new["use_aper"]), np.where(here, 13.0, 9.0))
+    fitted = here & np.isfinite(new["flux_1"])
+    assert not np.any(np.isclose(new["ap_flux_catap_1"][fitted], first["ap_flux_catap_1"][fitted], rtol=1e-4))
+    np.testing.assert_allclose(new["totcor_cat"][fitted], 1.1, rtol=1e-6)
+    assert f"use_aper of {len(new) - 1} of {len(new)} sources" in caplog.text
+
+
+def test_catalog_without_the_aperture_column_keeps_the_apertures_of_the_fit(finished_run, caplog):
+    """The fit table has the column, so a pass with another catalog still works, and says what it used."""
+    _, fresh = finished_run
+    pipe = fresh(aperture_catalog="use_aper", units="pix")
+    first = pipe.rerun_photometry().table.copy()
+    pipe = fresh(aperture_catalog="use_aper", units="pix")
+    pipe.catalog.remove_column("use_aper")
+    with caplog.at_level("WARNING", logger="mophongo.pipeline"):
+        new = pipe.rerun_photometry().table
+    np.testing.assert_array_equal(np.asarray(new["ap_flux_1"]), np.asarray(first["ap_flux_1"]))
+    assert "no column use_aper" in caplog.text

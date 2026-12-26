@@ -19,7 +19,7 @@ from contextlib import contextmanager
 import numpy as np
 from scipy.ndimage import shift as shift
 from dataclasses import dataclass
-from shapely.geometry import Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon
 from drizzlepac import adrizzle
 
 from astropy.io import fits
@@ -1847,7 +1847,8 @@ def _taper_stdpsf_cube(data: np.ndarray, hdr, edge_taper_pixels: float | None) -
     oversampling = _stdpsf_oversampling(hdr)
     width = float(edge_taper_pixels) * oversampling
     window = _edge_taper_window(data.shape[:2], width)
-    tapered = np.asarray(data, dtype=np.float32).copy()
+    # order="K": each plane stays contiguous, which _interp_grid needs to be fast
+    tapered = np.asarray(data, dtype=np.float32).copy(order="K")
     tapered *= window[:, :, None]
     return tapered
 
@@ -2294,6 +2295,31 @@ def stamp_encircled_energy(
 # ---------------------------------------------------------------------
 
 
+# Areas of a full-array MIRI imaging exposure (1032 x 1024 pixels) with sky data in the mosaics, as
+# (x0, x1, y0, y1) in 0-based pixels: the imager and the Lyot field. The 4QPM coronagraphs (x < 366,
+# y < 754) and the strip beside the Lyot field are masked there. Measured on the weight maps of
+# A2744, UDS, COSMOS and EGS, where one exposure covers the sky alone.
+_MIRI_FULL_SHAPE = (1032, 1024)
+_MIRI_DATA_AREAS = ((366, 1031, 0, 1023), (0, 276, 754, 1023))
+
+
+def _data_footprint(file: str, wcs: WCS) -> Polygon | MultiPolygon:
+    """Sky area of an exposure that has data in the mosaic, in degrees.
+
+    The whole array, except for a full-array MIRI image: its imager and Lyot areas.
+
+    Args:
+        file: Name of the exposure file; ``mirimage`` in it marks a MIRI image.
+        wcs: WCS of the exposure, with its ``pixel_shape``.
+    """
+    if "mirimage" not in str(file).lower() or wcs.pixel_shape != _MIRI_FULL_SHAPE:
+        return Polygon(wcs.calc_footprint())
+    return MultiPolygon([
+        Polygon(wcs.all_pix2world([[x0, y0], [x0, y1], [x1, y1], [x1, y0]], 0))
+        for x0, x1, y0, y1 in _MIRI_DATA_AREAS
+    ])
+
+
 class DrizzlePSF:
     """Drizzle ePSF models through the per-exposure WCS onto the mosaic grid.
 
@@ -2325,6 +2351,10 @@ class DrizzlePSF:
         ``driz_wcs`` and ``driz_pscale`` then describe that grid, while
         ``driz_image`` still gives the drizzle ``KERNEL``/``PIXFRAC`` and
         ``driz_footprint``.
+    kernel, pixfrac : str and float, optional
+        Drizzle kernel and pixfrac ``driz_image`` was made with. ``None`` reads
+        the ``KERNEL``/``PIXFRAC`` cards of its header; see
+        :meth:`drizzle_params`.
     flt_files, full_flt_weight
         Accepted for backward compatibility; currently unused (exposure
         files come from the CSV, and per-frame weights come from the
@@ -2333,8 +2363,11 @@ class DrizzlePSF:
     Attributes
     ----------
     footprint : dict
-        Maps each frame key to its sky-footprint ``shapely`` Polygon.
-        Region maps are built from these footprints.
+        Maps each frame key to the sky area (``shapely`` Polygon or
+        MultiPolygon) where the exposure has data in the mosaic. For a
+        full-array MIRI image that is the imager and the Lyot field, not the
+        4QPM coronagraphs. Region maps are built from these footprints, and
+        an exposure enters a PSF only at positions inside its own.
     driz_footprint : shapely.geometry.Polygon
         Outline of the drizzled mosaic.
     """
@@ -2349,6 +2382,8 @@ class DrizzlePSF:
         csv_file=None,
         epsf_obj=None,
         grid_image=None,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
     ):
 
         import warnings
@@ -2360,6 +2395,9 @@ class DrizzlePSF:
             info = self.read_wcs_csv(driz_image, csv_file=csv_file)
 
         self.flt_keys, self.wcs, self.footprint, self.hdrs = info
+        for wcs in self.wcs.values():
+            if not hasattr(wcs, "pscale"):  # read_wcs_csv sets it; get_psf needs it
+                get_wcs_pscale(wcs)
         self.flt_files = list({k[0] for k in self.flt_keys})
 
         if epsf_obj is None:
@@ -2378,6 +2416,12 @@ class DrizzlePSF:
         self.driz_pscale = get_wcs_pscale(self.driz_wcs)
         self.driz_wcs.pscale = self.driz_pscale
         self.driz_footprint = Polygon(self.driz_wcs.calc_footprint())
+        self.kernel, self.pixfrac = kernel, pixfrac
+        for card, value in (("KERNEL", kernel), ("PIXFRAC", pixfrac)):
+            in_header = self.driz_header.get(card)
+            if None not in (value, in_header) and value != in_header:
+                logger.warning("%s: PSFs drizzled with %s=%s as configured; the mosaic header says %s",
+                               driz_image, card, value, in_header)
         self.grid_image = grid_image
         if grid_image is not None:
             self.driz_wcs = WCS(fits.getheader(grid_image))
@@ -2392,6 +2436,37 @@ class DrizzlePSF:
         self.r_circ: float | None = None
         self.r_ee: float | None = None
         self.ee_fraction_request: float | None = None
+
+    def drizzle_params(
+        self, kernel: str | None = None, pixfrac: float | None = None
+    ) -> tuple[str, float]:
+        """Drizzle kernel and pixfrac the mosaic was made with.
+
+        Each value is the argument, else the one given to the constructor, else
+        the mosaic's ``KERNEL`` or ``PIXFRAC`` card.
+
+        Raises
+        ------
+        ValueError
+            If a value is given nowhere. A wrong pixfrac changes the width of
+            the model PSF and with it every fitted flux, so none is assumed.
+        """
+        out = []
+        for card, arg, own in (("KERNEL", kernel, self.kernel),
+                               ("PIXFRAC", pixfrac, self.pixfrac)):
+            value = own if arg is None else arg
+            if value is None:
+                value = self.driz_header.get(card)
+            if value is None:
+                raise ValueError(
+                    f"{self.driz_image}: no {card} card in the header and no value given, so the "
+                    "PSF cannot be drizzled the way the mosaic was. Set psf.pixfrac_lo and "
+                    "psf.driz_kernel_lo (or _hi for the detection mosaic) in the run config, or "
+                    "pixfrac= and kernel= of DrizzlePSF, or write the card into the mosaic. The "
+                    "values are those of the drizzle step (STScI pipeline: PIXFRAC of the i2d file)."
+                )
+            out.append(value)
+        return str(out[0]), float(out[1])
 
     def load_jwst_stdpsf(self, *args, edge_taper_pixels: float | None = 4.0, **kwargs):
         """Load JWST STDPSF grids through the DrizzlePSF interface.
@@ -2429,7 +2504,8 @@ class DrizzlePSF:
            ``MJD.....`` or no MJD token at all both work.
         3. **MJD-nearest selection.** If multiple keys match and the loaded
            grids carry an ``MJD-AVG`` value, the key whose stored MJD is
-           closest to *frame_mjd* wins. If *frame_mjd* is ``None`` or none
+           closest to *frame_mjd* wins; of grids of the same epoch, the one
+           with the largest field of view. If *frame_mjd* is ``None`` or none
            of the matches have an MJD, the first match (sorted) is used.
 
         Returns
@@ -2477,15 +2553,16 @@ class DrizzlePSF:
         # 3. MJD-nearest among matches
         if frame_mjd is None:
             return matches[0]
+        meta = self.epsf_obj.epsf_meta
         scored = [
-            (abs(self.epsf_obj.epsf_meta.get(k, {}).get("mjd") - frame_mjd), k)
+            (abs(meta.get(k, {}).get("mjd") - frame_mjd), -float(meta[k].get("fov") or 0.0), k)
             for k in matches
-            if self.epsf_obj.epsf_meta.get(k, {}).get("mjd") is not None
+            if meta.get(k, {}).get("mjd") is not None
         ]
         if not scored:
             return matches[0]
         scored.sort()
-        return scored[0][1]
+        return scored[0][-1]
 
     # ---------------------------------------------------------------
     # ---------------------------------------------------------------------
@@ -2546,7 +2623,7 @@ class DrizzlePSF:
             flt_keys.append(key)
             hdrs[key] = hdr
             wcs_dict[key] = wcs
-            footprints[key] = Polygon(wcs.calc_footprint())
+            footprints[key] = _data_footprint(row["file"], wcs)
 
         return flt_keys, wcs_dict, footprints, hdrs
 
@@ -2705,8 +2782,8 @@ class DrizzlePSF:
         filter : str, optional
             ePSF key or regex; ``None`` reuses the pattern given at load time.
         pixfrac : float, optional
-            Drizzle pixfrac, used exactly as passed; the mosaic header
-            override (``KERNEL``/``PIXFRAC``) is applied by the callers
+            Drizzle pixfrac, used exactly as passed; the mosaic's own values
+            (:meth:`drizzle_params`) are looked up by the callers
             :meth:`get_psf_radec` and :meth:`register`, not here.
         kernel : str, optional
             Drizzle kernel, used exactly as passed (see ``pixfrac``).
@@ -2744,20 +2821,22 @@ class DrizzlePSF:
             # Include every input pixel whose drizzle drop can overlap the
             # requested output footprint. The half-pixfrac margin is in input
             # pixels; without it, small cutouts miss edge-drop flux.
-            half_out = 0.5 * max(outsci.shape)
-            input_pscale = min(get_wcs_pscale(self.wcs[key]) for key in self.flt_keys)
+            # The half-diagonal: the detector can be rotated against the output grid.
+            half_out = 0.5 * np.hypot(*outsci.shape)
+            input_pscale = min(self.wcs[key].pscale for key in self.flt_keys)
             npix = int(np.ceil(half_out * self.driz_pscale / input_pscale + 0.5 * pixfrac))
 
         pix = np.arange(-npix, npix + 1)
-        keys = [key for key in self.flt_keys if self.footprint[key].contains(Point(ra, dec))]
+        point = Point(ra, dec)
+        keys = [key for key in self.flt_keys if self.footprint[key].contains(point)]
         if not keys and self.flt_keys:
             # nearest-frame fallback: a position outside every exposure
             # footprint (e.g. a region-map sliver centroid) gets the PSF of
             # the closest frame instead of an empty stamp
             nearest = min(
-                self.flt_keys, key=lambda k: self.footprint[k].distance(Point(ra, dec))
+                self.flt_keys, key=lambda k: self.footprint[k].distance(point)
             )
-            dist = self.footprint[nearest].distance(Point(ra, dec)) * 3600.0
+            dist = self.footprint[nearest].distance(point) * 3600.0
             logger.warning(
                 f"Position {ra:.6f}, {dec:.6f} outside all exposure footprints; "
                 f"using nearest frame {nearest[0]}[SCI,{nearest[1]}] ({dist:.1f} arcsec away)."
@@ -2802,7 +2881,10 @@ class DrizzlePSF:
                 flt_weight = self.wcs[key].expweight[wsly, wslx]
 
             psf_wcs = get_slice_wcs(self.wcs[key], slx, sly)
-            psf_wcs.pscale = get_wcs_pscale(self.wcs[key])
+            # The scale whose square is the pixel area: JWST pixels are not square
+            # (y/x = 1.0076 for MIRI), and drizzle scales the flux by its square.
+            psf_wcs.pscale = 3600.0 * float(
+                np.sqrt(abs(np.linalg.det(self.wcs[key].pixel_scale_matrix))))
 
             with _quiet_drizzle():
                 adrizzle.do_driz(
@@ -2859,8 +2941,9 @@ class DrizzlePSF:
         size_quantum_arcsec: float = 0.160,
         parity: str = "even",
         verbose: bool = False,
-        kernel: str = "square",
-        pixfrac: float = 0.75,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
+        center: bool = False,
     ) -> np.ndarray:
         """Return a cube of drizzled PSFs evaluated at given coordinates.
 
@@ -2905,6 +2988,16 @@ class DrizzlePSF:
             ``(RA, Dec)``. ``"any"`` keeps the requested size as-is.
         verbose : bool, optional
             Emit progress information if ``True``.
+        kernel, pixfrac : str and float, optional
+            Drizzle parameters; ``None`` uses the mosaic's own
+            (:meth:`drizzle_params`).
+        center : bool, optional
+            ``False`` (default) drizzles onto the pixels of the mosaic, so the
+            PSF sits up to half a pixel from the stamp center, wherever the
+            position falls. ``True`` moves the output grid by that fraction of
+            a pixel, which puts every PSF at ``(size - 1) / 2``: what stamps
+            of different positions or bands need when they are compared, as in
+            a matching kernel.
 
         Returns
         -------
@@ -2932,6 +3025,9 @@ class DrizzlePSF:
         ``Pipeline._drizzle_lo_blurred``, which pushes flux out of the stamp —
         must re-measure with :func:`stamp_encircled_energy` on the final cube.
         """
+        kernel, pixfrac = self.drizzle_params(kernel, pixfrac)
+        logger.info("drizzling %d PSF(s) for %s: kernel=%s, pixfrac=%.3g",
+                    len(positions), self.driz_image, kernel, pixfrac)
         if size is None:
             if ee_fraction is None:
                 size_pix = None
@@ -2968,14 +3064,10 @@ class DrizzlePSF:
             self.psf_size = size_pix * self.driz_pscale
 
         psf_cube: list[np.ndarray] = []
-        # Only the cutout WCS is used below: read the mosaic once, not once
-        # per position (a .fits.gz mosaic is decompressed on every read). The
-        # cutout is cut on the output grid, so its pixels must come from that
-        # grid: ``grid_image`` when the stamps go onto another mosaic's grid.
-        driz_data = None
+        # Only the cutout WCS is used below, so the mosaic is not read: an array
+        # of the shape of the output grid that takes no memory stands in for it.
+        no_pixels = np.broadcast_to(np.float32(0), self.driz_wcs.array_shape)
         for ra, dec in tqdm(positions, desc="Drizzling PSFs"):
-            if driz_data is None:
-                driz_data = fits.getdata(self.grid_image or self.driz_image)
             cutout = self.get_driz_cutout(
                 ra,
                 dec,
@@ -2983,16 +3075,20 @@ class DrizzlePSF:
                 verbose=verbose,
                 recenter=False,
                 search_boxsize=11,
-                cutout_data=driz_data,
+                cutout_data=no_pixels,
             )
+            if center:
+                x, y = cutout.wcs.world_to_pixel_values(ra, dec)
+                ny, nx = cutout.shape
+                cutout.wcs.wcs.crpix += [(nx - 1) / 2 - x, (ny - 1) / 2 - y]
 
             psf = self.get_psf(
                 ra=ra,
                 dec=dec,
                 filter=filter,
                 wcs_slice=cutout.wcs,
-                kernel=self.driz_header["KERNEL"] if "KERNEL" in self.driz_header else kernel,
-                pixfrac=self.driz_header["PIXFRAC"] if "PIXFRAC" in self.driz_header else pixfrac,
+                kernel=kernel,
+                pixfrac=pixfrac,
                 verbose=verbose,
                 #                npix=size // 2,
             )
@@ -3131,8 +3227,8 @@ class DrizzlePSF:
         max_iterations: int = 3,
         convergence_threshold: float = 0.05,
         verbose: bool = False,
-        kernel: str = "square",
-        pixfrac: float = 0.75,
+        kernel: str | None = None,
+        pixfrac: float | None = None,
     ) -> tuple[tuple[float, float], np.ndarray, np.ndarray]:
         """Register a PSF model to match the data centroid.
 
@@ -3150,6 +3246,9 @@ class DrizzlePSF:
             Convergence threshold in pixels.
         verbose : bool, optional
             If ``True`` emit progress information through the logger.
+        kernel, pixfrac : str and float, optional
+            Drizzle parameters; ``None`` uses the mosaic's own
+            (:meth:`drizzle_params`).
 
         Returns
         -------
@@ -3163,6 +3262,7 @@ class DrizzlePSF:
 
         if max_iterations < 1:
             raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
+        kernel, pixfrac = self.drizzle_params(kernel, pixfrac)
         cutout = self.get_driz_cutout(ra, dec, size=size, recenter=True)
 
         xi, yi = cutout.input_position_cutout
@@ -3174,8 +3274,8 @@ class DrizzlePSF:
                 dec=di,
                 filter=filter,
                 wcs_slice=cutout.wcs,
-                kernel=self.driz_header["KERNEL"] if "KERNEL" in self.driz_header else kernel,
-                pixfrac=self.driz_header["PIXFRAC"] if "PIXFRAC" in self.driz_header else pixfrac,
+                kernel=kernel,
+                pixfrac=pixfrac,
                 verbose=verbose,
             )
 

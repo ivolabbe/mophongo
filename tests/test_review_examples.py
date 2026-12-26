@@ -429,6 +429,9 @@ def test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece(
     assert configs["a2744_f770w"]["fit"]["template_min_snr"] == 5.0
     assert configs["a2744_f770w"]["wht_hi"]            # the cut needs the detection weight map
     assert configs["a2744_f770w_bcgfit"]["fit"]["template_min_snr"] == 0.0
+    # the staged mosaics have no PIXFRAC and KERNEL cards: both configs state them
+    for c in configs.values():
+        assert (c["psf"]["pixfrac_lo"], c["psf"]["driz_kernel_lo"]) == (0.75, "square")
 
     nocut = muc.band_configs(rel, 0.5, (3.58, -30.4), min_snr=0)
     assert {c["fit"]["template_min_snr"] for c in nocut} == {0.0}
@@ -453,3 +456,22 @@ def test_example_run_script_fit_config_is_current(script: str) -> None:
     kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in calls[0].keywords}
     config = FitConfig(**kwargs)
     assert config.phot.aperture_diam == RUN_SCRIPTS[script]
+
+
+@pytest.mark.parametrize("script", ["run_mock.py", "run_mock_hisnr.py"])
+def test_mock_run_script_psfs_match_the_mock(script: str) -> None:
+    """SIM-07: the ePSF patterns are in the current file naming, the detection band has
+    its PSF (psf_wings needs it), and the MIRI model gets the broadening the mock painted."""
+    from mophongo.mock_mosaic import MockMosaic
+
+    tree = ast.parse((EXAMPLES / script).read_text())
+    assigned = {node.targets[0].id: node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+    values = {name: eval(compile(ast.Expression(assigned[name]), script, "eval"), {"miri_filt": "770"})
+              for name in ("stpsf_444", "stpsf_miri")}
+    assert values == {"stpsf_444": MockMosaic.default_stpsf_pattern("f444w"),
+                      "stpsf_miri": MockMosaic.default_stpsf_pattern("f770w")}
+    calls = {getattr(n.func, "id", None): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    psfs = next(kw.value for kw in calls["Pipeline"].keywords if kw.arg == "psfs")
+    assert [getattr(e, "id", None) for e in psfs.elts] == ["prm_444", "prm_miri"]
+    assert "gaussian_blur_psf" in calls

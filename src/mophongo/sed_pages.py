@@ -50,7 +50,7 @@ from matplotlib.colors import AsinhNorm
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
-from mophongo.photoz import MIRI_FILTERS, uvj_class
+from mophongo.photoz import MIRI_FILTERS, rest_colors, uvj_class
 from mophongo.value_added import FLAG_ASTROMETRY, FLAG_NO_COUNTERPART, FLAG_NO_REFERENCE, FLAG_SATURATED
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ STAR_RADIUS, STAR_SNR, STAR_FALL = 0.5, 10.0, 0.6
 RED_COLOR, RED_SNR, RED_ZMIN = 1.0, 5.0, 1.0
 #: z > 9: spectroscopic, or release z_phot above Z9 with z16 above Z9_Z16 and F444W S/N above Z9_SNR.
 Z9, Z9_Z16, Z9_SNR = 9.0, 8.0, 5.0
-#: High z: z_spec above HIGHZ, or HIGHZ < z_phot < HIGHZ_MAX in both runs.
+#: High z: z_spec above HIGHZ, or no z_spec and HIGHZ < z_phot < HIGHZ_MAX in both runs.
 HIGHZ, HIGHZ_MAX = 7.0, 12.0
 #: Redshift bins of the quiescent class (UVJ-quiescent in the release run).
 QUIESCENT_BINS = ((1.0, 1.5), (1.5, 2.0), (2.0, 3.0), (3.0, 4.0))
@@ -221,10 +221,7 @@ def uvj(zout: Table) -> np.ndarray:
     """UVJ class of a zout: its ``uvj_class`` column, else from ``restU``, ``restV``, ``restJ``."""
     if "uvj_class" in zout.colnames:
         return _floats(zout, "uvj_class")
-    with np.errstate(divide="ignore", invalid="ignore"):
-        u_v = -2.5 * np.log10(_floats(zout, "restU") / _floats(zout, "restV"))
-        v_j = -2.5 * np.log10(_floats(zout, "restV") / _floats(zout, "restJ"))
-    return uvj_class(u_v, v_j)
+    return uvj_class(*rest_colors(zout))
 
 
 def _order(select: np.ndarray, key: np.ndarray) -> list[int]:
@@ -303,21 +300,23 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
                    z_spec: np.ndarray | None = None) -> dict[str, list[int]]:
     """Catalog ids per source class, the first ``n`` of each, in :data:`CLASSES` order.
 
+    ``use_phot = 1`` below includes sources with the catalog's star flag, which also marks AGN.
+
     * ``stars``: ``flag_star = 1``, ``flux_radius < STAR_RADIUS`` arcsec, REF_BAND
       S/N above STAR_SNR and unflagged, REF_BAND below STAR_FALL times F444W; by
       REF_BAND S/N.
     * ``red``, ``red_flagged``: F444W - F770W above RED_COLOR, F770W S/N above
       RED_SNR, z (spectroscopic, else release z_phot) at least RED_ZMIN; F770W
       unflagged and flagged; by F770W S/N.
-    * ``z9``: in the MIRI footprint, not a star; z_spec above Z9, or no z_spec,
+    * ``z9``: in the MIRI footprint; z_spec above Z9, or no z_spec,
       ``use_phot = 1``, release z_phot above Z9, z160 above Z9_Z16 and F444W S/N
       above Z9_SNR; by F444W flux.
     * ``lrds``: the sources of ``lrds`` (ra, dec in degrees) within LRD_MATCH
       arcsec of a catalog source measured in MIRI, in list order, each once;
       empty when ``lrds`` is None.
-    * ``highz``: ``use_phot = 1``, not a star, detected in MIRI, no NOT_CLEAN
-      bit in any band; z_spec above HIGHZ, or HIGHZ < z_phot < HIGHZ_MAX in both
-      runs; by F444W flux.
+    * ``highz``: ``use_phot = 1``, detected in MIRI, no NOT_CLEAN
+      bit in any band; z_spec above HIGHZ, or no z_spec and HIGHZ < z_phot <
+      HIGHZ_MAX in both runs; by F444W flux.
     * ``quiescent``: as ``highz`` but UVJ-quiescent in the release run with z
       (spectroscopic, else release z_phot) in QUIESCENT_BINS; the brightest in
       F444W of each bin in turn, listed in bin order.
@@ -338,8 +337,10 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
     """
     q = quantities(cat, zout, zout_release, z_spec)
     ids = np.asarray(cat["id"]).astype(int)
-    use = np.asarray(cat["use_phot"]) == 1
+    # The star flag of a catalog also marks compact AGN and sets use_phot = 0 (UNCOVER 58453):
+    # it keeps no source out of a class, and the page names it.
     star_flag = np.asarray(cat["flag_star"]) == 1
+    use = (np.asarray(cat["use_phot"]) == 1) | star_flag
     f444 = fluxes(cat, "f444w")[0]
     f_ref = fluxes(cat, REF_BAND)[0]
     with np.errstate(invalid="ignore"):
@@ -355,16 +356,17 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
 
         has_z = np.isfinite(q.z_spec)
         snr444 = np.nan_to_num(f444 / fluxes(cat, "f444w")[1])
-        z9 = q.in_miri & ~star_flag & ((has_z & (q.z_spec > Z9)) | (
+        z9 = q.in_miri & ((has_z & (q.z_spec > Z9)) | (
             ~has_z & use & (q.z_old > Z9) & (_floats(zout_release, "z160") > Z9_Z16) & (snr444 > Z9_SNR)))
         rows["z9"] = _order(z9, f444)
 
         rows["lrds"] = _match_lrds(cat, lrds, q.in_miri)
 
         clean = np.all([(q.flags[b] & NOT_CLEAN) == 0 for b in q.flags], axis=0)
-        good = use & clean & (q.n_det > 0) & ~star_flag
+        good = use & clean & (q.n_det > 0)
         highz = good & ((has_z & (q.z_spec > HIGHZ))
-                        | ((q.z_old > HIGHZ) & (q.z_new > HIGHZ) & (q.z_new < HIGHZ_MAX)))
+                        | (~has_z & (np.minimum(q.z_old, q.z_new) > HIGHZ)
+                           & (np.maximum(q.z_old, q.z_new) < HIGHZ_MAX)))
         rows["highz"] = _order(highz, f444)
 
         quiescent = good & (uvj(zout_release) == 1)
@@ -435,6 +437,7 @@ def panel_text(cls: str, cat: Table, rows: list[int], q: Quantities) -> tuple[li
         words = [text for bit, text in FLAG_WORDS if q.flags[REF_BAND][i] & bit]
         words += ["near a bCG"] if "flag_nearbcg" in cat.colnames and _floats(cat, "flag_nearbcg")[i] == 1 else []
         words += ["use_phot = 0"] if int(cat["use_phot"][i]) != 1 else []
+        words += ["star flag"] if cls != "stars" and int(cat["flag_star"][i]) == 1 else []
         return ", ".join(words)
 
     notes: list[tuple[str, ...]] = []
@@ -511,11 +514,21 @@ def load_run(h5: Path, workdir: Path) -> object:
     load runs in ``workdir`` (a run directory of :func:`mophongo.photoz.run`
     holds a link to it).
     """
-    import eazy.hdf5
+    from .photoz import load_h5
 
     h5 = Path(h5).resolve()  # before the chdir: a relative h5 is relative to the caller's directory
     with contextlib.chdir(workdir):
-        return eazy.hdf5.initialize_from_hdf5(str(h5), verbose=False)
+        return load_h5(h5)
+
+
+def fitted_photometry(ez: object, rows: int | slice = slice(None)) -> tuple[np.ndarray, np.ndarray]:
+    """Flux and catalog error of ``rows`` on the scale EAZY fitted: catalog value times the run's zeropoint per band.
+
+    ``ez.fnu`` and ``ez.efnu_orig`` are the catalog values; ``ez.fmodel`` and
+    the output of ``ez.show_fit`` are on the corrected scale.
+    """
+    scale = np.asarray(ez.ext_redden) * np.asarray(ez.zp)
+    return np.asarray(ez.fnu[rows]) * scale, np.asarray(ez.efnu_orig[rows]) * scale
 
 
 def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], workdir: Path) -> dict[int, dict]:
@@ -536,14 +549,15 @@ def extract_run(ez: object, h5: Path, ids: list[int], z_spec: dict[int, float], 
             k = row[int(sid)]
             data = ez.show_fit(k, id_is_idx=True, get_spec=True, show_fnu=1)
             unit = (1 * data["flux_unit"]).to_value(u.uJy)
+            fnu, efnu = fitted_photometry(ez, k)
             c2 = np.asarray(chi2[k], float)
             p = np.exp(-0.5 * (c2 - np.nanmin(c2)))
             p /= np.trapezoid(p, ez.zgrid)
             fit = {"z": float(ez.zbest[k]), "chi2": float(np.nanmin(c2)), "nband": int(ez.ok_data[k].sum()),
                    "wave": np.asarray(data["templz"]) / 1e4, "flux": np.asarray(data["templf"]) * unit,
                    "model": np.asarray(data["model"]) * unit, "zgrid": np.asarray(ez.zgrid), "pz": p,
-                   "band": bands, "pivot": np.asarray(ez.pivot) / 1e4, "fnu": np.asarray(ez.fnu[k]) * scale,
-                   "efnu": np.asarray(ez.efnu_orig[k]) * scale, "ok": np.asarray(ez.ok_data[k], bool)}
+                   "band": bands, "pivot": np.asarray(ez.pivot) / 1e4, "fnu": fnu * scale,
+                   "efnu": efnu * scale, "ok": np.asarray(ez.ok_data[k], bool)}
             zs = z_spec.get(int(sid))
             if zs is not None and np.isfinite(zs):
                 fixed = ez.show_fit(k, id_is_idx=True, zshow=zs, get_spec=True, show_fnu=1)
@@ -569,7 +583,8 @@ def extract_fits(h5: dict[str, Path], ids: list[int], z_spec: dict[int, float], 
         (bands fitted), the template SED ``wave`` (micron) and ``flux``
         (microjansky), ``model`` (microjansky at the bands), ``zgrid`` and ``pz``
         (p(z) from chi2, no prior), the photometry the run fitted (``band``,
-        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky, ``ok``), and, with a
+        ``pivot`` in micron, ``fnu``, ``efnu`` in microjansky with the run's
+        zeropoints applied, :func:`fitted_photometry`, and ``ok``), and, with a
         z_spec, ``fixed``: ``z``, ``wave``, ``flux``, ``model``, ``chi2`` of the fit there.
     """
     out: dict[int, dict] = {int(i): {} for i in ids}
@@ -696,7 +711,7 @@ def overview_page(eazy_fits: dict[int, dict], ids: list[int], titles: list[str],
         ax.set_visible(False)
     axes.flat[0].legend(frameon=False, fontsize=8, labelcolor=INK_2, loc="lower right")
     fig.supxlabel("observed wavelength (micron)", color=INK_2, fontsize=10)
-    fig.supylabel("flux density (microjansky)", color=INK_2, fontsize=10)
+    fig.supylabel("flux density, run zeropoints applied (microjansky)", color=INK_2, fontsize=10)
     fig.suptitle("\n".join(textwrap.wrap(suptitle, 165)), color=INK, fontsize=11.5, x=0.01, ha="left")
     fig.tight_layout(rect=(0.01, 0.01, 1, 0.97))
     fig.savefig(path, dpi=140, facecolor=SURFACE)
@@ -774,7 +789,7 @@ def photoz_comparison(q: Quantities, use: np.ndarray, path: Path) -> list[str]:
 
 def residual_stats(fnu: np.ndarray, efnu: np.ndarray, fmodel: np.ndarray, ok: np.ndarray, bands: list[str],
                    use: np.ndarray, snr_min: float = 10.0) -> Table:
-    """Observed over best-fit model flux per band, MIRI and F356W, F444W (EAZY ``fnu``, ``efnu_orig``, ``fmodel``).
+    """Observed over best-fit model flux per band, MIRI and F356W, F444W (:func:`fitted_photometry`, ``ez.fmodel``).
 
     Rows with ``use``, the band fitted, S/N above ``snr_min`` and a positive
     model; bands with fewer than five such sources are left out.
@@ -1289,7 +1304,8 @@ def summary_page(sid: int, cls: str, panel: int, cat: Table, k: int, fit: dict, 
     # SED in f_nu and in f_lambda, side by side
     catalog = setup.catalog or "the catalog"
     # two lines, so that a long catalog name stays clear of the p(z) title
-    fig.text(left, y(1.68), f"Photometry: {catalog} (MIRI {setup.miri_version})\nopen squares: model band fluxes; "
+    fig.text(left, y(1.68), f"Photometry: {catalog} (MIRI {setup.miri_version}), "
+             f"zeropoints of EAZY {setup.eazy_run} applied\nopen squares: model band fluxes; "
              "triangles: 2 sigma limits; purple lines: bands below -3 sigma; right axis of f_nu: AB magnitude",
              fontsize=9, color=INK, va="bottom", ha="left", linespacing=1.3)
     for col, unit in enumerate(("fnu", "flam")):

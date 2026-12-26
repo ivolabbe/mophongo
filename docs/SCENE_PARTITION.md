@@ -10,7 +10,9 @@
    With `scene_max_size` set (default None = off), a component over the cap
    is split by bisecting over *its own* edge scores until its pieces fit —
    the threshold is raised only inside that component, the accepted local
-   leakage is logged, and strong couplings elsewhere are never touched.
+   leakage is logged at DEBUG, and strong couplings elsewhere are never touched.
+   The fluxes do not depend on the cut: they are solved for the whole field
+   afterwards (see `docs/fitting.md`).
 2. **Merge small scenes.** `merge_small_scenes` merges scenes with fewer than
    `scene_minimum_anchors` bright members (SNR proxy above
    `astrom_minimum_snr`) into their nearest scene by centroid, iterating until

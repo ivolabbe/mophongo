@@ -10,7 +10,10 @@ band (next section but one).
 Every fit, PSF and repair setting is read from `../minerva/uds_f770w.json` when
 the configs are generated, so the two surveys are run identically unless a
 config here is edited by hand. The generator owns only the inputs, the run
-name, the trial patch, and the names of the catalog columns in `fit.phot`.
+name, the trial patch, the names of the catalog columns in `fit.phot`, and the
+drizzle parameters of the MIRI mosaics (`psf.pixfrac_lo`, `psf.driz_kernel_lo`),
+which the staged headers do not carry. `pixfrac_lo` is 0.75, the value of every
+catalog so far; the delivered mosaics say 1.0 (`MIRI_DRIZZLE` in the generator).
 
 | | |
 |---|---|

@@ -604,3 +604,114 @@ def test_wren_ownership_splits_a_blend_between_neighbours():
     overlap = (full_a > 0) & (full_b > 0)
     # supports are disjoint by construction (segment pixels + owned background)
     assert not overlap.any()
+
+
+@pytest.mark.parametrize("flux_ratio", [1.0, 10.0])
+def test_psf_wings_counts_wing_light_on_a_neighbour_twice(flux_ratio):
+    """Pins the flux bias of a blend with the default ``background_only=True``.
+
+    Noise-free pair of point sources, fitted on the detection grid itself, so
+    the only error is the template scheme's. The default normalises before it
+    zeroes the neighbour's pixels: each fitted flux is the true one plus the
+    neighbour's wing light on the source's own segment, and the pair sum is too
+    high by the exchanged light (2%). Times the template sum (``ee_tmpl``) the
+    pair sum is right; with ``background_only=False`` it is within 1.5%.
+    """
+    psf = 0.9 * _psf(81, 2.0) + 0.1 * _psf(81, 8.0)
+    true = np.array([100.0, 100.0 * flux_ratio])
+    light = np.zeros((2, 141, 141))
+    light[0, 30:111, 26:107] = true[0] * psf  # centre (66, 70)
+    light[1, 30:111, 35:116] = true[1] * psf  # centre (75, 70)
+    image = light.sum(axis=0)
+    segmap = np.where(image > 0.05, 1 + np.argmax(light, axis=0), 0).astype(np.int32)
+
+    def fit(background_only: bool) -> tuple[np.ndarray, np.ndarray]:
+        tmpls = Templates()
+        tmpls.extract_templates(
+            image, segmap, [(66.0, 70.0), (75.0, 70.0)],
+            extend_mode="psf_wings", detection_psf=psf,
+            detection_weight=np.full(image.shape, 1e8),
+            psf_wings=schemes.PsfWingsParams(background_only=background_only),
+        )
+        design = np.zeros((image.size, 2))
+        for j, tmpl in enumerate(tmpls):
+            plane = np.zeros(image.shape)
+            plane[tmpl.slices_original] = tmpl.data[tmpl.slices_cutout]
+            design[:, j] = plane.ravel()
+        flux = np.linalg.lstsq(design, image.ravel(), rcond=None)[0]
+        return flux, np.array([tmpl.ee_tmpl for tmpl in tmpls])
+
+    # light of the *other* source on this source's own segment
+    received = np.array([light[1][segmap == 1].sum(), light[0][segmap == 2].sum()])
+    assert received.sum() > 0.015 * true.sum()
+
+    flux, ee_tmpl = fit(background_only=True)
+    # 1.5%: the least-squares wing amplitude sees the neighbour's light too
+    np.testing.assert_allclose(flux, true + received, rtol=0.015)
+    assert flux.sum() == pytest.approx(true.sum() + received.sum(), rel=0.002)
+    assert (flux * ee_tmpl).sum() == pytest.approx(true.sum(), rel=0.002)
+
+    flux, ee_tmpl = fit(background_only=False)
+    np.testing.assert_allclose(ee_tmpl, 1.0, rtol=1e-5)
+    assert flux.sum() == pytest.approx(true.sum(), rel=0.015)
+
+
+def test_psf_wings_norm_after_zeroing_counts_wing_light_once():
+    """``FitConfig.psf_wings_norm_after_zeroing`` in a full run, on a noise-free blend.
+
+    Off (the default), the pair sum is too high by the exchanged wing light. On,
+    ``flux_1_total`` is the default's times ``ee_tmpl``, the pair sum is right,
+    and the estimator-3 flux, a ratio of sums over the template, is unchanged.
+    """
+    from astropy.table import Table
+
+    from mophongo import pipeline
+    from mophongo.fit import FitConfig
+
+    psf = 0.9 * _psf(81, 2.0) + 0.1 * _psf(81, 8.0)
+    true = np.array([100.0, 300.0])
+    light = np.zeros((2, 141, 141))
+    light[0, 30:111, 26:107] = true[0] * psf  # centre (66, 70)
+    light[1, 30:111, 35:116] = true[1] * psf  # centre (75, 70)
+    image = light.sum(axis=0).astype(np.float32)
+    segmap = np.where(image > 0.05, 1 + np.argmax(light, axis=0), 0).astype(np.int32)
+    weight = np.full(image.shape, 1e6, np.float32)
+
+    def run(**option: bool) -> tuple[Table, np.ndarray]:
+        config = FitConfig(fit_astrometry_niter=0, **option)
+        config.phot.units = "pix"
+        config.phot.aperture_diam = 7.0
+        config.phot.totcor_col = "totcor"
+        pipe = pipeline.Pipeline(
+            [image, image], segmap, weights=[weight, weight],
+            catalog=Table({"id": [1, 2], "x": [66.0, 75.0], "y": [70.0, 70.0], "totcor": [1.5, 1.5]}),
+            psfs=[psf, psf], kernels=[None, None], config=config,
+        )
+        pipe.run()
+        return pipe.table, np.array([t.ee_tmpl for t in pipe.templates_extended.templates])
+
+    off, ee_tmpl = run()
+    on, ee_on = run(psf_wings_norm_after_zeroing=True)
+
+    assert off["flux_1_total"].sum() > 1.01 * true.sum()
+    assert on["flux_1_total"].sum() == pytest.approx(true.sum(), rel=0.002)
+    np.testing.assert_allclose(ee_on, 1.0, rtol=1e-5)
+    assert np.all(ee_tmpl < 0.995)
+    for col in ("flux_1_total", "err_1_total"):
+        np.testing.assert_allclose(on[col], off[col] * ee_tmpl, rtol=1e-5)
+    assert np.all(np.isfinite(off["ap_flux_est3_1"]))
+    np.testing.assert_allclose(on["ap_flux_est3_1"], off["ap_flux_est3_1"], rtol=1e-5)
+
+
+@pytest.mark.parametrize("shape", [(40, 40), (31, 56)])
+def test_cubic_resample_equals_scipy(shape):
+    """Rows, then columns: the values of ``map_coordinates``, edges included."""
+    from scipy.ndimage import map_coordinates
+
+    rng = np.random.default_rng(5)
+    arr = rng.normal(size=shape)
+    y, x = np.arange(-3, 45) + 0.37, np.arange(-2, 60) - 0.81  # past the edges on all sides
+    want = map_coordinates(arr, np.meshgrid(y, x, indexing="ij"), order=3, mode="constant")
+    got = schemes.cubic_resample(arr, y, x)
+    assert np.array_equal(got == 0, want == 0)
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-14)

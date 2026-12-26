@@ -104,11 +104,6 @@ def bin_remap(x: float | tuple[float, float], k: int) -> np.ndarray:
     return (np.array(x, dtype=np.float64) - shift) / k
 
 
-def expand_remap(x: float | tuple[float, float], k: int) -> np.ndarray:
-    shift = (k - 1) / 2.0
-    return (np.array(x, dtype=np.float64) + shift) * k
-
-
 def intersection(
     a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]
 ) -> Tuple[int, int, int, int] | None:
@@ -122,35 +117,31 @@ def intersection(
 
 
 def downsample_psf(psf: np.ndarray, k: int) -> np.ndarray:
-    """Downsample a PSF by an integer factor, preserving the centroid.
+    """Block-sum a PSF or kernel by an integer factor, keeping it centered.
+
+    The center is pixel ``n // 2`` of each axis before and after, the zero lag of
+    :func:`fftconvolve`.
 
     Parameters
     ----------
     psf : np.ndarray
-        Input PSF array centred at ``(shape-1)/2``.
+        Input array centered on pixel ``shape // 2``.
     k : int
         Integer binning factor.
 
     Returns
     -------
     np.ndarray
-        Downsampled and re-centered PSF array.
+        Block sums, of shape ``shape // k``, centered on pixel ``shape // k // 2``.
     """
     if k == 1:
         return psf
 
-    # only downsample if k a multiple of 2 and
-    # correct for drift of center from odd to even size
-    if (k % 2 == 0) and (psf.shape[0] % 2 == 1):
-        shift_hi = (k - 1) / 2.0
-        psf = shift(
-            psf,
-            #            shift=(-shift_hi, -shift_hi), # @@@ check direction
-            shift=(shift_hi, shift_hi),  # @@@ check direction
-            order=3,
-            mode="constant",
-            cval=0.0,
-        )
+    # Move pixel n // 2 onto the center of block (n // k) // 2; half a pixel for even k,
+    # a whole number of pixels for odd k.
+    offset = [n // k // 2 * k + (k - 1) / 2.0 - n // 2 for n in psf.shape]
+    if any(offset):
+        psf = shift(psf, shift=offset, order=3, mode="constant", cval=0.0)
     return block_reduce(psf, k, func=np.sum)
 
 

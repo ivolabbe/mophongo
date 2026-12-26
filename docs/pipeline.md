@@ -62,10 +62,11 @@ fit.
      `FitConfig.psf_wings_snrlo`, reaching a pure PSF profile at zero
      signal-to-noise. The composite is normalized over the whole stamp
      *before* pixels owned by a neighbouring segment are zeroed
-     (`FitConfig.extend_wings_background_only`), so wing flux landing on a
-     neighbour is dropped rather than counted twice; such a template
-     deliberately sums to slightly less than one, and the neighbour's own
-     template fits that light.
+     (`FitConfig.extend_wings_background_only`), so the template of a blended
+     source sums to less than one. The wing light it drops is counted in the
+     fitted flux of both sources: {doc}`templates`, *Normalization order*,
+     gives the size of this bias. `FitConfig.psf_wings_norm_after_zeroing`
+     normalizes after the zeroing instead and counts that light once.
    - `"none"`: segment-masked detection data only, left truncated at the
      segment boundary.
    - `"psf_convolution"` (deprecated alias `"psf"`): `"none"` followed by
@@ -299,6 +300,10 @@ Required fields:
 - `sci_lo` (*str*): low-resolution science mosaic to fit.
 - `wht_lo` (*str*): low-resolution noise map: an inverse variance, or a
   1-sigma rms map with `wht_lo_kind = "rms"`.
+
+  `segmap` and `wht_hi` must have the shape of `sci_hi`, `wht_lo` that of
+  `sci_lo`: the load stops with the name of the file otherwise, and warns when
+  the header of the map places its corners more than half a pixel away.
 - `csv_hi`, `csv_lo` (*str*): per-frame WCS csv of the hi-res and lo-res
   mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and
@@ -341,6 +346,12 @@ Optional fields:
   passed to {func}`mophongo.catalog.get_bg_and_ivar`, which calibrates the
   weights on the scatter around that background. The background itself is
   subtracted only with `"fit_sky": false`.
+- `bg_mask_passes` (*int*, default `0`): how often the source mask of that
+  background is made again on the low-resolution image minus the background
+  (3 is enough). The one mask of `0` takes the high end of a sky gradient for
+  sources and leaves that sky in. Use it for a mosaic with a gradient or
+  diffuse light, such as Abell 2744; where the sky is flat it can take a
+  little too much (UDS F770W, see {doc}`catalog`).
 - `footprint_filter` (*bool*, default `True`): keep only catalog sources
   where `wht_lo > 0`.
 - `trial` (*dict | None*, default `None`): trial patch for fast
@@ -373,9 +384,10 @@ Optional fields:
   the repair's halo model; empty derives
   `{prefix}_{det}_{filt}_MJD\d+_FOV30_GRID1_OS4` from `psf.pattern_hi`.
 - `repair_reuse` (*bool*, default `True`): reuse a previous repair from
-  the cache file when its recorded inputs (`sci_hi`/`wht_hi` paths and
-  modification times, patterns, `repair_kwargs`) match; the PSF fit is then
-  skipped.
+  the cache file when its recorded inputs (paths and modification times of
+  `sci_hi`, `wht_hi`, `segmap` and `catalog`, the patterns, `repair_kwargs`,
+  the trial patch) and the version of the repair code match; the PSF fit is
+  then skipped. A cache without one of these records counts as stale.
 - `repair_cache_path` (*str | None*, default `".."`): the repair cache.
   Relative paths resolve against `out_dir`, and a directory gets
   `repair_cache.fits` appended, so the default is
@@ -442,8 +454,17 @@ their defaults.
   {func}`mophongo.psf_factory.dates_from_csv`).
 - `blur_fwhm` (*float | str | None*, default `"default"`): extra Gaussian
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
-  per-filter value keyed by `filter_lo`; a number applies that value; `None`
-  applies no broadening.
+  per-filter value keyed by `filter_lo`; a band without a value (F1130W,
+  F2550W, every non-MIRI band) gets no broadening and a warning in the log. A
+  number applies that value; `None` applies no broadening.
+- `pixfrac_hi`, `pixfrac_lo` (*float | None*, default `None`): drizzle pixfrac
+  of the mosaics. The model PSFs are drizzled with it, so a wrong value changes
+  every flux (F560W: 1.0 in place of 0.75, at the same `blur_fwhm`, raises point
+  sources by 2%). `None`
+  reads the `PIXFRAC` card of `sci_hi` and `sci_lo`; a value here goes before
+  the card, with a warning when they differ. With neither, the run stops.
+- `driz_kernel_hi`, `driz_kernel_lo` (*str | None*, default `None`): the drizzle
+  kernel of the mosaics, in the same way (`KERNEL` card).
 
 ### PSFs from image files (any facility)
 
@@ -463,7 +484,13 @@ drizzled ePSFs.
 - The stamp's scale comes from its `PIXSCALE` card (arcsec), else its
   celestial WCS, else it is taken to be the mosaic's. A stamp on another
   scale is resampled (cubic, about its center) and keeps its sum, which is
-  the throughput; `psf.size` crops it.
+  the throughput; `psf.size` crops it. The center is pixel `(n - 1) / 2`,
+  counted from 0. Give an odd side, with the PSF on the middle pixel. An
+  even side has its center between the four middle pixels: the stamp is
+  resampled by half a pixel onto an odd one, with a warning.
+- A file on finer pixels than the target grid is summed over the target
+  pixels, as binning the image does; its values are taken to be integrated
+  over the file's own pixels.
 - The hi-res PSF goes onto the hi-res grid. The lo-res PSF goes onto the
   lo-res grid, unless its file is sampled finer than the lo-res pixel: then
   it goes onto the hi-res grid. Give the lo-res PSF that way, integrated over
@@ -664,9 +691,10 @@ to a run that was fitted without them:
 ```
 
 The step needs the run's output directory as the fit left it
-(`<name>_fit_table.fits`, `<name>_residual.fits`, and `<name>_stamps.h5` or
-`<name>_templates.fits` with the kernel map) and the inputs the config names,
-since the mosaics, segmentation map and catalog are read again.
+(`<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` or
+`<name>_templates.fits`, and the PSF and kernel maps) and the inputs the config
+names, since the mosaics, segmentation map and catalog are read again. The PSF
+and kernel maps are not changed; a missing or wrong one stops the step.
 
 What it writes:
 
@@ -674,9 +702,19 @@ What it writes:
   `cor`, `ee_psf_lo` and `totcor_cat` ({doc}`outputs`). A column the new
   settings no longer produce is reset, so no value of an earlier pass is left
   behind.
+- The column named by `phot.aperture_catalog` is taken from the current
+  catalog, as `totcor_cat` is, since the correction belongs to that aperture. A
+  warning says for how many sources it differs from the fit's. A catalog without
+  that column leaves the apertures of the fit, also with a warning.
 - The columns the fit produced are not touched: `flux`, `err`, `err_pred`, the
   `_total` columns, and the scene and astrometry columns. The `SCENES`
   extension is carried over.
+- A fitted source that the catalog of the pass lacks (another trial patch,
+  footprint or catalog than the fit's) gets no `ap_flux_cat` and
+  `ap_flux_est3`. Its raw aperture flux is measured in the catalog aperture
+  that the fit table holds, or in the encircled-energy aperture when the table
+  holds none. Its `ap_err` stays unset where the pass has no weight, as outside
+  a trial patch. A warning counts these sources and names up to ten ids.
 - Tables are versioned and never overwritten. `<name>_fit_table.fits` is
   always the current one. The table a pass replaces is archived beside it as
   `<name>_fit_table.v<N>.fits`: `v1` is the table the fit wrote, `v2` the
@@ -692,8 +730,18 @@ What it writes:
 
 - Each table says what it is in its header: `TABVER` is its version number,
   and `PHOTVER` and `PHOTCFG` are the code version and the `fit.phot` settings
-  its aperture columns were written with. The config copy in the output
-  directory still describes the fit.
+  its aperture columns were written with. `PHOTWHT`, `PHOTWKND`, `PHOTCAT` and
+  `PHOTTRIA` name the weight map, its kind, the catalog and the trial patch
+  the pass read. The config copy in the output directory still describes the
+  fit.
+- The config of the pass is compared with that copy, by file name. Each of
+  `trial`, `sci_hi`, `sci_lo`, `segmap`, `catalog`, `wht_lo`, `wht_lo_kind`,
+  `fit.fit_sky`, `psf.file_hi` and `psf.file_lo` that differs is logged as a
+  warning that says what it does to the table, and is named in the card
+  `PHOTDIFF` (`none` when all agree). The pass measures the fit's templates and
+  residual, so these should be the fit's: set them as in the copy and redo the
+  pass. A new `catalog` can be meant (a new aperture-to-total); its ids must be
+  those of the fit. A file replaced under the same name is not noticed.
 
 With a stamps file the fitted templates are read back as they were. Without
 one they are rebuilt through the fit's own template path, with the fitted
@@ -776,6 +824,11 @@ Astrometry:
   `is_star` from the shift fit. Off by default: unsaturated stars are good
   astrometric anchors, and saturated ones are already isolated into their
   own scenes.
+- `astrom_saturated_shift` (*bool*, default `True`): fit one rigid shift
+  to each scene of saturated templates, every fragment an anchor. `False`
+  solves those scenes flux-only with no anchors (`flag_astrom` `-1`): a
+  saturated group is often a bright galaxy shredded into blended fragments,
+  whose rigid shift often did not converge in the Abell 2744 run4 fits.
 - `astrom_model` (*str*, default `"poly"`): spatial shift model,
   `"poly"` or `"gp"`; any other value raises. Read only by the non-joint
   astrometry step; the joint path (the default) always uses the polynomial
@@ -785,6 +838,23 @@ Astrometry:
 - `astrom_kwargs` (*dict*, default
   `{"poly": {"order": 0}, "gp": {"length_scale": 400}}`): per-model
   parameters.
+- `astrom_field_check` (*bool*, default `False`): after all scenes of a band
+  are solved, re-solve every scene whose shift went wild, and every scene
+  with no anchor, at the shift field of its trusted neighbors, flux-only,
+  and flag it `flag_astrom` `2` ({doc}`fitting`, "Post-run field check").
+  Off by default. Shifts below are in fit-grid pixels.
+- `astrom_field_min_anchors` (*int*, default `5`): anchors a converged scene
+  needs to be trusted by the field check.
+- `astrom_field_radius_arcmin` (*float*, default `1.0`): the field at a scene
+  is the median shift of the trusted scenes within this radius.
+- `astrom_field_nsigma` (*float*, default `5.0`): a scene is wild beyond
+  this many sigma of the trusted scenes' scatter about the field ...
+- `astrom_field_floor_px` (*float*, default `1.0`): ... and never closer
+  than this.
+- `astrom_field_min_trusted` (*int*, default `10`): fewer trusted scenes in
+  the band: no field, the reference is zero shift.
+- `astrom_field_abs_px` (*float*, default `3.0`): without a field, a scene is
+  wild beyond this shift.
 
 Apertures: all of these live in the `phot` block of `fit`, e.g.
 `"fit": {"phot": {"aperture_diam": 0.7}}`, and are read as
@@ -806,6 +876,12 @@ Apertures: all of these live in the `phot` block of `fit`, e.g.
   diameters, or `None`.
 - `units` (*str*, default `"arcsec"`): units of the aperture settings
   above, `"arcsec"` or `"pix"`.
+- `aperture_neighbor_scaling` (*bool*, default `False`): scale the template's
+  sum in the catalog aperture up for the area that other segments cover, as
+  aperpy (sep) scales the catalog's aperture flux. The `ap_flux_est3` colors of
+  blended sources then agree with the catalog's bands, and their totals take
+  over the catalog's own excess. Only for catalogs measured that way (MINERVA,
+  UNCOVER v5.5). See `docs/TOTAL_CORRECTIONS.md`, section 6.
 - `totcor_col` (*str | None*, default `None`): name of the input catalog's
   aperture-to-total column (`tot_cor` in the UNCOVER and MINERVA SUPER
   catalogs). Read as given into `totcor_cat`; no Kron column is needed.
@@ -838,9 +914,10 @@ Templates:
   `"psf"` and `"psf_model"` only; the build-time schemes ignore it.
 - `extend_wings_background_only` (*bool*, default `True`): wing completion
   keeps only pixels that no other segment owns, so blended neighbours keep
-  their own pixels and the wing flux that falls on them is fitted once, by
-  their own template. `False` keeps every filled pixel. Used by
-  `"psf_wings"` and `"psf"`.
+  their own pixels. With `"psf_wings"` the wing flux that falls on them is
+  then counted in both fitted fluxes ({doc}`templates`, *Normalization
+  order*). `False` keeps every filled pixel. Used by `"psf_wings"` and
+  `"psf"`.
 
 Template build scheme (see the flow above; the per-scheme knobs are ignored
 by the other schemes):
@@ -859,6 +936,13 @@ by the other schemes):
   available; `None` measures it from the detection image itself. A run with
   neither a weight map nor a positive measured value raises rather than
   evaluating the faint limit against zero noise.
+- `psf_wings_norm_after_zeroing` (*bool*, default `False`): normalize a
+  `"psf_wings"` template after the pixels of neighbouring segments are zeroed,
+  not before. The wing light on a neighbour's segment is then counted once.
+  `flux_<i>_total` becomes the default one times the default's `ee_tmpl`;
+  `ap_flux_est3_<i>` does not change. Sizes are in {doc}`templates`,
+  *Normalization order*. Set it before the fit, not for a photometry pass only.
+  No effect with `extend_wings_background_only=False`.
 - `wren_ee_fraction` (*float*, default `0.95`): encircled-energy fraction
   setting the support cap of a `"wren"` template.
 - `wren_fit_snrlo_psf` (*float*, default `10.0`): core-weight onset of
@@ -907,8 +991,12 @@ Scenes:
   the maker of the mosaic, leaves every flux too low by the same amount (2 to
   3 uJy in unWISE W1 and W2, 0.27 uJy in IRAC1, 0.003 uJy in MIRI F770W).
   Blocks of 8 x 8 native pixels whose residual is off by more than 4 sigma are
-  left out (halos of bright stars, sources without a template). Levels and
-  errors per scene, in image units per native pixel, are in the scene catalog
+  left out (halos of bright stars, sources without a template). So are the blocks
+  outside the convex hull of the templates and those next to them, where sources
+  have no template (the margin of a trial patch). If the templates enclose no
+  block center (a few sources close together, a narrow strip), all blocks are
+  used, with a warning: light of sources around them then counts as sky.
+  Levels and errors per scene, in image units per native pixel, are in the scene catalog
   (`sky`, `sky_err`), the map in `<name>_sky.fits`. A finished fit without
   that file is restored with the background map.
 
@@ -933,15 +1021,17 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
   `psf_key_2`); nothing is drizzled again.
 
 Each cached map carries provenance columns recording what produced it. PSF
-maps record the STDPSF `pattern`, `psf_size`, and `blur_fwhm`; the kernel map
+maps record the STDPSF `pattern`, `psf_size`, `blur_fwhm`, `driz_kernel`,
+`pixfrac` and `center`; the kernel map
 records `kernel_method`, `kernel_reg`, and `psf_size`. On reload,
 `build_psfs` compares the cached provenance against the current config and
-rebuilds when any field disagrees (a map written before provenance existed
-also counts as stale). `build_kernels` reuses a cached map only when its
-recorded method matches the requested one: the matching method changes the
+rebuilds when any field disagrees or is missing (a map from before the field
+was recorded), and then removes the kernel map matched between the old
+ones. `build_kernels` reuses a cached map only when its recorded method and
+`psf_size` match the requested ones: the matching method changes the
 flux scale at the percent level, so a map built another way is rebuilt rather
 than silently reused. Passing `overwrite=True` to either step forces a
-rebuild.
+rebuild. Reading a finished fit rebuilds nothing ({doc}`psf_maps`).
 
 **PSF grid auto-build.** Loading the ePSF grids matches files under `psf.dir`
 against `psf.pattern_hi`/`psf.pattern_lo`. When no file matches and

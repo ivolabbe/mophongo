@@ -281,3 +281,19 @@ def test_raw_flux_is_the_aperture_sum_on_the_image():
     np.testing.assert_allclose(table["ap_flux_obs_1"], direct, rtol=1e-6)
     # the model-subtracted sum removed the partner's model light
     assert np.all(table["ap_flux_obs_1"] > table["ap_flux_1"])
+
+
+def test_weighted_sum_is_photutils_aperture_sum_to_the_last_bit():
+    """The table-free sums of the aperture step against photutils, on and off the edge."""
+    from photutils.aperture import aperture_photometry
+
+    from mophongo.pipeline import _aperture_weights, _weighted_sum
+
+    image = np.random.default_rng(1).normal(size=(41, 37))
+    for data in (image, image.astype("f4"), image.astype(">f4")):
+        for x, y, r in [(18.3, 20.6, 5.1), (18.3, 20.6, 0.4), (1.2, 39.8, 6.0), (18.0, 20.0, 60.0)]:
+            box, frac = _aperture_weights(x, y, r, data.shape)
+            table = aperture_photometry(data, CircularAperture((x, y), r=r), method="exact")
+            assert _weighted_sum(data[box], frac) == table["aperture_sum"][0]
+    box, frac = _aperture_weights(-30.0, 5.0, 4.0, image.shape)  # no overlap
+    assert np.isnan(_weighted_sum(image[box], frac))

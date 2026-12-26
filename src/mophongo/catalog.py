@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Tuple
+from typing import Callable, Tuple
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -67,7 +67,7 @@ from scipy.ndimage import binary_dilation
 import numpy as np
 
 import numpy as np
-from scipy.ndimage import binary_dilation, gaussian_filter, zoom
+from scipy.ndimage import binary_dilation, gaussian_filter
 from astropy.stats import mad_std
 from photutils.segmentation import detect_sources
 from skimage.morphology import disk
@@ -106,28 +106,26 @@ def bg_gaussian_normalized(img, bgmask, sigma=20.0, truncate=3.0):
 
 def expand_to_full(img_binned: np.ndarray, step: int, full_shape: tuple[int, int]) -> np.ndarray:
     """
-    Linearly upsample a coarse image/mask to `full_shape` with bilinear interpolation.
+    Upsample a block-binned image/mask to `full_shape` with bilinear interpolation.
+
+    Coarse sample ``i`` sits at the center of its block, pixel ``i * step + (step - 1) / 2``.
+    Pixels beyond the outermost block centers, also those of an incomplete last block, get
+    the value of the nearest block.
 
     Parameters
     ----------
     img_binned : (Hc, Wc) coarse array (float or bool)
-    step       : nominal binning factor (unused in math, kept for API symmetry)
+    step       : binning factor
     full_shape : (H, W) target shape
 
     Returns
     -------
     (H, W) float32 interpolated array in [0, 1] if input was a mask.
     """
-    Hc, Wc = img_binned.shape
-    H, W = full_shape
-    zy = H / float(Hc)
-    zx = W / float(Wc)
-    out = zoom(img_binned.astype(np.float32), (zy, zx), order=1, mode="nearest", prefilter=False)
-    # Ensure exact shape
-    out = out[:H, :W]
-    if out.shape[0] < H or out.shape[1] < W:
-        out = np.pad(out, ((0, H - out.shape[0]), (0, W - out.shape[1])), mode="edge")
-    return out.astype(np.float32)
+    return ndi.affine_transform(
+        img_binned.astype(np.float32), (1.0 / step,) * 2, offset=0.5 / step - 0.5,
+        output_shape=tuple(full_shape), order=1, mode="nearest", prefilter=False,
+    )
 
 
 #: Minimum fraction of valid coarse blocks that must survive the source mask
@@ -257,6 +255,7 @@ def get_bg_and_ivar(
     dilate: int = 3,
     label: str = "",
     need_bg: bool = True,
+    mask_passes: int = 0,
 ):
     """
     Fit a smooth background on the coarse grid (mask-aware), subtract it,
@@ -289,6 +288,11 @@ def get_bg_and_ivar(
         the calibrated weights are wanted: on a mosaic-sized input the
         background alone is another 3.5 GB, and its median is logged here
         anyway. ``bg_img`` is then ``None``.
+    mask_passes
+        How often the source mask is made again on the image minus the
+        background, to release sky that the first mask took for a source.
+        The first mask is cut against one median of the whole image, so it
+        covers the high end of a sky gradient. 0 keeps that one mask.
 
     Returns
     -------
@@ -377,6 +381,23 @@ def get_bg_and_ivar(
     #    convert sigma to coarse pixels
     bg_sigma_bin = max(float(step), 8.0)
     bg_img_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=bg_sigma_bin, truncate=3.0)
+
+    # 5b) make the mask again on the image minus that background, which releases
+    #     the high end of a gradient. A later mask can only release blocks of the
+    #     first one: a mask free to grow swallowed the crowded core of Abell 2744,
+    #     where the background is then extrapolated from over-subtracted holes.
+    first_bgmask = bgmask
+    for _ in range(mask_passes if np.any(pos) else 0):
+        det_pass = np.zeros_like(det)
+        det_pass[pos] = (s_bin - bg_img_bin)[pos] * np.sqrt(w_bin[pos], dtype=np.float32)
+        det_pass -= np.median(det_pass[pos])
+        sigma_pass = np.median(np.abs(det_pass[pos])) * np.float32(1.4826)
+        source = coarse_source_mask(
+            det_pass, sigma_pass, detect_thresh=detect_thresh, faint_thresh=faint_thresh,
+            dilate=dilate, min_npixels_bright=min_npixels_bright, min_npixels_faint=min_npixels_faint,
+        )
+        bgmask = first_bgmask | (pos & ~source)
+        bg_img_bin = bg_gaussian_normalized(s_bin, bgmask, sigma=bg_sigma_bin, truncate=3.0)
 
     # 6) subtract bg and re-measure σ on bg pixels
     s_bin_bsub = s_bin - bg_img_bin
@@ -1819,7 +1840,7 @@ def flag_saturated_segments(
     fit_table: Table,
     *,
     sci: np.ndarray,
-    psf_stamp: np.ndarray,
+    psf_stamp: np.ndarray | Callable[[float, float], np.ndarray],
     filter_name: str = "TMPL",
     flux_frac: float = 0.3,
     min_snr: float = 5.0,
@@ -1871,7 +1892,9 @@ def flag_saturated_segments(
     psf_stamp
         Sum-normalised PSF stamp at the segmap pixel scale. Its size
         limits how far from the star segments can be flagged; segments
-        entirely outside the stamp window are never flagged.
+        entirely outside the stamp window are never flagged. Or a function
+        that returns the stamp for a star at pixel ``(x, y)``: the PSF, and
+        the position angle of its spikes, differ between pointings.
     filter_name
         Suffix for the flag column name. Default ``"TMPL"`` →
         ``FLAG_SATURATED_TMPL``: the repair runs on the template
@@ -1934,7 +1957,6 @@ def flag_saturated_segments(
     catalog = catalog.copy()
     segmap = np.array(segmap, copy=True)
     H, W = segmap.shape
-    sh, sw = psf_stamp.shape
 
     flag_col = f"FLAG_SATURATED_{filter_name.upper()}"
     if flag_col not in catalog.colnames:
@@ -1971,6 +1993,8 @@ def flag_saturated_segments(
             xc += float(row["shift_x"])
             yc += float(row["shift_y"])
 
+        stamp = psf_stamp(xc, yc) if callable(psf_stamp) else psf_stamp
+        sh, sw = stamp.shape
         # Stamp window on the image grid, clipped to the bounds.
         y0 = int(round(yc)) - sh // 2
         x0 = int(round(xc)) - sw // 2
@@ -1980,7 +2004,7 @@ def flag_saturated_segments(
             continue
         star_windows[fit_id] = (iy0, iy1, ix0, ix1)
         star_centres[fit_id] = (yc, xc)
-        model = amp * psf_stamp[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        model = amp * stamp[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
         seg_cut = segmap[iy0:iy1, ix0:ix1]
         sci_cut = np.asarray(sci[iy0:iy1, ix0:ix1], dtype=np.float64)
 

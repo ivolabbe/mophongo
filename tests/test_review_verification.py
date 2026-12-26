@@ -198,7 +198,10 @@ def crossed_psf_maps(tmp_path_factory):
         {"T1": box(RA0 - _S, DEC0 - _S, RA0 + _S, DEC0), "T2": box(RA0 - _S, DEC0, RA0 + _S, DEC0 + _S)},
         lambda ra, dec: 3.0 if dec < DEC0 else 4.0,
     )
-    mock = SimpleNamespace(blur_filter_psf=lambda name, psf, pscale=None: psf)
+    mock = SimpleNamespace(
+        blur_filter_psf=lambda name, psf, pscale=None: psf,
+        _patterns={"f444w": ver.DEFAULT_F444W_PATTERN, "f770w": ver.DEFAULT_F770W_PATTERN},
+    )
     paths = {"f444w": {"pscale": 0.04}, "f770w": {"pscale": 0.08}}
     return ver.build_wiener_psf_maps(
         mock, paths, {"f444w": src, "f770w": tgt}, out, psf_dir=out,
@@ -227,6 +230,33 @@ def test_wiener_psf_maps_carry_the_grid_pixel_scale(crossed_psf_maps):
     so, or an encircled-energy aperture falls back to 1.5 x FWHM."""
     maps = crossed_psf_maps
     assert [maps.source_map.pscale, maps.target_map.pscale, maps.kernel_map.pscale] == [0.04, 0.04, 0.04]
+
+
+@pytest.mark.parametrize("loaded_by_the_mock", [True, False])
+def test_wiener_psf_maps_use_the_patterns_the_mock_painted_with(tmp_path, loaded_by_the_mock):
+    """SIM-06: another target filter must not get the F770W PSF. A mock whose
+    ePSF grids the caller loaded has no record of them, only its own naming."""
+    seen: dict[str, set] = {"f444w": set(), "f1280w": set()}
+    foot = {"A": box(RA0 - _S, DEC0 - _S, RA0 + _S, DEC0 + _S)}
+
+    def fake(filt: str, sigma: float) -> _FakeDPSF:
+        dpsf = _FakeDPSF(foot, lambda ra, dec: sigma)
+        dpsf.epsf_obj = SimpleNamespace(
+            load_jwst_stdpsf=lambda filter_pattern=None, **kw: seen[filt].add(filter_pattern))
+        dpsf.get_psf = lambda ra, dec, filter=None, **kw: (seen[filt].add(filter), _gauss(41, sigma))[1]
+        return dpsf
+
+    patterns = {"f444w": "NRC_F444W_mine", "f1280w": "MIRI_F1280W_mine"}
+    mock = SimpleNamespace(
+        blur_filter_psf=lambda name, psf, pscale=None: psf,
+        _patterns=patterns if loaded_by_the_mock else {}, _stpsf_pattern_for=patterns.get,
+    )
+    ver.build_wiener_psf_maps(
+        mock, {"f444w": {"pscale": 0.04}, "f1280w": {"pscale": 0.08}},
+        {"f444w": fake("f444w", 1.5), "f1280w": fake("f1280w", 3.0)}, tmp_path, psf_dir=tmp_path,
+        target_filter="f1280w", reg_grid=[1e-4], psf_size_arcsec=1.64,
+    )
+    assert seen == {filt: {pattern} for filt, pattern in patterns.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +352,8 @@ def _scenario_pair(
     truth["snr_f770w"] = flux / (sig_lo * np.sqrt(4 * np.pi) * (p_lo40 / 2))
     truth["source_sigma_pix"] = size
     truth["is_point_source"] = size < 0.1
+    d32 = 0.32 / 0.04  # flux inside the 0.32" aperture of a circular Gaussian
+    truth["flux_aper_D032_f444w"] = flux * (1 - np.exp(-0.5 * (d32 / 2 / np.hypot(size, p_hi)) ** 2))
     truth["valid_f444w"] = True
     truth["valid_f770w"] = True
 
@@ -353,6 +385,39 @@ def test_resid_std_over_noise_ignores_pixels_without_coverage(tmp_path):
     direct = float(np.nanstd(res.residual_native[covered] * np.sqrt(ivar[covered])))
     assert 0.95 < direct < 1.05  # the fit is noise-limited on the covered pixels
     assert res.summary["resid_std_over_noise"] == pytest.approx(direct, rel=1e-6)
+
+
+def test_scenario_judges_each_band_by_its_own_true_flux(tmp_path):
+    """SIM-03: with F444W painted at 0.05 of the F770W flux, the F444W self-fit
+    must be compared with the F444W truth."""
+    paths, truth, psf_maps = _scenario_pair(tmp_path)
+    ratio = 0.05
+    for name, scale in (("sci", ratio), ("wht", ratio**-2)):  # same S/N, 20 x fainter
+        path = paths["f444w"]["fits"].with_name(f"mock_f444w_{name}.fits")
+        data, hdr = fits.getdata(path, header=True)
+        fits.writeto(path, data * scale, hdr, overwrite=True)
+    truth["flux_f444w"] = ratio * truth["flux_f770w"]
+    res = ver.run_pipeline_extension_scenario(
+        "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=truth, psf_maps=psf_maps,
+        source_diagnostic_count=0, full_diagnostic_highres_size=None, scene_diagnostic_count=0,
+    )
+    assert res.summary["med_hi"] == pytest.approx(1.0, abs=0.02)
+    assert res.summary["med_lo"] == pytest.approx(1.0, abs=0.02)
+    np.testing.assert_allclose(res.source_table["flux_true_1"], ratio * res.source_table["flux_true"])
+
+
+def test_scenario_reports_the_published_estimator(tmp_path):
+    """SIM-04: the MINERVA and UNCOVER catalogs publish ap_flux_est3; the
+    scenario must compute it and judge it against the truth."""
+    paths, truth, psf_maps = _scenario_pair(tmp_path)
+    res = ver.run_pipeline_extension_scenario(
+        "psf_wings", out_dir=tmp_path, paths=paths, noise_info={}, truth=truth, psf_maps=psf_maps,
+        source_diagnostic_count=0, full_diagnostic_highres_size=None, scene_diagnostic_count=0,
+        fit_overrides={"phot": {"aperture_diam": 0.7}},
+    )
+    assert np.isfinite(res.table["ap_flux_est3_2"]).all()
+    assert np.isfinite(res.source_table["pull_2_est3"]).all()
+    assert res.summary["med_lo_est3"] == pytest.approx(1.0, abs=0.02)
 
 
 # ---------------------------------------------------------------------------
@@ -476,3 +541,32 @@ def test_aperture_truth_is_centered_on_the_painted_source(monkeypatch, tmp_path)
     for diam, col in ((0.32, "flux_aper_D032_f770w"), (0.7, "flux_aper_D070_f770w")):
         exact = CircularAperture(xy, r=0.5 * diam / pscale).do_photometry(painted, method="exact")[0]
         np.testing.assert_allclose(np.asarray(truth[col], dtype=float), exact, rtol=5e-3)
+
+
+def test_sources_on_pixel_centers_are_painted_at_their_position(monkeypatch, tmp_path):
+    """SIM-02: the stamp of a source on a pixel center goes to the origin of
+    the cutout it was drizzled on. That origin is ``ceil`` of an integer there,
+    so a second conversion of the position could put it one pixel away."""
+
+    def fake(self, filter_name, dpsf, positions, *, filter_pattern=None, size=None, verbose=False):
+        stamps = []
+        for ra, dec in positions:  # what DrizzlePSF.get_psf_radec does, with a Gaussian PSF
+            cutout = dpsf.get_driz_cutout(ra, dec, size=12, cutout_data=np.zeros((256, 256), "u1"))
+            stamps.append(_gauss(12, 1.0, *cutout.wcs.world_to_pixel_values(ra, dec)))
+        return np.stack(stamps)
+
+    p = mm.Pointing(RA0, DEC0, 0.0)
+    mock = _miri_mock(tmp_path, {"f770w": [p, p]}, noise_seed=42)
+    paths = mock.write()
+    mock.inject_noise_all(paths)
+    monkeypatch.setattr(mm.MockMosaic, "get_filter_psf_radec", fake)
+    xy = np.stack(np.meshgrid(np.arange(40, 216, 14), np.arange(40, 216, 14)), -1).reshape(-1, 2)
+    truth = _inject(mock, paths, xy.astype(float), ref_filter="f770w")
+    valid = np.asarray(truth["valid_f770w"])
+    assert valid.sum() > 100
+    painted = fits.getdata(paths["f770w"]["truth_fits"])
+    peak_is_on_the_source = [
+        np.unravel_index(np.argmax(painted[y - 3:y + 4, x - 3:x + 4]), (7, 7)) == (3, 3)
+        for x, y in xy[valid]
+    ]
+    assert np.mean(peak_is_on_the_source) == 1.0

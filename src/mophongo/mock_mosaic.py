@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 import pysiaf
+import shapely
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -919,7 +920,8 @@ class MockMosaic:
         mwcs = info["wcs"]
         texp = np.zeros((ny, nx), dtype=np.float32)
         per_frame = self._exptime_for(filter_name)
-        for poly in dpsf.footprint.values():
+        # a MIRI footprint has two parts, the imager and the Lyot field
+        for poly in shapely.get_parts(list(dpsf.footprint.values())):
             ra_c, dec_c = np.asarray(poly.exterior.coords).T
             xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
             rr, cc = sk_polygon(ypix, xpix, shape=(ny, nx))
@@ -1237,7 +1239,7 @@ class MockMosaic:
         # LW and MIRI stpsf grids.
         from scipy.ndimage import gaussian_filter as _gaussian_filter
 
-        def _paste_origin(pos: np.ndarray, size: int) -> np.ndarray:
+        def _paste_origin(dp, ra: np.ndarray, dec: np.ndarray, size: int) -> np.ndarray:
             """Lower-left paste index matching the Cutout2D origin convention.
 
             ``DrizzlePSF.get_psf_radec`` drizzles each stamp onto a
@@ -1247,10 +1249,21 @@ class MockMosaic:
             integer pixel relative to its (RA, Dec); with even stamps the old
             ``round(pos) - size//2`` origin was wrong by 1 pixel whenever the
             sub-pixel phase was <= 0.5.
+
+            The positions come from the same scalar WCS call as in
+            ``get_driz_cutout``. For a source on a pixel center ``pos -
+            size/2`` is an integer, and rounding noise of another
+            sky-to-pixel conversion would move the origin by one pixel.
+
+            Returns:
+                ``(x, y)`` origins, shape ``(n, 2)``.
             """
-            return np.ceil(np.asarray(pos, dtype=float) - size / 2.0).astype(int)
+            pos = np.array([dp.driz_wcs.world_to_pixel_values(float(r), float(d))
+                            for r, d in zip(ra, dec)])
+            return np.ceil(pos - size / 2.0).astype(int)
         psfs: dict[str, np.ndarray] = {}
         inside: dict[str, np.ndarray] = {}
+        origins: dict[str, np.ndarray] = {}
         for filt, dp in dpsfs.items():
             pat = self._patterns.get(filt) or self._stpsf_pattern_for(filt)
             size_filt = (psf_size_arcsec if psf_size_arcsec is not None
@@ -1296,6 +1309,7 @@ class MockMosaic:
                 in_filt[i] = True
             psfs[filt] = out
             inside[filt] = in_filt
+            origins[filt] = _paste_origin(dp, ra_f, dec_f, sz)
 
         # 3) Reference-filter flux from target SNR via wht (= actual
         # per-pixel inverse variance, including drizzle and pixel-scale
@@ -1304,7 +1318,6 @@ class MockMosaic:
         wht_ref = fits.getdata(ref_info["fits"].with_name(
             ref_info["fits"].name.replace("_sci", "_wht")))
         ny, nx = wht_ref.shape
-        xr, yr = _filter_xy(ref_filter)
 
         target_snr = np.exp(rng.uniform(np.log(_snr[0]), np.log(_snr[1]), size=n))
         fluxes = np.zeros(n, dtype=np.float32)
@@ -1312,8 +1325,7 @@ class MockMosaic:
         sz_ref = psfs[ref_filter].shape[1]
         # The stamp WCS was built for the requested sky position; paste it at
         # the Cutout2D origin without recentering.
-        xr0 = _paste_origin(xr, sz_ref)
-        yr0 = _paste_origin(yr, sz_ref)
+        xr0, yr0 = origins[ref_filter].T
         for i in range(n):
             if not inside[ref_filter][i]:
                 continue
@@ -1339,8 +1351,7 @@ class MockMosaic:
             sci = fits.getdata(paths[filt]["fits"]).astype(np.float32)
             truth_img = np.zeros_like(sci, dtype=np.float32)
             sz = psfs[filt].shape[1]
-            xi0 = _paste_origin(xi, sz)
-            yi0 = _paste_origin(yi, sz)
+            xi0, yi0 = origins[filt].T
             ny_f, nx_f = sci.shape
             model_records: list[dict] = []
             for i in range(n):
@@ -1395,8 +1406,7 @@ class MockMosaic:
             pscale = paths[filt]["pscale"]
             # the source sits at its own position inside the stamp, which is
             # pasted at the Cutout2D origin, not at the stamp center
-            sz = psfs[filt].shape[1]
-            centers = np.column_stack([xi - _paste_origin(xi, sz), yi - _paste_origin(yi, sz)])
+            centers = np.column_stack([xi, yi]) - origins[filt]
             fracs = _aper_fractions(psfs[filt], pscale, _apr, valid[filt], centers)
             for k, D in enumerate(_apr):
                 col = f"flux_aper_D{int(D * 100):03d}_{filt}"
@@ -1552,9 +1562,10 @@ class MockMosaic:
         frame_ids = sorted({str(k[0]) for k in polys})
         colors = {fid: cmap(i % 10) for i, fid in enumerate(frame_ids)}
         for key, poly in polys.items():
-            ra_c, dec_c = np.asarray(poly.exterior.coords).T
-            xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
-            ax.plot(xpix, ypix, color=colors[str(key[0])], lw=1.2, alpha=0.85)
+            for part in shapely.get_parts(poly):
+                ra_c, dec_c = np.asarray(part.exterior.coords).T
+                xpix, ypix = mwcs.wcs_world2pix(ra_c, dec_c, 0)
+                ax.plot(xpix, ypix, color=colors[str(key[0])], lw=1.2, alpha=0.85)
 
         n_src = 0
         if self._truth is not None and f"valid_{filt}" in self._truth.colnames:

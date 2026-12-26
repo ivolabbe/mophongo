@@ -16,7 +16,7 @@ from mophongo.fit import FitConfig
 from mophongo.psf import PSF
 from mophongo.scene_fitter import build_normal
 from mophongo.templates import Templates
-from test_image_psf import _mock
+from test_image_psf import _mock, _wcs
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 SHAPE = (400, 400)
@@ -68,6 +68,80 @@ def test_free_sky_removes_the_constant_flux_offset() -> None:
     assert abs(np.median(on[inner])) < 0.5
     level = np.array([s.sky for s in pipe.scenes])
     assert len(level) > 2 and np.median(np.abs(level - SKY)) < 0.15 * abs(SKY)
+
+
+@pytest.mark.parametrize("sources_outside, sky", [(False, SKY), (True, 8 * SKY)])
+def test_margin_without_templates_does_not_move_the_sky(sources_outside: bool, sky: float) -> None:
+    """A trial patch: templates inside a circle only, in a frame that goes on, with or without sources."""
+    hi, lo, cat, flux, seg = _field()
+    r = np.hypot(cat["x"] - 200, cat["y"] - 200)
+    yy, xx = np.mgrid[: SHAPE[0], : SHAPE[1]]
+    if not sources_outside:
+        for px, py, f in zip(cat["x"][r >= 140], cat["y"][r >= 140], flux[r >= 140]):
+            s2 = (FWHM / 2.3548) ** 2
+            lo -= f * np.exp(-((xx - px) ** 2 + (yy - py) ** 2) / (2 * s2)) / (2 * np.pi * s2)
+    lo += sky - SKY
+    kernel = PSF.gaussian(61, fwhm=float(np.sqrt(FWHM**2 - 9.0))).array
+    table, _res, pipe = pipeline.run(
+        [hi, lo], seg, catalog=cat[r < 140], weights=[np.ones(SHAPE), np.full(SHAPE, NOISE**-2)],
+        kernels=[None, kernel / kernel.sum()],
+        psfs=[PSF.gaussian(61, fwhm=3.0).array, PSF.gaussian(61, fwhm=FWHM).array],
+        config=FitConfig(fit_method="lls", fit_astrometry_niter=0, fit_astrometry_joint=False,
+                         fit_sky=True, scene_minimum_anchors=10, scene_max_size=250),
+    )
+    inner = np.asarray(r[r < 140] < 95)
+    off = (np.asarray(table["flux_1"]) - flux[r < 140])[inner]
+    assert abs(np.median(off)) < 0.8 * np.median(np.asarray(table["err_1"])[inner])
+    assert max(abs(s.sky - sky) for s in pipe.scenes) < 0.15 * abs(SKY)
+
+
+@pytest.mark.parametrize("x, y", [
+    ([205.0, 225.0, 215.0], [205.0, 205.0, 225.0]),  # three close sources in one block
+    (list(np.linspace(40, 360, 12)), list(200 + 4 * np.cos(np.arange(12.0)))),  # a strip 0.6 FWHM wide
+], ids=["three close sources", "strip"])
+def test_templates_that_enclose_no_block_center_still_get_a_sky(
+    x: list[float], y: list[float], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tile with few sources, sky blocks of 50 px (3.6 FWHM, as in WISE): all blocks are used."""
+    yy, xx = np.mgrid[: SHAPE[0], : SHAPE[1]]
+    hi, lo, seg = np.zeros(SHAPE), np.full(SHAPE, SKY), np.zeros(SHAPE, np.int32)
+    for i, (px, py) in enumerate(zip(x, y), start=1):
+        r2 = (xx - px) ** 2 + (yy - py) ** 2
+        for im, s in ((hi, 3.0 / 2.3548), (lo, FWHM / 2.3548)):
+            im += 50 * np.exp(-r2 / (2 * s**2)) / (2 * np.pi * s**2)
+        seg[r2 < 16] = i
+    lo += np.random.default_rng(1).normal(0, NOISE, SHAPE)
+    fit = group_sky.fit_group_sky
+    monkeypatch.setattr(group_sky, "fit_group_sky", lambda *a: fit(*a[:-1], 50))
+    kernel = PSF.gaussian(61, fwhm=float(np.sqrt(FWHM**2 - 9.0))).array
+    with caplog.at_level(logging.WARNING, logger="mophongo.group_sky"):
+        table, _res, pipe = pipeline.run(
+            [hi, lo], seg, catalog=Table({"id": np.arange(1, len(x) + 1), "x": x, "y": y}),
+            weights=[np.ones(SHAPE), np.full(SHAPE, NOISE**-2)], kernels=[None, kernel / kernel.sum()],
+            psfs=[PSF.gaussian(61, fwhm=3.0).array, PSF.gaussian(61, fwhm=FWHM).array],
+            config=FitConfig(fit_method="lls", fit_astrometry_niter=0, fit_astrometry_joint=False, fit_sky=True),
+        )
+    assert max(abs(s.sky - SKY) for s in pipe.scenes) < 0.05 * abs(SKY)
+    assert abs(np.median((np.asarray(table["flux_1"]) - 50) / np.asarray(table["err_1"]))) < 1.5
+    assert "all blocks used" in caplog.text
+
+
+def test_most_templates_in_the_blocks_left_out() -> None:
+    """Templates without data in the blocks that remain do not make the solve singular."""
+    corner = np.array([(dx, dy) for dx in (30, 45, 60) for dy in (30, 45, 60)], float)
+    xy = np.r_[[(200.0, 200.0), (170.0, 230.0)],
+               np.concatenate([np.where([a, b], 400 - corner, corner) for a in (0, 1) for b in (0, 1)])]
+    yy, xx = np.mgrid[: SHAPE[0], : SHAPE[1]]
+    hi, seg = np.zeros(SHAPE), np.zeros(SHAPE, np.int32)
+    for i, (px, py) in enumerate(xy, start=1):
+        r2 = (xx - px) ** 2 + (yy - py) ** 2
+        hi += 50 * np.exp(-r2 / 8)
+        seg[r2 < 25] = i
+    ts = list(Templates.from_image(hi, seg, [tuple(p) for p in xy]))
+    lo, w = hi + SKY + np.random.default_rng(1).normal(0, NOISE, SHAPE), np.full(SHAPE, NOISE**-2)
+    ata, atb, _ = build_normal(ts, lo, w)
+    sky, _ = group_sky.fit_group_sky(ts, np.ones(len(ts), int), lo, w, (ata, atb), 50)
+    assert abs(sky.level[0] - SKY) < 0.05 * abs(SKY)
 
 
 def test_light_without_a_template_is_not_taken_for_sky(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,6 +210,41 @@ def test_config_runs_fit_the_sky_and_restore_it(tmp_path: Path) -> None:
     again = pipeline.Pipeline.from_config(path).rerun_photometry()
     for col in ("ap_flux_obs_1", "ap_flux_1"):
         np.testing.assert_allclose(again.table[col], first.table[col], rtol=1e-4)
+
+
+@pytest.mark.parametrize("fit_sky", [True, False])
+def test_trial_residual_is_image_minus_model_in_the_whole_frame(tmp_path: Path, fit_sky: bool) -> None:
+    """A trial run subtracts in its own box only: nothing outside the box is left out."""
+    path = _mock(tmp_path, n_lo=100)
+    cfg = json.loads(path.read_text())
+    cfg["trial"] = {"center": [float(v) for v in _wcs(100, 0.6).wcs_pix2world(69.9, 47.04, 0)], "radius": 0.31, "margin": 0.0}
+    path.write_text(json.dumps(cfg))
+    pipe = _config_run(path, fit_sky=fit_sky)
+    image, model = pipe.images[1], np.zeros(pipe.images[1].shape, dtype=">f4")
+    for s in pipe.scenes:
+        model[s.bbox[0]: s.bbox[1] + 1, s.bbox[2]: s.bbox[3] + 1] += s.model_image()
+    np.testing.assert_array_equal(pipe.residuals[0], image - model)
+    y0, y1, x0, x1 = pipe._residual_box(pipe.scenes, 6)
+    assert (y1 - y0) * (x1 - x0) < 0.5 * image.size
+    b = 6 * np.array(pipe.trial_box_lo)
+    outside = np.ones(image.shape, bool)
+    outside[b[0]: b[1], b[2]: b[3]] = False
+    assert np.any(model[outside])  # a source at the edge: its template reaches beyond the box
+
+
+def test_the_sky_is_subtracted_once_per_image(tmp_path: Path) -> None:
+    """Photometry passes in the process of the fit, or repeated on one object, see the image of the fit."""
+    path = _mock(tmp_path)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "save_stamps": True}))  # a pass after the fit reads them
+    first = _config_run(path)
+    assert np.abs(first.group_sky.map).max() > 0
+    image, obs = first.images[1].copy(), np.array(first.table["ap_flux_obs_1"])
+    loaded = pipeline.Pipeline.from_config(path)
+    for pipe in (first, loaded, loaded):  # as `mophongo run cfg.json all phot`, then two passes on one object
+        pipe.rerun_photometry()
+        np.testing.assert_array_equal(pipe.images[1], image)
+        np.testing.assert_allclose(pipe.table["ap_flux_obs_1"], obs, rtol=1e-6)
+    np.testing.assert_array_equal(loaded.load_data().load_fit().images[1], image)  # new data: subtracted again
 
 
 def test_fits_without_a_sky_file_keep_the_background_map(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

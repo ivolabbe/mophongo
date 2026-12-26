@@ -50,8 +50,9 @@ mophongo run f770w.json phot              # redo the aperture photometry, no ref
 
 Iterate on `"trial": {"center": [ra, dec], "radius": <arcmin>}`, then `"trial": null` for
 the full field (PSF and kernel caches in `out_dir` are reused). Since 2026-12 the lo-res
-PSFs are drizzled onto the detection grid: in a run directory from older code, `psfs` and
-`kernels` rebuild once (log: "cached PSF maps ... disagree on 'grid'"). Relative paths resolve
+PSFs are drizzled onto the detection grid, and every PSF sits at the center of its stamp: in a
+run directory from older code, `psfs` and `kernels` rebuild once (log: "cached PSF maps ...
+disagree on 'grid'", or 'center'). Relative paths resolve
 against the working directory. MINERVA and UNCOVER configs come from
 `examples/make_minerva_configs.py` (`examples/minerva/<field>_<band>.json`) and
 `examples/make_uncover_configs.py` (`examples/uncovered/a2744_<band>.json`).
@@ -94,7 +95,7 @@ Config runs fit one band, so columns end in `_1`; units are the fitted mosaic's 
 | `flux_1_total`, `err_1_total` | total: amplitude over the stamp's encircled energy `ee_psf_lo_1` |
 | `ap_flux_est3_1`, `ap_err_est3_1` | Estimator 3, a total on the detection catalog's convention; the mMIRI `f_`, `e_` |
 | `aper_1` | aperture diameter actually used, arcsec |
-| `flag_astrom_1` | 0 scene astrometry converged, 1 not converged, -1 no template |
+| `flag_astrom_1` | 0 scene astrometry converged, 1 not converged (fitted at zero shift), -1 no shift fitted or no template, 2 shift taken from the neighboring scenes (`fit.astrom_field_check`, off by default) |
 | `scene_1`, `FLAG_SATURATED_*` | scene id; saturation flags copied from the input catalog |
 
 `ap_flux_est3_1` is NaN unless `fit.phot.totcor_col` or the three Kron columns are set.

@@ -87,7 +87,8 @@ Catalogs built before the repair split each saturated star into many
 spurious sources: an empty core, wedges of PSF wing, and diffraction
 spike fragments. The catalog step identifies those segments by comparing
 fluxes: the best-fit star model from the image repair (`A · PSF`) is
-placed at each star, and a segment is considered saturated when the
+drizzled at each star's own position, so that its spikes have the position
+angle of the exposures there, and a segment is considered saturated when the
 model accounts for more than `--flux-frac` (default 0.3) of the observed
 flux in its pixels *and* the model flux exceeds a noise floor
 (`min_snr x sky_noise x sqrt(n_pix)`, default 5σ — without it every
@@ -152,10 +153,14 @@ res = repair_image("mosaic-f444w_drc_sci.fits", "mosaic-f444w_drc_wht.fits")
 res["fits"]        # per-hole fit table
 res["sci_out"]     # path of the repaired science image
 
+def star_stamp(x, y):                     # the PSF at each star
+    ra, dec = res["dpsf"].driz_wcs.pixel_to_world_values(x, y)
+    return drizzled_psf_stamp(res["dpsf"], res["psf_pattern"], npix=401, ra=ra, dec=dec)
+
 flag_catalog(
     "SUPER_CATALOG.fits", "SEGMAP.fits", res["fits"],
     sci=res["sci"],                       # repaired image
-    psf_stamp=drizzled_psf_stamp(res["dpsf"], res["psf_pattern"], npix=401),
+    psf_stamp=star_stamp,                 # or one stamp for all stars
     flux_frac=0.3,
 )
 ```

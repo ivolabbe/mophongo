@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter
 
-from mophongo.catalog import _mean_downsample, coarse_source_mask, get_bg_and_ivar
+from mophongo.catalog import _mean_downsample, coarse_source_mask, expand_to_full, get_bg_and_ivar
 
 SIZE = 512
 
@@ -87,6 +87,49 @@ def test_sources_are_masked_and_background_stays_unbiased():
     bias = float(np.mean((_mean_downsample(bg, 8) - bg_bin)[quiet]))
     assert abs(bias) < 0.05, f"background biased by {bias:+.4f} sigma"
     assert _sigma_true(ivar, wht) == pytest.approx(1.0, abs=0.10)
+
+
+def test_mask_passes_remove_a_gradient_at_its_high_end():
+    """Sky far above the median of the image is sky, not a source.
+
+    The one mask of ``mask_passes=0`` covers the high end, and the background
+    there is extrapolated from lower sky; passes on the image minus the
+    background release it.
+    """
+    n = 768
+    rng = np.random.default_rng(7)
+    sky = np.tile(np.linspace(0.0, 0.4, n), (n, 1))  # in units of the pixel noise
+    src = np.zeros((n, n))
+    src[rng.integers(8, n - 8, 60), rng.integers(8, n - 8, 60)] = 10 ** rng.uniform(1.5, 2.5, 60)
+    sci = (rng.normal(0, 1, (n, n)) + gaussian_filter(src, 1.5) + sky).astype(np.float32)
+    wht = np.ones((n, n), np.float32)
+
+    def error(**kwargs):
+        bg, _ivar = get_bg_and_ivar(sci, wht, **kwargs)
+        return [float(np.median(e)) for e in np.array_split(bg - sky, 4, axis=1)]
+
+    assert error()[-1] < -0.08  # the default keeps one mask, as every run so far
+    assert error() == error(mask_passes=0)
+    assert np.max(np.abs(error(mask_passes=3))) < 0.03, np.round(error(mask_passes=3), 3)
+
+
+def test_mask_passes_only_release_blocks(monkeypatch):
+    """A later mask that flags the whole image must not take sky away."""
+    import mophongo.catalog as catalog
+
+    sci, wht, _bg_true, _src, _d = _field(n_src=150)
+    bg_one, ivar_one = get_bg_and_ivar(sci, wht)
+    calls = []
+
+    def mask(det, sigma0, **kwargs):
+        calls.append(1)
+        return coarse_source_mask(det, sigma0, **kwargs) if len(calls) == 1 else np.ones(det.shape, bool)
+
+    monkeypatch.setattr(catalog, "coarse_source_mask", mask)
+    bg, ivar = get_bg_and_ivar(sci, wht, mask_passes=3)
+    assert len(calls) == 4
+    np.testing.assert_array_equal(bg, bg_one)
+    np.testing.assert_array_equal(ivar, ivar_one)
 
 
 def _coarse_det(sci, wht, step=8):
@@ -366,6 +409,20 @@ def test_get_bg_and_ivar_masks_ivar_and_background_differently():
     bg_none, ivar_none = get_bg_and_ivar(sci, wht, need_bg=False)
     assert bg_none is None
     assert np.array_equal(ivar, ivar_none)
+
+
+@pytest.mark.parametrize("n", [160, 167])
+def test_background_map_is_not_displaced(n: int) -> None:
+    """A block-binned ramp comes back in place, also when the side is not a multiple of the block.
+
+    The coarse map was stretched corner to corner, which displaced it by 3.5 pixels at the
+    edges of a 160-pixel image and by 10.5 pixels at the far edge of a 167-pixel one.
+    """
+    step = 8
+    ramp = np.add.outer(np.arange(n), 2.0 * np.arange(n)).astype(np.float32)
+    full = expand_to_full(_mean_downsample(ramp, step), step, (n, n))
+    inside = slice(step // 2, n // step * step - step // 2)  # between the outermost block centers
+    np.testing.assert_allclose(full[inside, inside], ramp[inside, inside], atol=1e-3)
 
 
 # ---------------------------------------------------------------------------

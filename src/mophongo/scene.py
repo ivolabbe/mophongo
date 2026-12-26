@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import List, Tuple, Optional, Sequence
 import numpy as np
 import scipy.sparse as sp
@@ -457,9 +458,9 @@ def merge_small_scenes(
             # not move either and no later round can do better
             if blocked:
                 logger.info(
-                    "[scenes] %d underfilled scene(s) left unmerged: every "
-                    "candidate merge would exceed max_size=%s or "
-                    "max_merge_radius=%g px in extent",
+                    "[scenes] %d underfilled scene(s) left unmerged: a merge "
+                    "with the nearest scene would exceed max_size=%s or "
+                    "max_merge_radius=%g px in extent (no other is tried)",
                     len(under),
                     "none" if max_size is None else int(cap),
                     cap_ext,
@@ -736,11 +737,10 @@ def measure_anchor_shifts(
         if kind == FLUX:
             return t.data[t.slices_cutout]
         if j not in grads:
-            arr = np.asarray(t.data, dtype=float)
-            if arr.shape[0] < 2 or arr.shape[1] < 2:
+            if t.data.shape[0] < 2 or t.data.shape[1] < 2:
                 grads[j] = None
             else:
-                gy_j, gx_j = np.gradient(arr)
+                gx_j, gy_j = t.gradients()
                 sc_j = t.slices_cutout
                 grads[j] = (-gx_j[sc_j], -gy_j[sc_j])
         g = grads[j]
@@ -1017,12 +1017,11 @@ def assemble_scene_system_AB(
 
     def _gx_gy_for(i_local: int) -> tuple[np.ndarray, np.ndarray]:
         if i_local not in grad_cache:
-            arr = templates[i_local].data.astype(float)
-            if arr.shape[0] < 2 or arr.shape[1] < 2:
-                gy = np.zeros_like(arr)
-                gx = np.zeros_like(arr)
+            shape = templates[i_local].data.shape
+            if shape[0] < 2 or shape[1] < 2:
+                gx, gy = np.zeros(shape), np.zeros(shape)
             else:
-                gy, gx = np.gradient(arr)  # gy=d/dy, gx=d/dx
+                gx, gy = templates[i_local].gradients()
             grad_cache[i_local] = (gx, gy)
         return grad_cache[i_local]
 
@@ -1280,13 +1279,15 @@ def generate_scenes(
     bright_mask = np.asarray(snr_proxy > float(astrom_minimum_snr), dtype=bool)
     if exclude_stars:
         bright_mask &= ~np.array([t.is_star for t in templates], dtype=bool)
+    isolated = np.ones(len(templates), dtype=bool)
     if isolation_thresh > 0:
         # Count only isolated sources toward minimum_bright, so merged scenes
         # are guaranteed enough usable astrometric anchors. The full-field
         # normal matrix makes this dominance measure stricter (more honest)
         # than the per-scene one at solve time: out-of-scene neighbours still
         # count against a source here.
-        bright_mask &= _astrom_isolation_mask(ATA, ATb, float(isolation_thresh))
+        isolated = _astrom_isolation_mask(ATA, ATb, float(isolation_thresh))
+        bright_mask &= isolated
 
     labels_k, nscene = merge_small_scenes(
         labels0_k,
@@ -1356,6 +1357,7 @@ def generate_scenes(
         # attach per-scene normal blocks
         scn.A = A_s  # flux block (csr_matrix)
         scn.b = b_s  # rhs (ndarray)
+        scn.isolated_in_field = isolated[idx]
         scn.is_bright = bright_mask[idx]
 
         scenes.append(scn)
@@ -1406,6 +1408,9 @@ class Scene:
         Scene-local normal block (``csr_matrix``), right-hand side
         (``ndarray``), and spatial index (``STRtree``); rebuilt from the
         current band by :meth:`solve` when absent.
+    isolated_in_field
+        Per-template isolation mask against the sources of all scenes, from
+        :func:`generate_scenes`; :meth:`solve` applies it to the anchors.
     """
 
     id: int
@@ -1431,6 +1436,7 @@ class Scene:
     A: sp.csr_matrix | None = None
     b: np.ndarray | None = None
     tree: STRtree | None = None  # STRtree over templates in this scene
+    isolated_in_field: np.ndarray | None = None
     # astrometric-refinement bookkeeping, written by the caller driving the
     # passes (Pipeline.run): scenes converge at their own rate, so each one
     # records the increment of its last pass, how many passes it took, and
@@ -1438,6 +1444,16 @@ class Scene:
     astrom_step: float | None = None
     astrom_niter: int = 0
     astrom_converged: bool | None = None
+    # Post-run field check (Pipeline._astrom_field_check): the shift the
+    # scene's own fit left (mean over its templates), the shift field of its
+    # trusted neighbors at the scene, where that field came from (see
+    # mophongo.astrom_field: trusted_r1, trusted_r2, fitted_r2, none, zero), and
+    # whether the scene went wild and was re-solved at that field (flag_astrom
+    # 2). None where the check did not run, or (the field) found no neighbors.
+    astrom_fit_shift: tuple[float, float] | None = None
+    astrom_field: tuple[float, float] | None = None
+    astrom_field_source: str | None = None
+    astrom_field_replaced: bool = False
     # Verdict of the last robust anchor pass (FitConfig.astrom_robust), an
     # mophongo.astrom_robust.AnchorWeights; None when that pass never ran.
     anchor_report: object | None = None
@@ -1484,7 +1500,7 @@ class Scene:
         is false or ``fit_astrometry_niter <= 0``) or the joint flux+shift
         system. Results are stored on the scene (``solution``, ``shifts``)
         and on each template (``tmpl.flux``, ``tmpl.err``,
-        ``tmpl.is_bright``).
+        ``tmpl.is_bright``, ``tmpl.at_bound``).
 
         After a joint solve the fitted shift field is always evaluated at
         each template position, scaled by ``config.astrom_damping``, and
@@ -1495,6 +1511,9 @@ class Scene:
         shifted templates. A scene with no member passing the anchor cuts
         falls back to flux-only and leaves its templates unshifted (logged as
         a warning); one anchor is enough to solve the default order-0 shift.
+        In a scene made only of saturated templates every member anchors one
+        rigid order-0 shift; with ``config.astrom_saturated_shift`` False it is
+        solved flux-only with no anchors.
         """
         cfg = config or self.config or FitConfig()
         if self.image is None or self.weights is None:
@@ -1517,6 +1536,11 @@ class Scene:
             b, np.sqrt(np.maximum(d, 1e-12)), out=np.zeros_like(b, dtype=float), where=d > 0
         )
         isolated = _astrom_isolation_mask(A, b, float(cfg.astrom_isolation_thresh))
+        if self.isolated_in_field is not None:
+            # A source at a cut looks isolated inside its own scene, while the light of
+            # the scene next to it pulls the shift: such an anchor sent whole scenes off
+            # by several pixels in a dense mock.
+            isolated = isolated & self.isolated_in_field
         self.is_bright = (snr_proxy > float(cfg.astrom_minimum_snr)) & isolated
         if getattr(cfg, "astrom_exclude_stars", False):
             self.is_bright &= ~np.array([t.is_star for t in self.templates], dtype=bool)
@@ -1530,11 +1554,22 @@ class Scene:
         sat_scene = bool(self.templates) and all(
             getattr(t, "is_saturated", False) for t in self.templates
         )
+        # With FitConfig.astrom_saturated_shift False such a scene gets no
+        # shift at all: it is solved flux-only and has no anchors. A saturated
+        # group is often a bright galaxy shredded into blended fragments,
+        # whose MIRI light need not follow its F444W fragments; in the Abell
+        # 2744 run4 fits many of these shifts did not converge and ran to
+        # 4-14 fit pixels.
+        sat_no_shift = sat_scene and not getattr(cfg, "astrom_saturated_shift", True)
         if sat_scene:
-            self.is_bright = np.ones(len(self.templates), dtype=bool)
+            self.is_bright = np.full(len(self.templates), not sat_no_shift, dtype=bool)
 
         # flux-only path
-        if (not cfg.fit_astrometry_joint) or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0:
+        if (
+            (not cfg.fit_astrometry_joint)
+            or int(getattr(cfg, "fit_astrometry_niter", 0)) <= 0
+            or sat_no_shift
+        ):
             sol = SceneFitter.solve(A, b, config=cfg, **kwargs)
         else:
             # first guess solution from diagonal-only solution
@@ -1656,10 +1691,15 @@ class Scene:
         self.solution = sol
 
         #        self.flux, self.err, self.info = sol.flux, sol.err, sol.shifts, sol.info
-        for tmpl, flux, err, bright in zip(self.templates, sol.flux, sol.err, self.is_bright):
+        # "lls" has no bound, so its info has no such key
+        at_bound = sol.info.get("at_bound", np.zeros(len(self.templates), dtype=bool))
+        for tmpl, flux, err, bright, held in zip(
+            self.templates, sol.flux, sol.err, self.is_bright, at_bound
+        ):
             tmpl.flux = flux
             tmpl.err = err
             tmpl.is_bright = bright
+            tmpl.at_bound = bool(held)
 
         return sol.flux, sol.err, sol.shifts, sol.info
 

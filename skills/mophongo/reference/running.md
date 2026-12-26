@@ -29,11 +29,12 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 | `wht_hi` | `null` | derived from `sci_hi` by `_sci.fits` -> `_wht.fits`; must exist |
 | `wht_lo_kind` | `"ivar"` | `"rms"` reads `wht_lo` as 1/rms**2; use it for MIRI |
 | `filter_lo` | `""` | fallback only; the `FILTER` card of `sci_lo` is read first |
-| `psf` | block | `dir` (`data/PSF`), `pattern_hi`, `pattern_lo` (STDPSF regexes), `size` 4.0 arcsec, `autobuild` true, `provenance` `"warn"`, `ee_anchor` `"crds"`, `workers` 1, `date_mode` `"all"`, `blur_fwhm` `"default"` |
+| `psf` | block | `dir` (`data/PSF`), `pattern_hi`, `pattern_lo` (STDPSF regexes), `size` 4.0 arcsec, `autobuild` true, `provenance` `"warn"`, `ee_anchor` `"crds"`, `workers` 1, `date_mode` `"all"`, `blur_fwhm` `"default"`; `pixfrac_hi/lo`, `driz_kernel_hi/lo` `null` = the `PIXFRAC`/`KERNEL` cards of the mosaic, and the run stops when a card is missing too (A2744 MIRI: set in the config) |
 | `trial` | `null` | `{"center": [ra, dec], "radius": arcmin, "margin": arcsec}`; reads only the patch; not for release numbers |
 | `repair_saturated` | `false` | in-memory saturated-star repair at load time; the MINERVA configs set it |
 | `repair_cache_path` | `".."` | relative to `out_dir`; bands of a field share one cache |
 | `bg_filter_sigma` | 64.0 | background filter of the low-resolution band: weight calibration, and the map subtracted with `fit.fit_sky: false` |
+| `bg_mask_passes` | 0 | 3 makes the source mask of that background again, so that the high end of a sky gradient is not masked; helps in Abell 2744, takes a little too much in UDS F770W |
 | `fit.fit_sky` | true | one sky level per scene, solved with the fluxes; `false` subtracts the background map (runs before 2026-12-24) |
 | `footprint_filter` | true | keep sources where `wht_lo > 0` |
 | `scene_plots`, `scene_plots_max` | true, 200 | per-scene PNGs, capped |
@@ -45,11 +46,16 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 `fit_astrometry_joint` (true), `fit_astrometry_niter` (5; 0 disables shifts),
 `extend_mode` (`"psf_wings"`), `scene_max_size` (1000), `scene_max_merge_radius` (1500 px),
 `template_min_snr` (0, off; 5 for the MINERVA and UNCOVER runs from 2026-12-16: sources below
-that isophotal S/N on the template image get no template, see `snr_tmpl`).
+that isophotal S/N on the template image get no template, see `snr_tmpl`),
+`psf_wings_norm_after_zeroing` (false; true counts the wing light of a blend once, which
+lowers `flux_1_total` of blended sources and leaves `ap_flux_est3_1` alone; set it before the
+fit, `docs/templates.md`, "Normalization order").
 `PhotConfig` (`fit.phot`): `aperture_diam` (`null`: size by `aperture_ee` instead),
 `aperture_ee` (0.50; 0.70 until 2026-12-05), `aperture_catalog` (diameter or a catalog
 column, e.g. `"use_aper"`), `units` (`"arcsec"`), `totcor_col`, `kron_flux_col`,
-`aper_flux_col`, `kron_radius_col`, `kron_k` (1.0). The measured aperture per source is
+`aper_flux_col`, `kron_radius_col`, `kron_k` (1.0), `aperture_neighbor_scaling` (false; true
+puts the est3 colors of blended sources on the scale of an aperpy catalog, and their totals
+take over its excess: `docs/TOTAL_CORRECTIONS.md`, section 6). The measured aperture per source is
 the larger of the catalog and encircled-energy apertures (`docs/outputs.md`).
 
 Refused on load, with a message saying what replaced them: `r_trial` and `trial_center`
@@ -97,6 +103,7 @@ Every subcommand takes the config JSON or the run's `out_dir`.
 | `mophongo psf <map or config> <ra> <dec>` | `-o OUT`, `--map-kind {psf_hi,psf_lo,kernel}`, `--pixel-scale` |
 | `mophongo stamps <config> <id> [id ...]` | `--ifilt`, `--half-size`, `-o OUT_DIR` |
 | `mophongo diag <config> <id> [id ...]` | `--ifilt`, `--style {subphot,stages}`, `--size`, `--half-size`, `-o OUT_DIR` |
+| `mophongo astrometry <out_dir>` (or a directory of out_dirs, or a config) | `--ifilt`, `-o OUT_DIR`; lists scenes whose shift disagrees with their neighbors, no refit |
 | `mophongo config <out.json>` | `--force` to overwrite |
 | `mophongo-repair <sci> <wht>` | `--filter`, `--csv`, `--psf-dir`, `--psf-pattern`, `--no-build-psf`, `--catalog`, `--segmap`, `--flux-frac`, `--merge`, `--out-dir`, `--mode {repair,subtract}`, `--plots`, ... (`docs/repair.md`) |
 
@@ -127,9 +134,12 @@ and is described in `docs/quickstart.md`.
 Redoes the aperture photometry of a finished run from what the fit wrote, without
 refitting: after a fix to the photometry code, a change to `fit.phot`, or a new PSF
 scale (`psf.ee_anchor`). Use the finished run's config with the `fit.phot` changes you
-want. It needs `<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` (or
-`<name>_templates.fits`, then templates are rebuilt and a stamps file written) and the
-inputs the config names. The fit's own columns (`flux`, `err`, `err_pred`, scene and
+want; an input that differs from the fit's (trial patch, image, segmap, catalog,
+weight map, sky, PSF file) gives a warning and is named in the header card `PHOTDIFF`.
+It needs `<name>_fit_table.fits`, `<name>_residual.fits`, `<name>_stamps.h5` (or
+`<name>_templates.fits`, then templates are rebuilt and a stamps file written), the PSF
+and kernel maps of the fit (read, never rebuilt or rewritten; a missing or wrong one is an
+error) and the inputs the config names. The fit's own columns (`flux`, `err`, `err_pred`, scene and
 astrometry) stay as they are; the aperture columns and `totcor_cat` are recomputed, and
 in the current code the total-flux columns too (`Pipeline.rerun_photometry` docstring;
 `docs/pipeline.md` still says the totals are kept). Tables are versioned

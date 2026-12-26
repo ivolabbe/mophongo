@@ -80,7 +80,7 @@ kills the `psf` wait. Re-launching is safe (`push`, `setup`, `psf` are idempoten
 $P submit.py setup                             # clone mophongo into run<N>/config, build the venvs
 $P ozify.py ../minerva/uds_f770w.json          # writes uds_f770w_ozstar.json and uds_f770w_stage.tsv
 $P ozify.py ../minerva/uds_f770w.json --r-trial 1.5 --suffix _trial   # a small patch
-$P submit.py push uds_f770w                    # configs and job scripts (--psf: local grids too)
+$P submit.py push uds_f770w                    # configs and job scripts (--psf: local grids too); stops if settings are not the source's
 $P submit.py psf uds_f770w                     # missing grids, login node; waits (--no-wait)
 $P submit.py stage uds_f770w uds_f1280w        # datamover job, arc -> $OZSTAR_BASE/data; prints a job id
 $P submit.py run uds_f770w --after <jobid>     # the fit
@@ -117,7 +117,7 @@ In the fit's own run, never a new one:
 ```bash
 export OZSTAR_RUN=run3
 $P submit.py setup                                 # moves the run's clone to origin/main
-$P ozify.py ../minerva/uds_f770w.json              # every band to redo
+$P ozify.py ../minerva/uds_f770w.json --r-trial 0  # every band to redo; run3 is full field
 $P submit.py push uds_f770w
 $P submit.py run uds_f770w --step phot --time 01:00:00
 $P submit.py fetch uds_f770w --psf

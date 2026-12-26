@@ -28,6 +28,19 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _polygonal(geom: shapely.Geometry) -> shapely.Geometry:
+    """Return the polygonal part of an overlay result.
+
+    Regions that touch along an edge can intersect as a GeometryCollection:
+    polygons plus a stray line or point. Keep its polygons, so that the
+    Polygon/MultiPolygon filter downstream does not drop their area. Any other
+    geometry is returned unchanged.
+    """
+    if geom.geom_type == "GeometryCollection":
+        return shapely.union_all([g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon")])
+    return geom
+
 # ────────────────────────────────────────────────────────────────────
 #  Main public dataclass
 # ────────────────────────────────────────────────────────────────────
@@ -287,6 +300,11 @@ class PSFRegionMap:
         key_mapping = {old_key: new_key for new_key, old_key in enumerate(unique_keys)}
         self.regions['psf_key'] = self.regions['psf_key'].map(key_mapping)
 
+        # _preprocess left its snap grid on the polygons, and GEOS would snap every later
+        # overlay to it. A map read back from disk has no grid, so its overlay had other
+        # regions. The coordinates do not change here.
+        self.regions["geometry"] = shapely.set_precision(self.regions.geometry.values, 0.0)
+
         self._rebuild_spatial_index()
         return self
 
@@ -322,6 +340,13 @@ class PSFRegionMap:
         if os.path.exists(psfs_file):
             # __post_init__ narrows this to float32; see the note there
             psfs = fits.getdata(psfs_file)
+            n_keys = int(regions_gdf["psf_key"].max()) + 1
+            if psfs.ndim != 3 or len(psfs) != n_keys:
+                raise ValueError(
+                    f"{psfs_file} has shape {psfs.shape}, but {geojson_path} needs {n_keys} stamps "
+                    "(one per psf_key): the two files do not belong together. A run rebuilds them when "
+                    "both are removed; a script must drizzle one stamp at each region of this map"
+                )
         else:
             logging.warning(f"No PSFs found for {geojson_path}, using None.")
 
@@ -456,33 +481,24 @@ class PSFRegionMap:
         ``psf_key_1``/``psf_key_2`` (``psf_key_1`` only for a Polygon). The
         result carries no ``psfs``; the caller fills them in.
         """
-        import geopandas as gpd
-        from shapely.geometry import Polygon
-
-        overlays = []
+        geoms, keys = self.regions.geometry.to_numpy(), self.regions["psf_key"].to_numpy()
         if isinstance(other, PSFRegionMap):
-            # Overlay with another PSFRegionMap
-            for i, reg1 in self.regions.iterrows():
-                for j, reg2 in other.regions.iterrows():
-                    intersection = reg1.geometry.intersection(reg2.geometry)
-                    if not intersection.is_empty:
-                        overlays.append({
-                            "geometry": intersection,
-                            "psf_key_1": reg1.psf_key,
-                            "psf_key_2": reg2.psf_key
-                        })
+            # Only regions whose bounding boxes meet can overlap: a few in a thousand of
+            # all pairs. In the order of the regions of this map, then of the other's.
+            other_geoms = other.regions.geometry.to_numpy()
+            i, j = STRtree(other_geoms).query(geoms)
+            order = np.lexsort((j, i))
+            i, j = i[order], j[order]
+            overlays = shapely.intersection(geoms[i], other_geoms[j])
+            parents = {"psf_key_1": keys[i], "psf_key_2": other.regions["psf_key"].to_numpy()[j]}
         elif isinstance(other, Polygon):
-            # Overlay with a single Polygon
-            for i, reg1 in self.regions.iterrows():
-                intersection = reg1.geometry.intersection(other)
-                if not intersection.is_empty:
-                    overlays.append({
-                        "geometry": intersection,
-                        "psf_key_1": reg1.psf_key
-                    })
+            overlays = shapely.intersection(geoms, other)
+            parents = {"psf_key_1": keys}
         else:
             raise TypeError("overlay_with: 'other' must be a PSFRegionMap or a shapely Polygon.")
-        if not overlays:
+        overlays = np.array([_polygonal(g) for g in overlays], dtype=object)
+        overlap = ~shapely.is_empty(overlays)
+        if not overlap.any():
             other_name = other.name if isinstance(other, PSFRegionMap) else "the polygon"
             raise ValueError(
                 f"overlay_with: {self.name!r} and {other_name!r} do not overlap; check "
@@ -493,7 +509,10 @@ class PSFRegionMap:
         # footprints of the map they came from, and a frame built without one
         # writes a GeoJSON with no projection -- which pyogrio warns about, and
         # which `from_geojson` then reads back as CRS-less.
-        overlay_gdf = gpd.GeoDataFrame(overlays, crs=getattr(self.regions, "crs", None))
+        overlay_gdf = gpd.GeoDataFrame(
+            {"geometry": overlays[overlap], **{name: k[overlap] for name, k in parents.items()}},
+            crs=getattr(self.regions, "crs", None),
+        )
         overlay_gdf = overlay_gdf[overlay_gdf.geometry.type.isin(["Polygon", "MultiPolygon"])].reset_index(drop=True)
         overlay_gdf["psf_key"] = overlay_gdf.index  # Assign new unique keys
 
@@ -624,6 +643,10 @@ class PSFRegionMap:
         coordinate is ``None`` or NaN, or the lookup fails, a warning is
         logged and the stamp at index 0 is returned. Requires ``psfs``.
         """
+        return self.psfs[self.stamp_index(ra, dec)]
+
+    def stamp_index(self, ra: float | None, dec: float | None) -> int:
+        """Index in ``psfs`` of the stamp :meth:`get_psf` returns at (ra, dec)."""
         if ra is None or dec is None or np.isnan(ra) or np.isnan(dec):
             key = 0
             logging.warning("RA/Dec is None or NaN, returning default kernel at index 0.")
@@ -633,7 +656,7 @@ class PSFRegionMap:
                 logging.warning("key are requested ra,dec is None or NaN, returning default kernel at index 0.")
                 key = 0
 
-        return self.psfs[key]
+        return key
 
     def _dense_psf_keys(self) -> np.ndarray:
         """Validate and return the dense integer key sequence of ``psfs``."""
@@ -1302,10 +1325,11 @@ class PSFRegionMap:
                 f"to_file: {filename} would be overwritten by the stamp cube "
                 f"{sidecar.name}; give the region file another extension"
             )
-        regions.to_file(filename, driver=driver)
-        # Save PSFs if present
+        # The stamps first: a job stopped between the two files must not leave the
+        # provenance columns of the regions beside the stamps of an older map.
         if self.psfs is not None:
             fits.writeto(str(sidecar), self.psfs, overwrite=True)
+        regions.to_file(filename, driver=driver)
 
 
 # ────────────────────────────────────────────────────────────────────

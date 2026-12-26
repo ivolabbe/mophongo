@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Iterator, List, Sequence, Tuple
 from copy import deepcopy
+from functools import lru_cache
 
 import logging
 import numpy as np
@@ -9,8 +10,10 @@ from astropy.nddata import Cutout2D
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from photutils.segmentation import SegmentationImage
+from scipy.ndimage import spline_filter1d
 from tqdm import tqdm
 from astropy.nddata import block_reduce
+from scipy.fft import irfft2, next_fast_len, rfft2
 
 from .utils import as_label_array, bin_remap, fftconvolve
 from .psf_map import PSFRegionMap
@@ -41,8 +44,10 @@ EXTEND_MODES = ("none", "psf_wings", "psf_convolution", "psf_model", "wren", "cl
 BUILD_TIME_MODES = ("psf_wings", "wren", "classic")
 #: Build-time modes whose composite is already normalised. ``psf_wings``
 #: normalises over the whole stamp and *then* zeroes neighbour-owned pixels, so
-#: its template deliberately sums to less than one; renormalising would undo
-#: exactly the double-counting protection that ordering buys.
+#: its template sums to less than one; renormalising would change the fitted
+#: fluxes of blended sources (they now count the wing light on a neighbour's
+#: segment twice, see :func:`~mophongo.template_schemes.composite_psf_wings`).
+#: ``PsfWingsParams.norm_after_zeroing`` is the option that does so.
 PRENORMALISED_MODES = ("psf_wings",)
 #: Accepted spellings that resolve onto :data:`EXTEND_MODES`. ``psf`` is the
 #: pre-rename spelling of ``psf_convolution`` (wings = template convolved with
@@ -128,6 +133,53 @@ def _block_replicate(arr: np.ndarray, fact: int, conserve_sum: bool = True) -> n
     if conserve_sum:
         tile /= fact * fact
     return np.kron(a, tile)
+
+
+def _project_blocks(arr: np.ndarray, fact: int) -> np.ndarray:
+    """Mean over ``fact x fact`` blocks, on the input grid (shape divisible by ``fact``)."""
+    h, w = arr.shape
+    native = arr.reshape(h // fact, fact, w // fact, fact).sum(axis=(1, 3))
+    return np.repeat(np.repeat(native, fact, axis=0), fact, axis=1) / float(fact * fact)
+
+
+@lru_cache(maxsize=64)
+def _spline_coefficients(n: int) -> np.ndarray:
+    """Matrix that turns ``n`` samples into cubic B-spline coefficients."""
+    return spline_filter1d(np.eye(n), 3, axis=0, mode="mirror")
+
+
+@lru_cache(maxsize=128)
+def _shift_operator(n: int, shift: float) -> np.ndarray:
+    """Matrix that shifts ``n`` samples by ``shift``.
+
+    The rows are those of ``scipy.ndimage.shift`` (cubic, ``mode="constant"``) along one
+    axis: zero where the source lies outside the samples.
+    """
+    at = np.arange(n) - shift
+    low = np.floor(at)
+    f = at - low
+    g = 1.0 - f
+    spline = _spline_coefficients(n)
+    out = np.zeros((n, n))
+    for j, w in enumerate((g**3, 3 * f**3 - 6 * f**2 + 4, 3 * g**3 - 6 * g**2 + 4, f**3), start=-1):
+        row = np.abs(low + j)
+        row = np.where(row > n - 1, 2 * (n - 1) - row, row)  # the coefficients mirror at the edges
+        w = np.where((at >= 0) & (at <= n - 1), w / 6.0, 0.0)
+        out += w[:, None] * spline[np.clip(row, 0, n - 1).astype(int)]
+    return out
+
+
+def _shift_stamp(arr: np.ndarray, shift_xy: Sequence[float]) -> np.ndarray:
+    """Cubic-spline shift by ``(dx, dy)`` pixels, zero outside the stamp.
+
+    The same as ``scipy.ndimage.shift(arr, (dy, dx), order=3, mode="constant")``, as one
+    matrix per axis. The templates of a scene share the shift and a few stamp sizes, so
+    each matrix serves many stamps: about 15 times faster on stamps of 100 pixels.
+    """
+    dx, dy = map(float, shift_xy)
+    ny, nx = arr.shape
+    out = _shift_operator(ny, dy) @ arr.astype(float) @ _shift_operator(nx, dx).T
+    return out.astype(arr.dtype)
 
 
 def _is_identity_kernel(kernel: np.ndarray | None) -> bool:
@@ -390,31 +442,6 @@ class AlignedCutout:
         out.data[...] = data_lo
         return out
 
-    def upsample(self, factor: int, conserve_sum: bool = True) -> "AlignedCutout":
-        """
-        Return a new cutout expanded by integer `factor`:
-          • uses block replication (optionally flux-conserving)
-          • correct position & WCS updates
-        """
-        f = int(factor)
-        if f < 1:
-            raise ValueError("factor must be >= 1")
-        if f == 1:
-            return deepcopy(self)
-
-        data_hi = _block_replicate(self.data, f, conserve_sum=conserve_sum)
-
-        pos_hi = expand_remap(self.input_position_original, f)  # (x, y)
-        shape_input_hi = (self.shape_input[0] * f, self.shape_input[1] * f)
-        wcs_hi = scale_wcs_pixel(self.wcs, pixel_scale_factor=1.0 / f, new_shape=shape_input_hi)
-
-        align_hi = self.align * f
-
-        dummy = np.zeros(shape_input_hi, dtype=np.float32)
-        out = AlignedCutout(dummy, tuple(pos_hi), data_hi.shape, align=align_hi, copy=True, wcs=wcs_hi)
-        out.data[...] = data_hi
-        return out
-
 
 class Template(Cutout2D):
     """Cutout-based template storing slice bookkeeping."""
@@ -443,6 +470,10 @@ class Template(Cutout2D):
     #: covered pixels only and is a lower limit on the segment's light.
     FLAG_NO_COVERAGE = 0x400
 
+    #: Size of a native pixel in template pixels when ``data`` is block-replicated
+    #: (:meth:`project_to_block_replicated_grid`), else 1.
+    _block_factor: int = 1
+
     def __init__(
         self,
         data: np.ndarray,
@@ -453,7 +484,8 @@ class Template(Cutout2D):
         wcs: WCS | None = None,
         **kwargs,
     ) -> None:
-        super().__init__(data, position, size, mode="partial", fill_value=0.0, copy=copy, wcs=wcs, **kwargs)
+        # wcs is not passed on: Cutout2D would copy it for every template (see `wcs`)
+        super().__init__(data, position, size, mode="partial", fill_value=0.0, copy=copy, **kwargs)
         # do not allow writing into a view
         #        if not copy:
         #            self.data.flags.writeable = False
@@ -493,14 +525,15 @@ class Template(Cutout2D):
         # 1.0 for any nonzero template and 0.0 for a zero-sum one (NaN when
         # neither extraction nor wing extension ran).  Wing flux withheld from
         # neighbouring segments is reported by extension_blocked_sum instead.
-        # Diagnostic only: the fitted amplitude does not scale with it
-        # (docs/ENCIRCLED_ENERGY.pdf).
+        # Not applied to the fluxes; flux * ee_tmpl has the right sum for a blend
+        # of point sources (docs/templates.md, "Normalization order").
         self.ee_tmpl: float = np.nan
 
         # flux
         self.flux = 0.0
         self.err = 0.0
         self.err_pred = 0.0  # predicted error from weight map and profile
+        self.at_bound = False  # flux held at the lower bound of the solve
         self.wnorm = 0.0  # weighted norm of the template d * w * d
 
         # build/extension provenance
@@ -533,8 +566,7 @@ class Template(Cutout2D):
         used (sky lookups, and as the parent WCS handed to a reprojection). The
         default deepcopy gives every copied template its own, which costs about
         10 kB per template next to a 40 kB stamp -- 1.3 GB for one copied set
-        on a MINERVA field. The cutout's own ``wcs`` is still copied: that one
-        is per-template and describes geometry a copy may change.
+        on a MINERVA field.
         """
         if self.wcs_original is not None:
             memo.setdefault(id(self.wcs_original), self.wcs_original)
@@ -543,6 +575,27 @@ class Template(Cutout2D):
         for key, value in self.__dict__.items():
             setattr(new, key, deepcopy(value, memo))
         return new
+
+    @property
+    def wcs(self) -> WCS | None:
+        """WCS of the cutout, made from ``wcs_original`` when it is read.
+
+        The fit reads the parent's WCS only; a stored copy costs 9 kB per template.
+        """
+        parent = self.__dict__.get("wcs_original")
+        if self._wcs is not None or parent is None:
+            return self._wcs
+        out = deepcopy(parent)
+        out.wcs.crpix -= self._origin_original_true
+        out.array_shape = self.shape
+        if parent.sip is not None:
+            crpix = parent.sip.crpix - self._origin_original_true
+            out.sip = Sip(parent.sip.a, parent.sip.b, parent.sip.ap, parent.sip.bp, crpix)
+        return out
+
+    @wcs.setter
+    def wcs(self, value: WCS | None) -> None:
+        self._wcs = value
 
     @property
     def is_deblended(self) -> bool:
@@ -588,7 +641,7 @@ class Template(Cutout2D):
         "id", "id_parent", "id_scene", "name", "flag",
         "deblend_parent_label", "deblend_nchildren", "is_star", "sat_group",
         "ee_psf_lo", "ee_tmpl", "template_norm",
-        "flux", "err", "err_pred", "wnorm",
+        "flux", "err", "err_pred", "at_bound", "wnorm",
         "extension_mode", "extension_skip_reason", "extension_psf_sum",
         "extension_psf_throughput", "extension_core_sum",
         "extension_pre_norm_sum", "extension_filled_sum",
@@ -704,6 +757,29 @@ class Template(Cutout2D):
             return self
 
         return new_template
+
+    def gradients(self) -> tuple[np.ndarray, np.ndarray]:
+        """Derivatives ``(d/dx, d/dy)`` of ``data`` for a move of the source.
+
+        For a template on native-pixel blocks these are the block means of the
+        gradient of the shifted stamp from before the projection. The gradient
+        of the block-replicated pixels themselves is zero inside a block and
+        steep at its edges: its square sum is about ``factor / 2`` too high.
+        """
+        f = self._block_factor
+        if f == 1:
+            gy, gx = np.gradient(self.data.astype(float))
+            return gx, gy
+        if "_data_unshifted" not in self.__dict__:
+            raise RuntimeError(
+                f"the pre-shift pixels of template {self.id} were released; "
+                "rebuild the template before fitting a shift"
+            )
+        stamp = self._data_unshifted
+        if np.any(self.shifted):
+            stamp = _shift_stamp(stamp, self.shifted)
+        gy, gx = np.gradient(stamp.astype(float))
+        return _project_blocks(gx, f), _project_blocks(gy, f)
 
     # ------------------------------------------------------------------
     # centred, even-padding convolution
@@ -896,6 +972,10 @@ class Template(Cutout2D):
         residual depends on the source phase inside the native pixel.  This
         method integrates the template over global native-pixel blocks and
         then replicates those block sums back to the high-resolution grid.
+
+        The result keeps the pixels from before the projection, because
+        :meth:`Templates.apply_template_shifts` must move those and project
+        again: block-replicated pixels cannot be moved by part of a block.
         """
         f = int(factor)
         if f < 1:
@@ -922,8 +1002,7 @@ class Template(Cutout2D):
         px = x0 - ax0
         padded[py : py + h, px : px + w] = self.data
 
-        native = block_reduce(padded, f, func=np.sum)
-        projected = np.repeat(np.repeat(native, f, axis=0), f, axis=1) / float(f * f)
+        projected = _project_blocks(padded, f)
         if preserve_dtype:
             projected = projected.astype(self.data.dtype, copy=False)
 
@@ -941,6 +1020,8 @@ class Template(Cutout2D):
             copy=False,
         )
         out.data = projected
+        out._data_unshifted = padded
+        out._block_factor = f
         out.input_position_original = self.input_position_original
         out.position_original = self.position_original
         true_origin_x, true_origin_y = map(int, out._origin_original_true)
@@ -1129,7 +1210,7 @@ class Templates:
     # static helpers
     # ------------------------------------------------------------
     @staticmethod
-    def apply_template_shifts(templates: Sequence[Template]) -> None:
+    def apply_template_shifts(templates: Sequence[Template], min_step: float = 1e-2) -> None:
         """Apply stored ``shift`` values to templates in-place.
 
         Parameters
@@ -1137,20 +1218,20 @@ class Templates:
         templates:
             Sequence of :class:`~mophongo.templates.Template` objects whose
             ``shift`` attribute encodes the ``(dx, dy)`` offset to apply.
+        min_step:
+            Skip a template whose offset is below this on both axes, in pixels.
         Sign convention:
         Let (dx, dy) be the image→template correction predicted by astrometry,
         i.e. “shift the image by (dx,dy) to match the template.”
         When applied to template, we must shift the template by (-dx,-dy).
         And scipy.ndimage.shift takes shifts in (axis0, axis1) = (y, x) order.
         """
-        from scipy.ndimage import shift as nd_shift
-
         for tmpl in templates:
             #            if not tmpl.is_dirty:  # skip if shift was already applied
             #                continue
 
             dx, dy = map(float, tmpl.to_shift)
-            if abs(dx) < 1e-2 and abs(dy) < 1e-2:
+            if abs(dx) < min_step and abs(dy) < min_step:
                 continue
 
             # Interpolate from the ORIGINAL template data with the accumulated
@@ -1158,18 +1239,19 @@ class Templates:
             # spline smoothing once per iteration; scenes that need several
             # astrometric passes then fit progressively blurred templates,
             # which biases the linearized shift estimator and stalls
-            # convergence short of the true offset.
+            # convergence short of the true offset. For a template on native-pixel
+            # blocks the original is the stamp from before the projection: the
+            # source moves under the native pixels, so shift first, then project.
             base = getattr(tmpl, "_data_unshifted", None)
             if base is None:
-                if tmpl.flag & Template.FLAG_SHIFTED:
+                if tmpl.flag & Template.FLAG_SHIFTED or tmpl._block_factor > 1:
                     # the pre-shift pixels were released after the solve (see
                     # Pipeline.run); shifting from tmpl.data would resample
                     # already-resampled data, the exact failure this cache
                     # exists to prevent
                     raise RuntimeError(
-                        f"template {tmpl.id} has already been shifted and its "
-                        "pre-shift pixels were released; rebuild the template "
-                        "before shifting it again"
+                        f"the pre-shift pixels of template {tmpl.id} were "
+                        "released; rebuild the template before shifting it"
                     )
                 # no copy: tmpl.data is rebound to the shifted array below, so
                 # this reference is what keeps the original alive
@@ -1179,14 +1261,9 @@ class Templates:
             total_dy = float(tmpl.shifted[1]) + dy
             # sign convention: the template is resampled by +(dx, dy), moving
             # its light in the same direction as the measured offset
-            tmpl.data = nd_shift(
-                tmpl._data_unshifted,
-                (total_dy, total_dx),
-                order=3,
-                mode="constant",
-                cval=0.0,
-                prefilter=True,
-            )
+            tmpl.data = _shift_stamp(tmpl._data_unshifted, (total_dx, total_dy))
+            if tmpl._block_factor > 1:
+                tmpl.data = _project_blocks(tmpl.data, tmpl._block_factor)
             tmpl.shifted[:] = [total_dx, total_dy]
             tmpl.to_shift[:] = 0.0
             tmpl.flag |= Template.FLAG_SHIFTED  # mark as shifted
@@ -1633,6 +1710,8 @@ class Templates:
         keep, dropped = [], []
         for tmpl in self._templates:
             if tmpl.wcover > atol:
+                # the bit may be left from an earlier band that did not cover it
+                tmpl.flag &= ~Template.FLAG_OUTSIDE_WEIGHT
                 keep.append(tmpl)
             else:
                 # Flag before dropping. The template objects are shared with
@@ -1677,6 +1756,7 @@ class Templates:
         wren: schemes.WrenParams | None = None,
         classic: schemes.ClassicParams | None = None,
         psf_wings: schemes.PsfWingsParams | None = None,
+        ids: Iterable[int] | None = None,
     ) -> list[Template]:
         """Extract cutout templates around segmentation regions.
 
@@ -1737,6 +1817,13 @@ class Templates:
         wren, classic, psf_wings
             Per-scheme parameters; defaults are used when omitted, and
             parameters of schemes that are not selected are ignored.
+        ids
+            Catalog id of each position, in the same order. A template takes
+            the segment label under its position as its id, so a position
+            that rounds onto another source's segment would give that source
+            a second template. With ``ids`` such a position is skipped, and
+            a warning gives their number and the first 20; without it every
+            labelled position is used.
 
         Returns
         -------
@@ -1852,7 +1939,12 @@ class Templates:
             )
             det_w = None
         n_uncovered = 0
-        for pos in positions:
+        positions = list(positions)
+        row_ids = None if ids is None else [int(i) for i in ids]
+        if row_ids is not None and len(row_ids) != len(positions):
+            raise ValueError(f"ids has {len(row_ids)} entries for {len(positions)} positions")
+        on_other: list[tuple[int, int]] = []  # (row id, label under its position)
+        for k, pos in enumerate(positions):
             # silently skip invalid positions
             if not np.isfinite(pos).all():
                 continue
@@ -1861,6 +1953,9 @@ class Templates:
                 continue
             label = segm.data[y, x]
             if label == 0:
+                continue
+            if row_ids is not None and int(label) != row_ids[k]:
+                on_other.append((row_ids[k], int(label)))
                 continue
             # A combined detection catalog and segmap can reach past the
             # detection image's own coverage -- another band saw the source,
@@ -1877,15 +1972,24 @@ class Templates:
             bbox = seg_bbox[int(np.searchsorted(seg_labels, label))]
 
             # Make bbox symmetric around the center to ensure proper centering
-            # enfore minimum size
-            height = max(y - bbox.iymin, bbox.iymax - y, min_size // 2) * 2
-            width = max(x - bbox.ixmin, bbox.ixmax - x, min_size // 2) * 2
+            # enfore minimum size. Both extents count the center pixel (iymax is
+            # exclusive): Cutout2D starts at ceil(pos - size / 2), one pixel
+            # higher when the position is above the pixel center.
+            height = max(y - bbox.iymin + 1, bbox.iymax - y, min_size // 2) * 2
+            width = max(x - bbox.ixmin + 1, bbox.ixmax - x, min_size // 2) * 2
             sized.append((pos, int(label), height, width))
 
         if n_uncovered:
             logger.info(
                 "skipped %d source(s) with no detection-band coverage "
                 "(weight <= 0 at the source position)", n_uncovered,
+            )
+        if on_other:
+            logger.warning(
+                "%d catalog position(s) lie on another source's segment and get "
+                "no template (id on label): %s%s", len(on_other),
+                ", ".join(f"{i} on {lab}" for i, lab in on_other[:20]),
+                ", ..." if len(on_other) > 20 else "",
             )
 
         if build_mode == "wren":
@@ -1919,6 +2023,8 @@ class Templates:
         for pos, label, height, width in tqdm(sized, desc="Extracting templates"):
             # Create template cutout
             cut = Template(hires_image, pos, (height, width), wcs=wcs, label=label)
+            # a FITS image is big-endian; every pixel sum of the fit converts such stamps again
+            cut.data = cut.data.astype(cut.data.dtype.newbyteorder("="), copy=False)
             sl_o, sl_c = cut.slices_original, cut.slices_cutout
             seg_stamp = self.segmap[sl_o]
 
@@ -2006,8 +2112,8 @@ class Templates:
             # Normalize the template so its sum is 1 (if nonzero), keeping the
             # pre-normalisation sum so the implied detection flux stays known.
             # PRENORMALISED_MODES normalise inside the scheme and then drop
-            # neighbour-owned pixels on purpose: renormalising here would undo
-            # exactly the double-counting protection that buys.
+            # neighbour-owned pixels: renormalising here would change the
+            # fitted fluxes of blended sources.
             if mode in PRENORMALISED_MODES:
                 cut.template_norm = float(cut.extend_info.get("template_norm", 0.0))
                 if not cut.data.any():
@@ -2081,28 +2187,32 @@ class Templates:
 
         tmpls = self._templates
 
-        new_templates: list[Template] = []
-        for i, tmpl in enumerate(tqdm(tmpls, desc="Convolving templates")):
-
-            # Obtain kernel for this template
-            ra = dec = None
-            if isinstance(kernel, PSFRegionMap) or psf_lo is not None:
+        # the kernel region and the encircled energy at each source
+        keys, ee_psf = [0] * len(tmpls), [np.nan] * len(tmpls)
+        if isinstance(kernel, PSFRegionMap) or psf_lo is not None:
+            for i, tmpl in enumerate(tmpls):
                 x, y = tmpl.position_original
                 w_lookup = tmpl.wcs_original if tmpl.wcs_original is not None else tmpl.wcs
-                if w_lookup is not None:
-                    ra, dec = w_lookup.wcs_pix2world(x, y, 0)
-                else:
-                    ra, dec = x, y
-            kern = kernel.get_psf(ra, dec) if isinstance(kernel, PSFRegionMap) else kernel
-            ee_lo = psf_lo.get_ee_box(ra, dec) if psf_lo is not None else np.nan
+                ra, dec = w_lookup.wcs_pix2world(x, y, 0) if w_lookup is not None else (x, y)
+                if isinstance(kernel, PSFRegionMap):
+                    keys[i] = kernel.stamp_index(ra, dec)
+                if psf_lo is not None:
+                    ee_psf[i] = psf_lo.get_ee_box(ra, dec)
 
-            if _is_identity_kernel(kern):
-                new_tmpl = tmpl if inplace else deepcopy(tmpl)
-                new_tmpl.ee_psf_lo = ee_lo
-                if not inplace:
-                    new_templates.append(new_tmpl)
+        # Region by region, so that a kernel is tested and transformed once for
+        # all its templates and only one region's transforms are held.
+        out: list[Template] = list(tmpls)
+        kern, key, spectra = None, None, {}
+        for i in tqdm(sorted(range(len(tmpls)), key=keys.__getitem__), desc="Convolving templates"):
+            tmpl = tmpls[i]
+            if keys[i] != key:
+                key, spectra = keys[i], {}
+                kern = kernel.psfs[key] if isinstance(kernel, PSFRegionMap) else kernel
+                identity = _is_identity_kernel(kern)
+            out[i] = new_tmpl = tmpl if inplace else deepcopy(tmpl)
+            new_tmpl.ee_psf_lo = ee_psf[i]
+            if identity:
                 continue
-
 
             # Convolve on the stamp footprint (shared mode="same" convention):
             # the expansion to full support and the truncation back happen
@@ -2112,7 +2222,6 @@ class Templates:
             # the stamp keeps totals meaning "flux within the stamp box",
             # corrected onward by the finite-support EE (``ee_psf_lo``), the
             # same convention as the PSF throughput.
-            new_tmpl = tmpl if inplace else deepcopy(tmpl)
             # Convolve at the stamp's own width. The upcast to float64 was
             # pointless in both directions -- the result is cast straight back
             # below -- and scipy promotes to the wider operand, so BOTH sides
@@ -2121,22 +2230,26 @@ class Templates:
             # cube leaves the band PSF maps' stamp sums (throughput metadata)
             # untouched. Halves the FFT workspace of all 138,610 convolutions.
             kern_w = np.asarray(kern, dtype=tmpl.data.dtype)
-            new_tmpl.data = _convolve2d(tmpl.data, kern_w).astype(
-                tmpl.data.dtype, copy=False
-            )
+            new_tmpl.data = _convolve2d(tmpl.data, kern_w, spectra).astype(tmpl.data.dtype)
             new_tmpl.flag = tmpl.flag | Template.FLAG_CONVOLVED
-            new_tmpl.ee_psf_lo = ee_lo
 
-            if inplace:
-                # convolve_cutout returns a new Template; store it back so the
-                # inplace path actually keeps the convolved result
-                tmpls[i] = new_tmpl
-            else:
-                new_templates.append(new_tmpl)
-
-        return new_templates if not inplace else self._templates
+        return out if not inplace else self._templates
 
 
-def _convolve2d(image: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """Convolve and return an image-sized result using the shared convention."""
-    return fftconvolve(image, kernel, mode="same")
+def _convolve2d(
+    image: np.ndarray, kernel: np.ndarray, spectra: dict[tuple[int, int], np.ndarray] | None = None
+) -> np.ndarray:
+    """Convolve and return an image-sized result using the shared convention.
+
+    ``spectra`` holds the transforms of this ``kernel`` by transform shape: it is
+    filled and read here, for calls that share one kernel and dtype. The result
+    is a view into the full convolution, equal to that of the call without it.
+    """
+    if spectra is None:
+        return fftconvolve(image, kernel, mode="same")
+    shape = tuple(next_fast_len(n + m - 1, True) for n, m in zip(image.shape, kernel.shape))
+    if shape not in spectra:
+        spectra[shape] = rfft2(kernel, shape)
+    full = irfft2(rfft2(image, shape) * spectra[shape], shape)
+    y0, x0 = kernel.shape[0] // 2, kernel.shape[1] // 2
+    return full[y0 : y0 + image.shape[0], x0 : x0 + image.shape[1]]

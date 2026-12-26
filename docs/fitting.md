@@ -95,7 +95,8 @@ the output catalog (`err_<i>` and `err_pred_<i>`; see {doc}`outputs`):
   becomes the identity, so `err` also accounts for the flux–shift covariance.
   For scenes up to 500 templates the inverse diagonal is obtained by dense
   inversion; larger scenes use one sparse LU factorization and per-column
-  back-solves.
+  back-solves. If the matrix is singular or indefinite (`reg_flux = 0` with
+  identical templates), the errors it cannot give are NaN, and the log warns.
 - **`err_pred`** — the isolated-source prediction
   $1/\sqrt{\sum_\mathrm{pix} w\,T_i^2}$, which ignores template covariance
   entirely. It is a depth map in disguise: it depends only on the weight map
@@ -116,7 +117,8 @@ iterative convergence to fail), returned as the dict `{"cg_info": 0}`;
 `FLAG_HAS_NAN = 0x08`, `FLAG_OUTSIDE_WEIGHT = 0x10`, `FLAG_SHIFTED = 0x20`,
 `FLAG_DEBLENDED = 0x40`, `FLAG_SATURATED = 0x80`. During fitting,
 `predicted_errors` sets `FLAG_SUM_ZERO` (and returns an infinite `err_pred`)
-for templates with zero weighted support. The bitmask is written to the
+for templates with zero weighted support; the fit table then has no flux or
+error for them (`bad_value`). The bitmask is written to the
 `flag` column of the fit table.
 
 ## Scenes: partitioning the fit
@@ -197,6 +199,23 @@ scene, out to at most `max_merge_radius` pixels so merges stay local
 (underfilled scenes with no neighbor within the radius stay as they are).
 The pipeline calls it through `generate_scenes`.
 
+### Where a scene ends
+
+In a crowded field the coupled sources form one component of thousands of
+templates (COSMOS F770W: 192,555 of 275,118), and `scene_max_size` and
+`scene_max_merge_radius` cut it, through blends too. That does not touch the
+fluxes. Scenes serve the astrometry: when their shifts have settled,
+{meth}`mophongo.scene_fitter.SceneFitter.solve_field` solves the fluxes of the
+whole field together, with the bound of `fit_method`, and takes the errors
+from groups of neighboring sources with all sources that overlap them. The solve is sparse
+(conjugate gradients on an active set) and takes seconds for a full field.
+
+A saturated star has a scene of its own (see below). The field solve includes
+it, so its neighbors do not keep its light.
+
+A source blended with one across a scene boundary is no astrometric anchor: in
+its own scene it looks isolated, and it could pull the shift off by pixels.
+
 ### generate_scenes
 
 {func}`mophongo.scene.generate_scenes` is the one-call entry point used by the
@@ -216,7 +235,9 @@ else is partitioned on its own, and the saturated templates get scenes
 afterwards: fragments sharing a `sat_group` id (the star's core segment id,
 from `FLAG_SATURATED_*` — see {doc}`repair`) are the oversplit pieces of one
 star and go into one scene together, fitted jointly with a single rigid
-shift. These scenes never pass through the merge step, so they are exempt
+shift, every fragment an anchor. With `FitConfig.astrom_saturated_shift`
+`False` such a scene gets no shift (solved flux-only, `flag_astrom` `-1`).
+These scenes never pass through the merge step, so they are exempt
 from `minimum_bright` by construction. All parameters and defaults are
 documented in the {doc}`api` reference.
 
@@ -326,7 +347,7 @@ makes every `err_pred` equal to 1, so the floor is NNLS on `x_w + k`, the same
 routine with the right-hand side shifted by `k A_w 1`. Whichever runs, the
 unconstrained fluxes are returned in `info["flux_uncon"]` and
 `info["at_bound"]` marks the components sitting on the bound (zero or the
-floor); their `err` is the unconstrained `sqrt(diag(A^-1))`, which is not a
+floor), written to the fit table as `flag_bound_<i>`; their `err` is the unconstrained `sqrt(diag(A^-1))`, which is not a
 symmetric 1σ interval for a parameter at a constraint. On the joint
 flux+shift path `"nnls"` and `"floor"` constrain the fluxes only; the shift
 coefficients stay free. {func}`mophongo.scene_fitter.build_normal` is the module-level,
@@ -345,7 +366,10 @@ T_i(\mathbf{r} - \boldsymbol{\delta}) \approx
 T_i - \delta x\,\partial_x T_i - \delta y\,\partial_y T_i ,
 $$
 
-with gradients from `np.gradient` of the template stamp. The shift field is a
+with gradients from `np.gradient` of the template stamp
+({meth}`mophongo.templates.Template.gradients`). On the upsample path that is
+the shifted stamp from before the block projection, and the gradients are then
+averaged over the native-pixel blocks like the template. The shift field is a
 Chebyshev polynomial over scene coordinates scaled to roughly $[-1, 1]$:
 $\delta x(x,y) = \sum_k \beta^x_k\,\phi_k(u,v)$ and likewise for $\delta y$,
 where $\phi_k$ are the 2-D Chebyshev cross terms
@@ -422,7 +446,9 @@ $+\boldsymbol{\delta}$ — so with `apply_shifts=True`
 {func}`mophongo.templates.Templates.apply_template_shifts` resamples each
 template by $(+dx, +dy)$ onto the image, always interpolating from the
 original unshifted stamp with the accumulated total shift so repeated passes
-do not accumulate interpolation smoothing. The accumulated offset is tracked
+do not accumulate interpolation smoothing. On the upsample path the shift is
+applied to the convolved stamp from before the block projection, and the result
+is projected onto the native-pixel blocks again. The accumulated offset is tracked
 on `tmpl.shifted` and `FLAG_SHIFTED` is set. Passes whose increment is below
 0.01 pixel in both axes are skipped.
 
@@ -440,13 +466,21 @@ tolerance it cannot start moving again and it leaves the pass list; the
 remaining passes iterate only the scenes still moving. Each scene records what
 happened in `Scene.astrom_step` (its last increment), `Scene.astrom_niter`
 (passes used) and `Scene.astrom_converged`. Scenes still above tolerance when
-the budget runs out hold their last iterate rather than a converged solution,
-and the run logs a warning naming the worst of them — usually crowded scenes,
-or ones whose bright anchors are marginally sampled.
+the budget runs out fall back to zero shift: their templates are returned to
+the catalog positions before the closing flux-only solve, and they keep
+`flag_astrom` `1`. Their last iterate can be far off (in the Abell 2744
+full-field fits of 2026-12-07, 4 to 14 fit pixels and once 41, where converged
+scenes with five or more anchors sit at a median below one pixel), so the
+catalog position is the safer basis for their fluxes. The run logs a warning
+naming the worst of them: usually crowded scenes, or ones whose bright anchors
+are marginally sampled.
+`Scene.shifts` and `sigma_shift` of such a scene still describe its last
+pass, as a record of what was rejected.
 
 A verdict is only recorded where a shift was actually fitted.
 `astrom_converged` stays `None` — and `flag_astrom` `-1` — for a flux-only
-run and for scenes with too few bright anchors to carry a shift block. Those
+run, for scenes with too few bright anchors to carry a shift block, and for
+scenes of saturated templates when `astrom_saturated_shift` is `False`. Those
 templates trivially do not move, and reporting that as convergence would
 claim an astrometric solution that was never solved for.
 
@@ -456,7 +490,8 @@ and *then* resamples the templates, so the fluxes it produced belong to the
 basis as it stood before that pass's shift — the last applied shift is never
 accounted for. Without the closing pass the stored fluxes, errors, model and
 residual would describe a template basis that no longer exists. The extra
-solve leaves the fitted shifts alone and costs one pass.
+solve leaves the fitted shifts alone and costs one pass. The fluxes of the
+whole field are then solved together on these templates (see *Where a scene ends*).
 
 The tolerance is a stopping rule, not an accuracy claim, and `0.1` fit-grid
 pixels is chosen against the noise rather than against the arithmetic. The
@@ -468,6 +503,57 @@ mismatch is a bias, which no number of passes removes. Tightening the
 tolerance buys passes, not precision. Because the fit grid is the
 high-resolution grid on the upsample path, and not the grid of the band being
 fitted, the run logs the tolerance in mas alongside pixels.
+
+### Post-run field check
+
+Each scene fits its own shift, and a few go wild. In the Abell 2744 run4 fits
+(MIRI v0.3, 2026-12-07) 6-9% of the scenes per band were 4 to 46 fit pixels
+off the shifts of their well-anchored neighbors, which scatter about each
+other by 0.4-0.8 px: scenes that did not converge, and saturated groups. A
+scene with one or two anchors can also walk several pixels onto an
+untemplated neighbor and converge there (review finding F094), and a scene
+with no anchor fits no shift at all while its neighbors follow a coherent
+band offset (F148). Once every scene of a band has been through the passes,
+`Pipeline._astrom_field_check` compares each scene's shift with the shift
+field of its neighbors ({mod}`mophongo.astrom_field`) and re-solves the wild
+ones. `FitConfig.astrom_field_check` switches it on (off by default).
+
+* **Trusted** scenes: converged, at least `astrom_field_min_anchors` (5)
+  anchors, not a saturated group.
+* **Field** at a scene, from its neighbors only and with the scene itself
+  left out (recorded as `field_source`): the median shift of the trusted
+  scenes within `astrom_field_radius_arcmin` (1') of its center, if there are
+  three or more (`trusted_r1`); otherwise of the five nearest trusted scenes
+  within twice the radius, if three or more (`trusted_r2`); otherwise of all
+  scenes within twice the radius that hold a fitted shift of their own (at
+  least one anchor, not a saturated group, converged or with the last iterate
+  of a scene that did not converge; a scene that fell back to zero has none),
+  if three or more (`fitted_r2`, the local fitted field, robust to a few wild
+  ones); otherwise the scene has no field (`none`) and is left as it is. A
+  band median is never imposed across a gap, so a sub-mosaic with its own
+  offset and too few trusted scenes keeps that offset.
+* **sigma**: the band's per-axis scatter of trusted scenes about the field
+  (those whose field came from trusted neighbors),
+  median(\|shift - field\|) / 1.1774.
+* **Wild**: \|shift - field\| > max(`astrom_field_nsigma` (5) sigma,
+  `astrom_field_floor_px` (1 px)), or not converged, or a saturated group, or
+  no shift fitted (no anchors).
+* With fewer than `astrom_field_min_trusted` (10) trusted scenes the band has
+  no field: the reference is zero shift, and a scene is wild beyond
+  `astrom_field_abs_px` (3 px), or when not converged or a saturated group. A
+  scene that fitted no shift is not wild there, and a wild scene already at
+  zero (one that fell back after not converging, or a saturated group fitted
+  without shift) is left as it is, keeping `flag_astrom` `1` or `-1`.
+
+A wild scene's templates are set to the reference shift (resampled once from
+their pre-shift pixels) and its fluxes solved flux-only, as the closing solve
+does; its shift is not fitted again. It is flagged `flag_astrom` `2`, and the
+scene catalog keeps both its fitted shift (`dx_fit`, `dy_fit`) and the field
+(`dx_field`, `dy_field`), with `dx`, `dy` the shift applied. The field keeps a
+real regional offset that a whole patch of scenes shares (a misregistered
+sub-mosaic, as in the north-west of the A2744 F1000W mosaic) where a fallback
+to zero would discard it. `mophongo astrometry <out_dir>` applies the same
+rule to a finished run without refitting ({doc}`outputs`).
 
 ### Anchor leverage
 
@@ -555,9 +641,17 @@ page.
 | `astrom_leverage_cap` | `float \| None` | `0.9` | Cap each anchor's leverage at this quantile of the scene's anchor information. Bounds how much one bright source can move the shift field; `None` leaves the weights alone. |
 | `astrom_robust` | `bool` | `True` | Weight each anchor by how well it agrees with the shift field its neighbours define, and by how well its own stamp fits once it is allowed to move ({mod}`mophongo.astrom_robust`). Set `False` to recover the unweighted fit. |
 | `astrom_exclude_stars` | `bool` | `False` | Exclude `is_star` templates from the shift fit. Off by default: unsaturated stars are the best anchors, and saturated ones already sit in singleton scenes. |
+| `astrom_saturated_shift` | `bool` | `True` | Fit one rigid shift to each scene of saturated templates, every fragment an anchor. `False` solves those scenes flux-only with no anchors (`flag_astrom` `-1`): a saturated group is often a bright galaxy shredded into blended fragments, and in the Abell 2744 run4 fits its rigid shift often did not converge, running to 4-14 fit pixels. |
 | `astrom_model` | `str` | `"poly"` | Model for the separate (non-joint) astrometry step: `"poly"` or `"gp"`; any other value raises `ValueError`. The joint path ignores it and always uses the polynomial basis. |
 | `astrom_centroid` | `str` | `"centroid"` | Shift measurement for the separate step: `"centroid"` or `"correlation"`; any other value raises `ValueError`. |
-| `astrom_kwargs` | `dict` | `{"poly": {"order": 0}, "gp": {"length_scale": 400}}` | Per-model options; the joint scene fit reads `astrom_kwargs["poly"]["order"]`. |
+| `astrom_kwargs` | `dict` | `{"poly": {"order": 0}, "gp": {"length_scale": 400}}` | Per-model options; the joint scene fit reads `astrom_kwargs["poly"]["order"]`, and takes 0 with a warning if it is not given. |
+| `astrom_field_check` | `bool` | `False` | After all scenes of a band are solved, re-solve the scenes whose shift went wild, and the scenes with no anchor, at the shift field of their trusted neighbors (flux-only, `flag_astrom` `2`); see "Post-run field check". |
+| `astrom_field_min_anchors` | `int` | `5` | Anchors a converged scene needs to be trusted by the field check. |
+| `astrom_field_radius_arcmin` | `float` | `1.0` | The field at a scene is the median shift of the trusted scenes within this radius. |
+| `astrom_field_nsigma` | `float` | `5.0` | A scene is wild beyond this many sigma of the trusted scenes' scatter about the field ... |
+| `astrom_field_floor_px` | `float` | `1.0` | ... and never closer than this (fit-grid pixels). |
+| `astrom_field_min_trusted` | `int` | `10` | Fewer trusted scenes in the band: no field; the reference is zero shift. |
+| `astrom_field_abs_px` | `float` | `3.0` | Without a field, a scene is wild beyond this shift (fit-grid pixels). |
 | `multi_resolution_method` | `str` | `"upsample"` | Multi-resolution handling (see {doc}`pipeline`). |
 | `normal` | `str` | `"tree"` | Normal-matrix builder; only `"tree"` is implemented. |
 | `scene_minimum_anchors` | `int` | `10` | Minimum bright anchors per scene; smaller scenes are merged. Also the gate for `astrom_robust`, which raises it to `max(scene_minimum_anchors, 2p)` for a `p`-term shift field. |

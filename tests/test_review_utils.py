@@ -58,11 +58,11 @@ def _subprocess_env() -> dict[str, str]:
 def test_downsample_psf_half_pixel_shift_does_not_broaden_psf() -> None:
     """F191: the half-pixel shift before binning interpolates instead of smoothing.
 
-    The odd-stamp, even-k branch shifts the PSF by (k - 1) / 2 pixels and then
+    At this size the function shifts the PSF by +(k - 1) / 2 pixels and then
     block-sums it. The result must match block-summing a PSF that was built at
     the shifted center, to well within one percent in width.
     """
-    n, k, fwhm = 51, 2, 3.0
+    n, k, fwhm = 53, 2, 3.0
     c = (n - 1) / 2
     psf = utils.gaussian(n, fwhm=fwhm, x0=c, y0=c)
     out = utils.downsample_psf(psf, k)
@@ -74,6 +74,17 @@ def test_downsample_psf_half_pixel_shift_does_not_broaden_psf() -> None:
     xr, yr, sr = _moment_sigma(ref)
     assert abs(xo - xr) < 0.01 and abs(yo - yr) < 0.01
     assert so == pytest.approx(sr, rel=0.01)
+
+
+@pytest.mark.parametrize("k", [2, 3, 4])
+def test_downsample_psf_keeps_the_kernel_centered(k: int) -> None:
+    """A kernel centered on n // 2 stays centered on M // 2 for every size, also a non-square one."""
+    for n in range(99, 105):
+        ny, nx = n, n + 1
+        kernel = utils.gaussian((ny, nx), fwhm=6.0 * k, x0=nx // 2, y0=ny // 2)
+        out = utils.downsample_psf(kernel, k)
+        xo, yo, _ = _moment_sigma(out)
+        assert (xo, yo) == pytest.approx((out.shape[1] // 2, out.shape[0] // 2), abs=0.02), (n, k)
 
 
 # ---------------------------------------------------------------------------

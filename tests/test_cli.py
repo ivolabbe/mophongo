@@ -81,17 +81,23 @@ def run_dir(tmp_path):
     gdf = gpd.GeoDataFrame(
         {
             "psf_key": [0, 1],
+            "psf_key_1": [0, 1],
+            "psf_key_2": [0, 1],
             "kernel_method": ["wiener", "wiener"],
             "kernel_reg": [1e-3, 1e-3],
             "kernel_psf_source": [_KERNEL_PSF_SOURCE] * 2,
             "psf_size": [4.0, 4.0],
+            "grid": ["detection"] * 2,
         },
         geometry=halves,
         crs="EPSG:4326",
     )
     prm = PSFRegionMap(gdf, psfs=np.stack([_kernel(1.0), _kernel(2.5)]))
-    for kind in ("kernel", "psf_lo", "psf_hi"):
+    for kind in ("kernel", "psf_lo"):
         prm.to_file(out / f"tiny_{kind}.geojson")
+    # nearly a point, so that the kernel is the right one for psf_lo
+    prm.psfs = np.stack([_kernel(0.3)] * 2)
+    prm.to_file(out / "tiny_psf_hi.geojson")
 
     cfg = {
         "name": "tiny",
@@ -141,8 +147,49 @@ def test_psf_cli_writes_the_region_stamp_with_the_reference_grid_wcs(run_dir, tm
     assert proj_plane_pixel_scales(w)[0] * 3600 == pytest.approx(0.04, rel=1e-6)
 
 
-def test_psf_cli_from_a_run_config_picks_the_bands_own_grid(run_dir, tmp_path):
-    """--map-kind psf_lo resolves the map and takes sci_lo's pixel scale."""
+def _set_pscale(path, pscale: float) -> None:
+    """Rewrite a region map with a stored pixel scale."""
+    prm = PSFRegionMap.from_geojson(str(path))
+    prm.pscale = pscale
+    prm.to_file(path)
+
+
+def test_psf_lo_stamp_wcs_has_the_scale_of_the_map(run_dir, tmp_path):
+    """The lo-res stamps are drizzled onto the detection grid (0.04"), not sci_lo's (0.08")."""
+    from astropy.wcs.utils import proj_plane_pixel_scales
+
+    _set_pscale(run_dir / "tiny_psf_lo.geojson", 0.04)
+    out = psf_to_fits(run_dir / "tiny.json", RA - 0.1, DEC, tmp_path / "p.fits", kind="psf_lo")
+    hdr = fits.getheader(out)
+    assert hdr["PSCALE"] == pytest.approx(0.04)
+    np.testing.assert_allclose(proj_plane_pixel_scales(WCS(hdr)) * 3600, 0.04, rtol=1e-6)
+    assert WCS(hdr).wcs.crval == pytest.approx([RA - 0.1, DEC], abs=1e-9)
+
+
+@pytest.mark.parametrize("cd", [True, False])
+def test_stamp_wcs_rescales_and_keeps_the_orientation(cd):
+    """A rotated parent grid keeps its position angle at another pixel scale."""
+    c, s = np.cos(0.4), np.sin(0.4)
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    matrix = np.array([[-c, s], [s, c]])
+    if cd:
+        w.wcs.cd = matrix * 0.08 / 3600
+    else:
+        w.wcs.pc, w.wcs.cdelt = matrix, [0.08 / 3600] * 2
+    # WCS.to_header() writes PC cards, so give the CD ones by hand
+    hdr = w.to_header()
+    if cd:
+        for key in ("PC1_1", "PC1_2", "PC2_1", "PC2_2", "CDELT1", "CDELT2"):
+            hdr.pop(key, None)
+        for i, j in ((1, 1), (1, 2), (2, 1), (2, 2)):
+            hdr[f"CD{i}_{j}"] = w.wcs.cd[i - 1, j - 1]
+    out = stamp_wcs((5, 5), RA, DEC, ref_header=hdr, pixel_scale=0.04)
+    np.testing.assert_allclose(out.pixel_scale_matrix * 3600, matrix * 0.04, atol=1e-12)
+
+
+def test_psf_cli_of_a_map_without_a_scale_takes_sci_lo(run_dir, tmp_path):
+    """An old map stored no pixel scale; its psf_lo stamps are on sci_lo's grid."""
     out = tmp_path / "psf_lo.fits"
     psf_to_fits(run_dir / "tiny.json", RA - 0.1, DEC, out, kind="psf_lo")
 
@@ -254,7 +301,13 @@ def test_stamps_and_diag_cli_from_a_run_directory(run_dir, monkeypatch):
     Table(rows=[(1, 1, 32.0, 32.0, 0.0, 0.0, 2.5, 0.1, 1)],
           names=["id", "id_parent", "x", "y", "dx", "dy", "flux", "err", "id_scene"],
           ).write(run_dir / "tiny_templates.fits")
-    monkeypatch.setattr(Pipeline, "_ensure_maps", lambda self: None)
+    for kind in ("psf_hi", "psf_lo"):
+        _set_pscale(run_dir / f"tiny_{kind}.geojson", 0.04)
+
+    def load_fit_maps(self):
+        self.prm_lo = PSFRegionMap.from_geojson(str(run_dir / "tiny_psf_lo.geojson"))
+
+    monkeypatch.setattr(Pipeline, "_load_fit_maps", load_fit_maps)
 
     main(["stamps", str(run_dir), "1", "--half-size", "8"])
     main(["diag", str(run_dir), "1", "--size", "21"])
@@ -265,12 +318,17 @@ def test_stamps_and_diag_cli_from_a_run_directory(run_dir, monkeypatch):
         assert hdul[0].header["FLUX"] == pytest.approx(2.5)
         # the hi-res map is picked up from its cached geojson
         psf_hi_hdr = hdul["PSF_HI"].header.copy()
+        psf_lo_hdr = hdul["PSF_LO"].header.copy()
     assert {"IMG_HI", "IMG_LO", "MODEL", "RESID", "PSF_HI"} <= set(names)
     # the PSF stamp is centered on the source, not on the map or the mosaic
     cat = Table.read(json.loads((run_dir / "tiny.json").read_text())["catalog"])
     assert WCS(psf_hi_hdr).wcs.crval == pytest.approx(
         [cat["ra"][0], cat["dec"][0]], abs=1e-9
     )
+    # both stamps are on the detection grid, whatever the grid of sci_lo
+    for hdr in (psf_hi_hdr, psf_lo_hdr):
+        matrix = WCS(hdr).pixel_scale_matrix
+        assert np.sqrt(abs(np.linalg.det(matrix))) * 3600 == pytest.approx(0.04, rel=1e-6)
     assert (run_dir / "tiny_1_subphot.png").exists()
 
 

@@ -16,14 +16,16 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 
 import numpy as np
+import pytest
 from numpy.polynomial.chebyshev import chebval
+from astropy.table import Table
 from scipy.ndimage import shift as nd_shift
 
 from utils import make_simple_data
 from mophongo.psf import PSF
 from mophongo.templates import Templates, Template
 from mophongo.fit import SparseFitter, FitConfig
-from mophongo.astrometry import AstroCorrect, AstroMap, cheb_basis
+from mophongo.astrometry import AstroCorrect, AstroMap, cheb_basis, measure_template_shifts
 from mophongo.scene import make_scene_basis, assemble_scene_system_AB
 from mophongo.scene_fitter import SceneFitter, build_normal
 
@@ -118,6 +120,29 @@ def test_astromap_recovers_shift():
 # ---------------------------------------------------------------------------
 
 
+def test_correlation_shift_has_no_zero_point_offset():
+    """The correlation method returns the true shift at every sub-pixel phase of the source.
+
+    It measured from the source position in the cutout instead of the zero-lag pixel, which
+    gave 0 to -1 pixel per axis for two identical images.
+    """
+    y, x = np.mgrid[:80, :80]
+
+    def star(x0: float, y0: float) -> np.ndarray:
+        return np.exp(-((x - x0) ** 2 + (y - y0) ** 2) / (2 * 2.0**2))
+
+    am = AstroMap(order=0, method="correlation")
+    for x0, y0 in np.random.default_rng(1).uniform(35, 45, (10, 2)):
+        for sx, sy in ((0.0, 0.0), (0.4, -0.3)):
+            img1, img2 = star(x0, y0), star(x0 + sx, y0 + sy)
+            _, dx, dy, _ = am._measure(img1, img2, Table({"x": [x0], "y": [y0]}))
+            np.testing.assert_allclose([dx[0], dy[0]], [sx, sy], atol=0.05)
+            tmpl = Template(img1, (x0, y0), (40, 40), label=1)
+            tmpl.flux, tmpl.err = 100.0, 1.0
+            _, dx, dy, _ = measure_template_shifts([tmpl], [1.0], img2 - img1, method="correlation")
+            np.testing.assert_allclose([dx[0], dy[0]], [sx, sy], atol=0.05)
+
+
 def test_apply_template_shifts_uses_shift_field():
     data = np.zeros((7, 7))
     data[3, 3] = 1.0
@@ -139,6 +164,47 @@ def test_apply_template_shifts_uses_shift_field():
     # the catalog position
     assert np.allclose(tmpl.shifted, (0.5, -0.25))
     assert np.allclose(tmpl.to_shift, (0.0, 0.0))
+
+
+@pytest.mark.parametrize("k", [2, 3, 6])
+def test_shift_on_native_pixel_blocks_keeps_the_flux(k):
+    """A shift by part of a native pixel moves the source under the pixels.
+
+    The data are a Gaussian (FWHM 2.7 native pixels) summed over native pixels
+    and block-replicated ``k`` x ``k``, as the upsample path does. A template
+    built at the unshifted position must match them after the shift.
+    """
+    n, h = 40 * k, 12 * k
+    sigma = 2.7 * k / 2.3548
+    x0 = y0 = 20.3 * k
+
+    def on_grid(dx, dy):
+        x = np.arange(n)
+        gx = np.exp(-0.5 * ((x - x0 - dx) / sigma) ** 2)
+        gy = np.exp(-0.5 * ((x - y0 - dy) / sigma) ** 2)
+        return np.outer(gy, gx) / (2 * np.pi * sigma**2)
+
+    for shift in (0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0):  # native pixels
+        dx, dy = shift * k, -0.6 * shift * k
+        native = on_grid(dx, dy).reshape(n // k, k, n // k, k).sum(axis=(1, 3))
+        data = np.repeat(np.repeat(native, k, axis=0), k, axis=1) / k**2
+        tmpl = Template(on_grid(0, 0), (x0, y0), (2 * h, 2 * h), label=1)
+        tmpl = tmpl.project_to_block_replicated_grid(k)
+        # two passes: the second one adds to the first
+        for part in (0.8, 0.2):
+            tmpl.to_shift = part * np.array([dx, dy])
+            Templates.apply_template_shifts([tmpl])
+
+        model = tmpl.data[tmpl.slices_cutout]
+        cut = data[tmpl.slices_original]
+        assert np.sum(model * cut) / np.sum(model**2) == pytest.approx(1.0, abs=0.002)
+        assert np.abs(model - cut).max() < 0.002 * cut.max()
+
+    # block-replicated pixels alone cannot be shifted
+    del tmpl._data_unshifted
+    tmpl.to_shift = np.array([0.5, 0.5])
+    with pytest.raises(RuntimeError, match="released"):
+        Templates.apply_template_shifts([tmpl])
 
 
 def test_build_poly_predictor_returns_expected_shift():

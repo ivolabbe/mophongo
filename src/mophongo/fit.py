@@ -81,6 +81,13 @@ class PhotConfig:
     # Catalog aperture: a diameter, or the name of a table column holding one
     aperture_catalog: float | str | None = None
     units: str = "arcsec"  # "arcsec" or "pix", for both apertures above
+    # Scale the template's sum in the catalog aperture up for the area that
+    # other segments cover, as aperpy (sep) scaled the catalog's aperture flux.
+    # est3 colors of blended sources then agree with the catalog's bands, and
+    # their totals take over the catalog's own excess
+    # (docs/TOTAL_CORRECTIONS.md, section 6). Only for catalogs measured that
+    # way: MINERVA, UNCOVER v5.5.
+    aperture_neighbor_scaling: bool = False
 
     # Catalog-side aperture-to-total, `totcor_cat`: total flux over the flux in
     # the catalog aperture, both on the detection catalog's own convention.
@@ -130,8 +137,9 @@ class FitConfig:
     # Neither constrained mode is free at the faint end: truncating the
     # negative half of the noise distribution biases any stack or average of
     # faint sources high, and removes the negative tail empirical depth
-    # estimates rely on. The unconstrained fluxes come back in
-    # `info["flux_uncon"]` whichever mode runs, so nothing is lost.
+    # estimates rely on. The fit table marks the fluxes held at the bound with
+    # `flag_bound_<i>` = 1. The unconstrained fluxes come back in
+    # `info["flux_uncon"]` of the scene solution, which is not written to disk.
     #
     # "floor" is the default (2026-12-05; "nnls" before): feasible and
     # self-consistent like "nnls", without its faint-end bias (below). "clip"
@@ -191,6 +199,14 @@ class FitConfig:
     # default: unsaturated stars are the best astrometric anchors, and
     # saturated ones are already isolated into their own scenes.
     astrom_exclude_stars: bool = False
+    # Fit one rigid shift to each saturated-template scene (the fragments of
+    # one FLAG_SATURATED_TMPL group, every fragment an anchor). False solves
+    # such a scene flux-only and reports "no shift fitted" (flag_astrom -1).
+    # In the Abell 2744 run4 fits (2026-12-07) the rigid shift failed to
+    # converge in 5-8 of 13-18 such scenes per band and ran to 4-14 fit
+    # pixels: a group is often a bright galaxy shredded into blended
+    # fragments, and its MIRI light need not follow them.
+    astrom_saturated_shift: bool = True
     # Cap each astrometric anchor's leverage at this quantile of the scene's
     # anchor information (a_i^2 <G,w,G>), or None to leave weights alone.
     # Leverage grows as flux squared, so one bright source can carry a scene
@@ -215,6 +231,31 @@ class FitConfig:
     # `astrom_leverage_cap` is the only protection left. Set False to recover
     # the unweighted fit.
     astrom_robust: bool = True
+    # Post-run field check (mophongo.astrom_field): after all scenes of a band
+    # are solved, a scene whose shift went wild -- more than
+    # max(astrom_field_nsigma sigma, astrom_field_floor_px) off the median
+    # shift of its neighbors (trusted within astrom_field_radius_arcmin, else
+    # trusted within twice it, else fitted within twice it; none: left alone;
+    # never the band median across a gap) (review
+    # finding F094), or not converged, or a saturated group, or with no shift
+    # fitted at all (F148) -- is re-solved flux-only with its shift fixed at
+    # that field value (flag_astrom 2). Trusted: converged, at least
+    # astrom_field_min_anchors anchors, not a saturated group; sigma is the
+    # band's per-axis scatter of trusted scenes about the field. With fewer
+    # than astrom_field_min_trusted trusted scenes there is no field: the
+    # reference is zero shift, a scene is wild beyond astrom_field_abs_px (or
+    # not converged, or a saturated group), and a scene already at zero stays
+    # as it is. Shifts in fit-grid pixels. In the Abell 2744 run4 fits
+    # (2026-12-07) 6-9% of the scenes per band were 4-46 px off the field of
+    # their neighbors, where trusted scenes scatter by 0.4-0.8 px. Off by
+    # default: switching it on changes the fluxes of those scenes.
+    astrom_field_check: bool = False
+    astrom_field_min_anchors: int = 5
+    astrom_field_radius_arcmin: float = 1.0
+    astrom_field_nsigma: float = 5.0
+    astrom_field_floor_px: float = 1.0
+    astrom_field_min_trusted: int = 10
+    astrom_field_abs_px: float = 3.0
     # 'poly' or 'gp'. Only read by the non-joint `AstroCorrect` path
     # (`astrometry.py:329`); the joint path takes its basis order straight from
     # `astrom_kwargs["poly"]["order"]` (`scene.py:1475`) and never branches on
@@ -291,6 +332,12 @@ class FitConfig:
     psf_wings_snrlo: float = 5.0
     psf_wings_blend_p: float = 2.0
     psf_wings_rms: float | None = None  # None: robust_sigma of the detection image
+    # True: normalise the template after the neighbour-owned pixels are zeroed,
+    # so a blended source is not credited with its own wing light on a
+    # neighbour's segment; that light is already in the neighbour's flux. It
+    # multiplies flux_<i>_total by the ee_tmpl of the default (False) and leaves
+    # ap_flux_est3_<i> alone. docs/templates.md, "Normalization order".
+    psf_wings_norm_after_zeroing: bool = False
     wren_ee_fraction: float = 0.95  # EE fraction setting the support cap R95
     wren_fit_snrlo_psf: float = 10.0  # core-weight onset is 1.5x this
     wren_wings_snr_psf: float = 3.0  # per-annulus weight onset
@@ -308,7 +355,7 @@ class FitConfig:
     # Cap on templates per scene. Components over it are split by raising the
     # coupling threshold locally (inside that component only), and the merge
     # pass that follows will not grow a scene back past it; the accepted local
-    # leakage is logged. None = no cap. The cost of a scene is quadratic in its
+    # leakage is logged at DEBUG. None = no cap. The cost of a scene is quadratic in its
     # size -- the joint flux+shift solve forms a dense n x n Schur complement --
     # so this is what keeps the solve tractable, not just tidy.
     scene_max_size: int | None = 1000
@@ -332,6 +379,8 @@ class FitConfig:
     # length its shift field assumes, tight enough to break up the dendritic
     # cases. np.inf disables all three, the behaviour before 2026-08-13.
     scene_max_merge_radius: float = 1500.0
+    # Both limits cut through blends in a dense field. That is no harm: scenes serve the
+    # astrometry only, and the fluxes of the whole field are solved together afterwards.
     generate_scene_catalog: bool = False  # If True, generate scene catalog and exit
     # Fit one constant sky level per scene together with the fluxes, instead of
     # subtracting the smooth background map (group_sky.py). For confused images
@@ -356,6 +405,14 @@ class FitConfig:
                 f"astrom_centroid must be 'centroid' or 'correlation', got "
                 f"{self.astrom_centroid!r}"
             )
+        # The joint scene solve always reads the order of the polynomial basis.
+        poly = self.astrom_kwargs.get("poly") or {}
+        if "order" not in poly:
+            logger.warning(
+                "astrom_kwargs has no poly order: the scene astrometry uses order 0, one "
+                "constant shift per scene"
+            )
+            self.astrom_kwargs = {**self.astrom_kwargs, "poly": {"order": 0, **poly}}
         if not self.fit_astrometry_joint and self.fit_astrometry_niter > 0:
             logger.warning(
                 "fit_astrometry_joint=False: the scene solve fits fluxes only and "
@@ -363,6 +420,9 @@ class FitConfig:
                 "separate AstroCorrect step is not part of the pipeline",
                 self.fit_astrometry_niter,
             )
+
+        # columns are created with this value: an int (JSON -99) would make them int64
+        self.bad_value = float(self.bad_value)
 
         # Coerce a JSON `phot` object into a PhotConfig, as RunConfig does for
         # `psf`. Unknown keys raise rather than being ignored: a misspelled

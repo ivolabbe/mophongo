@@ -12,7 +12,8 @@ index.
 Region maps are used in two roles:
 
 - **PSF maps** (one per band): each region carries the drizzled PSF evaluated
-  at the region centroid. Built by
+  at the region centroid, or at a point inside the region when the centroid lies
+  outside it. Built by
   {meth}`mophongo.pipeline.Pipeline.build_psfs`.
 - **Kernel maps** (one per fitted band pair): each region of the
   high-resolution/low-resolution overlay carries the PSF-matching kernel for
@@ -61,7 +62,7 @@ dpsf.load_jwst_stdpsf(local_dir="data/PSF",
 # regions from the exposure footprints, clipped to the mosaic outline
 prm = PSFRegionMap.from_footprints(dpsf.footprint, name="F444W").overlay_with(dpsf.driz_footprint)
 centroids = [(c.x, c.y) for c in prm.regions.geometry.centroid]
-prm.psfs = dpsf.get_psf_radec(centroids, size=4.0)  # (n_regions, ny, nx), indexed by psf_key
+prm.psfs = dpsf.get_psf_radec(centroids, size=4.0, center=True)  # (n_regions, ny, nx), indexed by psf_key
 prm.pscale = dpsf.driz_pscale                       # arcsec per stamp pixel
 
 ra, dec = 34.30323, -5.11131
@@ -409,7 +410,9 @@ print(np.round(prm.ee_box, 3), round(prm.get_ee_box(10.0075, 0.005), 3))  # [0.9
 {meth}`mophongo.pipeline.Pipeline.build_psfs` builds one map per band. For
 each band it forms the region map from the exposure footprints of the
 band's {class}`mophongo.psf.DrizzlePSF`, clips it to the drizzled mosaic
-outline with `overlay_with`, and drizzles a PSF at every region centroid.
+outline with `overlay_with`, and drizzles a PSF at every region centroid, at
+the center of its stamp (`center=True`), so that the matching kernels carry no
+shift.
 The low-resolution cube optionally receives a Gaussian broadening (the
 `psf.blur_fwhm` run setting). Stamps keep their native sums, so a stamp sum
 is a realized encircled energy: {meth}`mophongo.pipeline.Pipeline.run` divides
@@ -464,12 +467,23 @@ FWHM; kernel maps record `kernel_method`, `kernel_reg`, and `psf_size`. On a
 later run the cached file is reloaded and its provenance compared with the
 current configuration:
 
-- a cached PSF map is reused only when pattern, size, and blur all match;
-  any disagreement (or a map predating provenance stamping) triggers a
-  rebuild, with the offending field named in the log;
-- a cached kernel map is reused only when the matching method matches; a
-  method change forces a rebuild, since the method affects the flux scale at
-  the percent level.
+- a cached PSF map is reused only when pattern, size, and blur all match and its
+  stamps are centered (`center`, since 2026-12-25); any disagreement (or a map
+  predating provenance stamping) triggers a rebuild, with the offending field named in the log;
+- a cached kernel map is reused only when the matching method and the stamp
+  size match; a method change forces a rebuild, since the method affects the
+  flux scale at the percent level. `build_psfs` removes the kernel map whenever
+  it writes new PSF maps (always with PSF image files). The kernel must also
+  fit the PSF maps: the first region's kernel has to return the flux of a point
+  source to 10%.
+
+That holds for a new fit. Reading a finished fit (`load_fit`, the `phot` step,
+`mophongo stamps` and `mophongo diag`, `load_data` in its directory) loads the
+maps the fit used, whatever their age and method, and never rebuilds or
+rewrites one. A new fit started from there (`load_data` or `load_fit`, then
+`run`) reads the maps again with the checks above. A missing map, or a kernel map that does not fit the PSF maps
+beside it, is an error that names the file. Lo-res stamps from before
+2026-12-13 are on the lo-res grid (no `grid` column) and are read at that scale.
 
 Passing `overwrite=True` to either builder forces a rebuild regardless. Maps
 are cached per run name, so distinct configurations should use distinct run

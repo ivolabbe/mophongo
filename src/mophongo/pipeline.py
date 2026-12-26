@@ -23,13 +23,13 @@ from copy import copy, deepcopy
 import logging
 import numpy as np
 from collections import defaultdict
-from collections.abc import Sequence as _SequenceABC
+from collections.abc import Iterator, Sequence as _SequenceABC
 
 from astropy.table import Table
 from astropy.wcs import WCS
 from astropy.nddata import Cutout2D, block_replicate, block_reduce
 from astropy.stats import mad_std
-from photutils.aperture import CircularAperture, aperture_photometry
+from photutils.aperture import CircularAperture
 from astropy.wcs.utils import proj_plane_pixel_scales
 from astropy.wcs.utils import proj_plane_pixel_scales
 
@@ -102,6 +102,22 @@ def human_bytes(n: float, binary: bool = True) -> str:
     return f"{size:.1f} {units[-1]}"
 
 
+#: Template pixels written to or read from a stamps file at a time (64 MiB)
+_STAMP_RUN = 1 << 24
+
+
+def _stamp_runs(offset: np.ndarray) -> Iterator[tuple[int, int]]:
+    """Runs ``(i, j)`` of consecutive templates with at most ``_STAMP_RUN`` pixels, or one larger template.
+
+    Template ``k`` has the pixels ``offset[k]`` to ``offset[k + 1]`` of its band.
+    """
+    i = 0
+    while i < len(offset) - 1:
+        j = max(i + 1, int(np.searchsorted(offset, offset[i] + _STAMP_RUN, side="right")) - 1)
+        yield i, j
+        i = j
+
+
 def _ignore_hierarch_warnings() -> None:
     """Install the filter that silences astropy's per-card HIERARCH warning.
 
@@ -163,6 +179,33 @@ def _cheb_order_from_coeffs(shifts: Sequence[float] | None) -> int | None:
     p = len(shifts) // 2
     order = int(round((np.sqrt(8.0 * p + 1.0) - 3.0) / 2.0))
     return order if order >= 0 and n_terms(order) == p else None
+
+
+def _scene_flag_astrom(scene: Any) -> int:
+    """The scene's ``flag_astrom``: how its astrometric shift ended.
+
+    2 when the post-run field check replaced the shift by the field of the
+    scene's neighbors, or by zero in a band without a field
+    (:meth:`Pipeline._astrom_field_check`); otherwise the convergence verdict:
+    0 converged, 1 not converged (fitted at zero shift), -1 no shift fitted.
+    """
+    if getattr(scene, "astrom_field_replaced", False):
+        return 2
+    return -1 if scene.astrom_converged is None else int(not scene.astrom_converged)
+
+
+def _set_template_shift(templates: Sequence[Template], dx: float, dy: float) -> None:
+    """Put templates at the total shift ``(dx, dy)``, whatever they had.
+
+    :meth:`Templates.apply_template_shifts` resamples each template once from
+    its pre-shift pixels to the new total, so the result is what the passes
+    would have produced had they stopped at ``(dx, dy)``. It raises when those
+    pixels have been released (``Pipeline.run`` drops them after the solve).
+    """
+    for tmpl in templates:
+        tmpl.shifted[:] = 0.0
+        tmpl.to_shift[:] = (float(dx), float(dy))
+    Templates.apply_template_shifts(templates, min_step=0.0)
 
 
 @dataclass
@@ -232,7 +275,7 @@ class PsfConfig:
     # Spatially constant PSFs read from image files, for facilities without
     # STDPSF grids or grizli per-frame WCS tables (Roman, Euclid, HST, Spitzer,
     # WISE, ground-based imaging). Each file is a centered stamp in the primary
-    # HDU; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
+    # HDU, best with an odd side; its pixel scale comes from a PIXSCALE card (arcsec) or its celestial
     # WCS, and is otherwise taken to be the band's mosaic scale. Stamps on
     # another scale are resampled onto the mosaic grid. The stamp sum is the PSF
     # throughput (encircled energy inside the stamp), so normalize the file to
@@ -241,6 +284,14 @@ class PsfConfig:
     # CRDS convention).
     file_hi: str | None = None
     file_lo: str | None = None
+    # How the mosaics were drizzled: the pixfrac and the drizzle kernel, which
+    # set the width of the model PSFs. None reads the PIXFRAC and KERNEL cards
+    # of sci_hi / sci_lo; a value here goes before the card. With neither, the
+    # run stops: nothing is assumed.
+    pixfrac_hi: float | None = None
+    pixfrac_lo: float | None = None
+    driz_kernel_hi: str | None = None
+    driz_kernel_lo: str | None = None
 
 
 @dataclass
@@ -316,7 +367,8 @@ class RunConfig:
     # their support.
     repair_psf_pattern: str = ""
     # Reuse a previous run's repair from the cache file when its recorded
-    # inputs (sci_hi/wht_hi paths + mtimes, patterns, repair_kwargs) match;
+    # inputs (sci_hi/wht_hi/segmap/catalog paths + mtimes, patterns,
+    # repair_kwargs, REPAIR_CACHE_VERSION) match;
     # the PSF fit is then skipped and the cached pixel patches and catalog
     # flags are applied instead.
     repair_reuse: bool = True
@@ -328,6 +380,9 @@ class RunConfig:
     # reload. Set None for a per-run cache in out_dir/repaired/.
     repair_cache_path: str | None = ".."
     bg_filter_sigma: float = 64.0  # get_bg_and_ivar background filter
+    # How often get_bg_and_ivar makes its source mask again on the lo-res image
+    # minus the background, to release the high end of a sky gradient. 0: one mask.
+    bg_mask_passes: int = 0
     footprint_filter: bool = True  # keep only sources with wht_lo > 0
     # Trial patch for fast iteration: ``{"center": [ra, dec], "radius": 1.5}``
     # (degrees, arcmin), optionally ``"margin"`` in arcsec. ``None`` = full
@@ -545,6 +600,48 @@ def _check_nested_grids(
 _NEST_TOL = 0.75
 
 
+def _check_map_grid(key: str, path: str | Path, ref_key: str, wcs_ref: WCS) -> None:
+    """Raise unless a segmentation or weight map has the shape of its mosaic.
+
+    The maps are used by array index. Where the shapes agree but the map's own
+    header places its corners more than half a pixel away, warn: the header may
+    be the wrong part.
+
+    Args:
+        key: Config key of the map, for the message.
+        path: The map; its first 2-D HDU is the one :func:`_read_image` takes.
+        ref_key: Config key of the mosaic it belongs to.
+        wcs_ref: WCS of that mosaic, with its ``array_shape``.
+
+    Raises:
+        ValueError: the shapes differ.
+    """
+    from astropy.io import fits
+
+    with fits.open(path, memmap=True) as hdul:
+        header = next((h.header for h in hdul if int(h.header.get("NAXIS", 0)) == 2), None)
+    if header is None:
+        raise ValueError(f"{key}: no 2-D image HDU in {path}")
+    ny, nx = int(header["NAXIS2"]), int(header["NAXIS1"])
+    if (ny, nx) != tuple(wcs_ref.array_shape):
+        raise ValueError(
+            f"{key}: {path} has {ny} x {nx} pixels (rows x columns), {ref_key} has "
+            f"{wcs_ref.array_shape[0]} x {wcs_ref.array_shape[1]}. The map is used by pixel "
+            "index, so it must be on the grid of its mosaic."
+        )
+    wcs = WCS(header)
+    if not (wcs.has_celestial and wcs_ref.has_celestial):
+        return
+    corners = np.array([[0.0, 0.0], [nx - 1.0, ny - 1.0]])
+    off = np.abs(wcs_ref.wcs_world2pix(wcs.wcs_pix2world(corners, 0), 0) - corners).max()
+    if not off <= 0.5:
+        logger.warning(
+            "%s %s: its WCS is %.1f pixels off that of %s at a corner; the map is used by pixel "
+            "index and its WCS is ignored, so check that it was made for this mosaic",
+            key, Path(path).name, off, ref_key,
+        )
+
+
 def _trial_pixel_box(
     wcs: WCS, shape: tuple[int, int], center: tuple[float, float],
     radius_arcmin: float, margin_arcsec: float,
@@ -624,7 +721,10 @@ def _read_image(path: str | Path, box: tuple[int, int, int, int] | None = None):
     """
     from astropy.io import fits
 
-    with fits.open(path, memmap=True) as hdul:
+    # memmap left at astropy's default: plain images are still memory-mapped,
+    # while scaled ones (BZERO/BSCALE/BLANK, e.g. uint16/uint32 label maps) are
+    # read into memory. An explicit memmap=True makes astropy refuse those.
+    with fits.open(path) as hdul:
         idx = next(
             (i for i, h in enumerate(hdul) if int(h.header.get("NAXIS", 0)) == 2),
             None,
@@ -831,6 +931,13 @@ def _psf_factory_kwargs(pattern: str) -> dict[str, Any]:
 # the detection grid, so a kernel matched to lo-res-grid stamps is rebuilt too.
 _KERNEL_PSF_SOURCE = "region-map-index, lo-on-detection-grid"
 
+# Version of what the saturation-repair cache holds, recorded in its key by
+# Pipeline._repair_provenance. Bump it whenever saturate.py, repair_in_memory
+# or the FLAG_SATURATED_* flagging change their output, so caches written by
+# the older code are rebuilt instead of replayed. Caches from before this key
+# existed count as version 1.
+REPAIR_CACHE_VERSION = "3"
+
 
 def _stamp_provenance(prm: PSFRegionMap, **fields: Any) -> None:
     """Record on a region map what produced it, as geojson-round-tripping columns."""
@@ -856,6 +963,40 @@ def _provenance_matches(prm: PSFRegionMap, want: dict[str, Any]) -> str | None:
                 return key
         elif str(got) != str(value):
             return key
+    return None
+
+
+def _kernel_misfit(prm_hi: PSFRegionMap, prm_lo: PSFRegionMap, prm_kern: PSFRegionMap,
+                   tol: float = 0.1) -> str | None:
+    """Say why a kernel map cannot belong to a pair of PSF maps, or None when it can.
+
+    Convolves the hi-res PSF of the first region with its kernel and fits the
+    lo-res PSF with the result, as the fit does with a point source. The right
+    kernel returns the flux to 1%. A kernel matched to stamps read at half their
+    pixel scale, which the provenance columns do not show, returns about half.
+
+    Args:
+        prm_hi, prm_lo: PSF maps, each with the pixel scale of its stamps.
+        prm_kern: Kernel map on their overlay, on the hi-res pixel grid.
+        tol: Largest accepted flux error of the point source.
+    """
+    from . import utils
+
+    if any(p.psfs is None or not len(p.psfs) for p in (prm_hi, prm_lo, prm_kern)):
+        return "the kernel map or a PSF map carries no stamps"
+    keys = [prm_kern.regions[c].to_numpy(dtype=int) if c in prm_kern.regions else None
+            for c in ("psf_key_1", "psf_key_2")]
+    if any(k is None or k.max() >= len(p.psfs) for k, p in zip(keys, (prm_hi, prm_lo))):
+        return "its regions are not the overlay of these PSF maps"
+    hi, lo = (np.asarray(p.psfs[k[0]], dtype=float) for k, p in zip(keys, (prm_hi, prm_lo)))
+    ratio = round(prm_lo.pscale / prm_hi.pscale)
+    if ratio > 1:
+        lo = utils.resize_flux_conserving_inter_cubic(lo, ratio)
+    shape = tuple(np.maximum(hi.shape, lo.shape))
+    model = normalize(utils.convolve2d(utils.pad_to_shape(hi, shape), np.asarray(prm_kern.psfs[0], float)))
+    flux = float((normalize(utils.pad_to_shape(lo, shape)) * model).sum() / (model * model).sum())
+    if abs(flux - 1.0) > tol:
+        return f"with it a point source gets {flux:.2f} of its flux"
     return None
 
 
@@ -1132,7 +1273,8 @@ def _record_psf_ee(
     amplitudes into ``flux_<idx>_total``, so writing it alongside the circular
     numbers keeps the aperture-correction reference with the catalog that used
     it.  All values come from the final PSF stamps, i.e. post-drizzle and
-    post-broadening; nothing here is a request.
+    post-broadening; nothing here is a request. ``pscale`` [arcsec] is used for
+    a bare stamp array and for a map that does not record its own pixel scale.
 
     Keys are kept to eight characters so they survive a FITS header without
     HIERARCH, and carry their description as the card comment.
@@ -1150,6 +1292,9 @@ def _record_psf_ee(
     arr = np.asarray(arr, dtype=float)
     if arr.ndim < 2:
         return
+    # a map knows the scale of its stamps (1.0: not recorded); the band's is k times theirs
+    if isinstance(psf, PSFRegionMap) and psf.pscale != 1.0:
+        pscale = psf.pscale
 
     ee = stamp_encircled_energy(arr, float(pscale))
     cat.meta[f"PSFSZ{idx}"] = (
@@ -1185,6 +1330,38 @@ def _aperture_column_names(idx: int) -> tuple[str, ...]:
     )
 
 
+def _aperture_weights(
+    x: float, y: float, r: float, shape: tuple[int, int]
+) -> tuple[tuple[slice, slice], np.ndarray]:
+    """Box of a circular aperture in an array, and the covered fraction of each pixel in it.
+
+    Both are empty for an aperture that lies outside the array.
+
+    Args:
+        x, y: Center in pixels of the array.
+        r: Radius in pixels.
+        shape: Shape of the array.
+    """
+    mask = CircularAperture((float(x), float(y)), r=float(r)).to_mask(method="exact")
+    box, in_mask = mask.get_overlap_slices(shape)
+    if box is None:
+        return (slice(0, 0), slice(0, 0)), np.zeros((0, 0))
+    return box, mask.data[in_mask]
+
+
+def _weighted_sum(values: np.ndarray, weights: np.ndarray) -> float:
+    """Aperture sum: ``values`` in the box of :func:`_aperture_weights` times its weights.
+
+    The arithmetic, and so the last digit, is that of
+    ``photutils.aperture.aperture_photometry(..., method="exact")``, without
+    the table that builds for every sum. NaN for an empty box.
+    """
+    if not weights.size:
+        return np.nan
+    inside = weights > 0
+    return float((values[inside] * weights[inside]).sum())
+
+
 def _aperture_variances(
     v_disk: float,
     v_omega: float,
@@ -1192,6 +1369,7 @@ def _aperture_variances(
     t_omega: float,
     err: float,
     err_pred: float,
+    t_disk_valid: float | None = None,
 ) -> tuple[float, float]:
     """Variances of the two aperture sums the flux estimators are built from.
 
@@ -1204,29 +1382,41 @@ def _aperture_variances(
     variance, ``(t * err_pred)**2``, never over-subtracts, so both results are
     exact for an isolated source and conservative for a blended one.
 
+    The residual sums skip pixels without weight, where the model alone
+    stands in for the data, so the share the fit removed from them is the
+    template summed over the pixels with weight: ``t_omega`` and
+    ``t_disk_valid``. ``t_disk`` is the model term's sum over the whole disk.
+
     Args:
         v_disk: Pixel variance of the aperture sum over the disk, the sum of
             ``m**2 / w`` with ``m`` the fraction of each pixel covered.
         v_omega: The same over Omega, the disk without other sources' segments.
         t_disk: Aperture sum of this source's template over the disk.
-        t_omega: The same over Omega.
+        t_omega: The same over the pixels of Omega with weight.
         err: Solver error on the amplitude, including blending covariance.
         err_pred: Covariance-free error on the amplitude, ``1/sqrt(sum w T^2)``.
+        t_disk_valid: Aperture sum of this source's template over the pixels
+            of the disk with weight. Defaults to ``t_disk``, a fully covered
+            disk.
 
     Returns:
         ``(var_ap, var_res)``: the variance of the raw aperture sum on model
-        plus residual, ``v_disk + t_disk**2 * (err**2 - err_pred**2)``, and of
-        the residual summed over Omega, ``v_omega - (t_omega * err_pred)**2``.
-        Both are NaN when an input is not finite or the disk holds no valid
-        pixel.
+        plus residual, ``v_disk + t_disk**2 * (err**2 - err_pred**2)
+        + (t_disk**2 - t_disk_valid**2) * err_pred**2``, and of the residual
+        summed over Omega, ``v_omega - (t_omega * err_pred)**2``. Both are NaN
+        when an input is not finite or the disk holds no valid pixel.
     """
-    values = (v_disk, v_omega, t_disk, t_omega, err, err_pred)
+    if t_disk_valid is None:
+        t_disk_valid = t_disk
+    values = (v_disk, v_omega, t_disk, t_omega, err, err_pred, t_disk_valid)
     if not all(np.isfinite(v) for v in values) or v_disk <= 0.0:
         return np.nan, np.nan
     # err < err_pred happens only at rounding level; clip rather than let it
     # pull the aperture variance below its pixel noise
     blend_var = max(err**2 - err_pred**2, 0.0)
-    var_ap = v_disk + t_disk**2 * blend_var
+    # the model term, err**2 over the whole disk, less the share the fit took
+    # out of the pixels with weight; the last term is 0 on a covered disk
+    var_ap = v_disk + t_disk**2 * blend_var + (t_disk**2 - t_disk_valid**2) * err_pred**2
     var_res = max(v_omega - (t_omega * err_pred) ** 2, 0.0)
     return float(var_ap), float(var_res)
 
@@ -1597,6 +1787,9 @@ class Pipeline:
     instance are stored on the object and returned.
     """
 
+    #: Kernel map of a finished fit, set by :meth:`_load_fit_maps`; :meth:`run` does not fit with it.
+    _fit_kernel: PSFRegionMap | None = None
+
     def __init__(
         self,
         images: Sequence[np.ndarray],
@@ -1662,6 +1855,9 @@ class Pipeline:
         # passes (background/ivar, saturation repair).
         self.trial_box_hi: tuple[int, int, int, int] | None = None
         self.trial_box_lo: tuple[int, int, int, int] | None = None
+        # band -> bin factor of its native grid, once image, weight and WCS of
+        # the band are on the reference grid (_bin_factor)
+        self._upsampled: dict[int, int] = {}
         self.fit: list[np.ndarray] = []
         self.astro: list[np.ndarray] = []
         #        self.templates: list[np.ndarray] = []
@@ -1669,6 +1865,8 @@ class Pipeline:
         self.tmpls: Templates | None = None
         self.templates_extracted: Templates | None = None
         self.templates_extended: Templates | None = None
+        # sky per scene (FitConfig.fit_sky); set when it is subtracted from the image
+        self.group_sky = None
         # derived from images/residuals on access, never stored (see _ModelImages)
         self.model_images = _ModelImages(self)
 
@@ -1913,6 +2111,16 @@ class Pipeline:
         shift block -- because calling that "converged" would claim an
         astrometric solution that was never solved for.
 
+        A scene that does not converge (``astrom_converged`` False) falls back
+        to zero shift: its templates are returned to their catalog positions
+        before the closing solve, so its fluxes are measured unshifted and
+        ``Template.shifted`` (hence the reported ``dx``, ``dy``) reads zero.
+        The last iterate of such a scene can be far off: 4 to 14 fit pixels,
+        one at 41, in the Abell 2744 full-field fits of 2026-12-07, where
+        converged scenes with five or more anchors sit at a median below one
+        pixel. The scene stays flagged; its ``shifts`` and ``shift_cov`` still
+        describe the last pass, as a record of what was rejected.
+
         Both :meth:`run` and :meth:`_solve_frozen_scene` go through here, so a
         refit is refined exactly as the run refined it. A refit that took a
         single pass would not be comparable with anything the run wrote: the
@@ -1936,6 +2144,9 @@ class Pipeline:
             else None
         )
 
+        # The templates arrive unshifted; apply_template_shifts rebinds
+        # tmpl.data, so these references keep the unshifted pixels.
+        unshifted = [t.data for t in scene.templates]
         with self._phase("astrometry passes"):
             for j in range(niter):
                 prev = np.array([t.shifted[:2] for t in scene.templates], dtype=float)
@@ -1952,6 +2163,17 @@ class Pipeline:
                 if scene.astrom_converged is not False:
                     break
 
+        if scene.astrom_converged is False:
+            # Not converged: undo the accumulated shift so the closing solve
+            # runs on the templates at their catalog positions. The original
+            # pixels, not a shift back, which would resample them.
+            for tmpl, data in zip(scene.templates, unshifted):
+                tmpl.data = data
+                tmpl.shifted[:] = 0.0
+                tmpl.to_shift[:] = 0.0
+                tmpl.flag &= ~Template.FLAG_SHIFTED
+            scene.A, scene.b = None, None  # rebuild against the restored templates
+
         if final_cfg is not None:
             with self._phase("final flux solve"):
                 scene.solve(config=final_cfg)
@@ -1961,9 +2183,31 @@ class Pipeline:
             scene.id, scene.astrom_niter, scene.astrom_step or 0.0,
             "converged" if scene.astrom_converged
             else ("no shift fitted" if scene.astrom_converged is None
-                  else "still moving"),
+                  else "not converged, fitted at zero shift"),
         )
         return scene.astrom_converged
+
+    def _solve_field_fluxes(
+        self, ifilt: int, scenes: list[Scene], templates: list[Template],
+        weight: np.ndarray | None, config: "_FitConfig",
+    ) -> None:
+        """Solve the fluxes of the whole field together, on the final templates.
+
+        Scenes serve the astrometry. Where one ends, its last source still shares light with
+        the first of the next, so fluxes solved scene by scene count that light twice. A
+        saturated star has a scene of its own, and its neighbors would keep its light.
+        """
+        from .scene_fitter import SceneFitter, build_normal
+
+        if weight is None:
+            weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
+        A, b, _ = build_normal(list(templates), self.images[ifilt], weight)
+        sol = SceneFitter.solve_field(A, b, config)
+        for tmpl, flux, err, held in zip(templates, sol.flux, sol.err, sol.at_bound):
+            tmpl.flux, tmpl.err, tmpl.at_bound = flux, err, bool(held)
+        for scene in scenes:
+            scene.solution.flux = np.array([t.flux for t in scene.templates])
+            scene.solution.err = np.array([t.err for t in scene.templates])
 
     def _solve_frozen_scene(self, id_scene: int, ids: np.ndarray,
                             config: "_FitConfig", ifilt: int):
@@ -1980,9 +2224,8 @@ class Pipeline:
 
         ``_convolved_templates`` is not idempotent: on the upsample path it
         rebinds ``images[ifilt]`` and ``wcs[ifilt]`` to their reference-grid
-        versions and appends to ``fit_bin_factors``. Calling it twice in a
-        session would upsample an already-upsampled image, silently and
-        wrongly, so everything it touches is snapshotted and put back.
+        versions, and it appends to ``fit_bin_factors``, so everything it
+        touches is snapshotted and put back.
         """
         from .scene import Scene, _bbox_union
         from .scene_fitter import SceneFitter
@@ -2000,6 +2243,7 @@ class Pipeline:
             # templates, and the native scale read off the rebound WCS
             "templates": getattr(self, "templates", None),
             "native_pscales": dict(getattr(self, "native_pscales", {})),
+            "_upsampled": dict(self._upsampled),
         }
         try:
             cat_ids = np.asarray(self.catalog["id"], int)
@@ -2056,10 +2300,106 @@ class Pipeline:
                 self.weights = snapshot["weights"]
             self.fit_bin_factors = snapshot["fit_bin_factors"]
             self.native_pscales = snapshot["native_pscales"]
+            self._upsampled = snapshot["_upsampled"]
             for key in ("tmpls", "templates_extracted", "templates_extended",
                         "extend_mode", "templates"):
                 if snapshot[key] is not None:
                     setattr(self, key, snapshot[key])
+
+    def _scene_check_inputs(self, scenes: Sequence[Any]) -> Table:
+        """One band's scenes as the input table of :func:`astrom_field.check_table`.
+
+        Positions are the scene centers as :meth:`write_scene_catalog` gives
+        them; ``dx_fit``, ``dy_fit`` the shift the scene's own fit left (its
+        mean template shift before the check, or now when the check did not
+        run); ``flag`` the convergence verdict; ``saturated`` whether every
+        member is a saturated template.
+        """
+        rows = []
+        for s in scenes:
+            xy = np.mean([t.position_original for t in s.templates], axis=0)
+            ra, dec = self.wcs[0].wcs_pix2world([xy], 0)[0]
+            fit = s.astrom_fit_shift if s.astrom_fit_shift is not None else s.mean_shift()
+            rows.append((
+                int(s.id), float(ra), float(dec),
+                0 if s.is_bright is None else int(np.sum(s.is_bright)),
+                float(fit[0]), float(fit[1]),
+                -1 if s.astrom_converged is None else int(not s.astrom_converged),
+                bool(s.templates) and all(getattr(t, "is_saturated", False) for t in s.templates),
+            ))
+        names = ["id", "ra", "dec", "n_anchor", "dx_fit", "dy_fit", "flag", "saturated"]
+        dtype = [int, float, float, int, float, float, int, bool]
+        if not rows:
+            return Table(names=names, dtype=dtype)
+        return Table(rows=rows, names=names, dtype=dtype)
+
+    def _astrom_field_check(
+        self, scenes: Sequence[Any], config: "_FitConfig", ifilt: int
+    ) -> None:
+        """Re-solve the scenes whose shift went wild at the field of their neighbors.
+
+        Runs after every scene of the band has been through
+        :meth:`_refine_scene_astrometry`. The rule is
+        :func:`mophongo.astrom_field.field_check` with the ``astrom_field_*``
+        options: a scene that did not converge, a saturated group, a scene
+        whose shift is far off the median shift of its trusted neighbors
+        (review finding F094), and, where the band has a field, a scene that
+        fitted no shift (F148) is set to that field value and solved
+        flux-only, as the closing solve of the refinement does. The field is
+        taken from neighbors only (trusted within the radius, trusted within
+        twice it, then all fitted scenes within twice it); a scene with none
+        is left alone. Where the band has too few trusted scenes for a field
+        the reference is zero shift, and a scene already at zero is left as it
+        is. A re-solved scene gets ``astrom_field_replaced`` (written as
+        ``flag_astrom`` 2); every scene records ``astrom_fit_shift``,
+        ``astrom_field`` and ``astrom_field_source``. The anchor mask of the shift fit is kept, so
+        ``n_anchor`` still describes that fit. The per-scene check table
+        (:func:`~mophongo.astrom_field.check_table`) is kept as
+        ``astrom_field_tables[ifilt]`` for the figure :meth:`write_outputs`
+        draws.
+
+        Needs the pre-shift pixels of the templates, so it runs before
+        :meth:`run` releases them.
+        """
+        from .astrom_field import FieldRule, check_table
+
+        if self.wcs is None or self.wcs[0] is None:
+            logger.warning("[Scenes] no reference WCS: astrometric field check skipped")
+            return
+        for s in scenes:
+            s.astrom_fit_shift = tuple(float(v) for v in s.mean_shift())
+        table, chk = check_table(self._scene_check_inputs(scenes), FieldRule.from_config(config))
+        self.astrom_field_tables[ifilt] = table
+        final_cfg = replace(config, fit_astrometry_niter=0)
+        for s, fx, fy, src, move in zip(scenes, chk.dx_field, chk.dy_field,
+                                        chk.field_source, chk.replace):
+            # no neighbors to take a field from: no field, the scene is left alone
+            s.astrom_field = (float(fx), float(fy)) if np.isfinite([fx, fy]).all() else None
+            s.astrom_field_source = str(src)
+            if not move:
+                continue
+            anchors = None if s.is_bright is None else np.array(s.is_bright, copy=True)
+            _set_template_shift(s.templates, fx, fy)
+            s.A, s.b = None, None  # rebuild against the moved templates
+            s.solve(config=final_cfg)
+            if anchors is not None:
+                s.is_bright = anchors
+                for t, a in zip(s.templates, anchors):
+                    t.is_bright = bool(a)
+            s.astrom_field_replaced = True
+
+        moved = [i for i in range(len(scenes)) if chk.replace[i]]
+        ref = (f"field of trusted neighbors, sigma {chk.sigma:.3f} px"
+               if chk.has_field else "zero shift (too few trusted scenes for a field)")
+        logger.info(
+            "[Scenes] field check: %d of %d scene(s) trusted; reference %s; "
+            "threshold %.2f px; %d scene(s) re-solved at the reference shift%s",
+            chk.n_trusted, len(scenes), ref, chk.threshold, len(moved),
+            "" if not moved else ": " + ", ".join(
+                f"scene {scenes[i].id} ({chk.deviation[i]:.2f} px, {chk.reason[i]})"
+                for i in sorted(moved, key=lambda i: -chk.deviation[i])[:8]
+            ) + (" ..." if len(moved) > 8 else ""),
+        )
 
     # -- shared helpers ----------------------------------------------------
     def _filter_lo(self) -> str:
@@ -2095,7 +2435,19 @@ class Pipeline:
         if blur == "default":
             from .mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
 
-            return DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC.get(self._filter_lo())
+            band = self._filter_lo()
+            fwhm = DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC.get(band)
+            if fwhm is None and not getattr(self, "_warned_no_blur", False):
+                self._warned_no_blur = True
+                logger.warning(
+                    'psf.blur_fwhm is "default", but %s has no entry in '
+                    "DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC (it has %s): the lo-res PSF model is NOT "
+                    "broadened. Measure the broadening on stars of this mosaic and set "
+                    "psf.blur_fwhm to it (FWHM in arcsec), or to null if none is intended.",
+                    band.upper() or "a band without a name",
+                    ", ".join(b.upper() for b in DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC),
+                )
+            return fwhm
         return float(blur) if blur else None
 
     def _size_kw(self) -> dict:
@@ -2111,7 +2463,8 @@ class Pipeline:
         cfg = self.run_config
         if self.dpsf_hi is None:
             self.dpsf_hi = DrizzlePSF(
-                driz_image=str(cfg.sci_hi), csv_file=str(cfg.csv_hi)
+                driz_image=str(cfg.sci_hi), csv_file=str(cfg.csv_hi),
+                kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
             )
             # Lo-res stamps go onto the detection grid that sci_lo nests in. On
             # sci_lo's own grid the kernel step resized them k-fold, which changed
@@ -2121,6 +2474,7 @@ class Pipeline:
             self.dpsf_lo = DrizzlePSF(
                 driz_image=str(cfg.sci_lo), csv_file=str(cfg.csv_lo),
                 grid_image=str(cfg.sci_hi),
+                kernel=cfg.psf.driz_kernel_lo, pixfrac=cfg.psf.pixfrac_lo,
             )
             logger.info(
                 "exposures behind the mosaics: hi %d, lo %d",
@@ -2130,6 +2484,19 @@ class Pipeline:
             self._load_epsf(self.dpsf_hi, cfg.psf.pattern_hi, cfg.csv_hi, "hi")
             self._load_epsf(self.dpsf_lo, cfg.psf.pattern_lo, cfg.csv_lo, "lo")
             self._epsf_loaded = True
+
+    def _release_epsf(self) -> None:
+        """Drop the ePSF grids once the maps and the saturation repair are made.
+
+        Nothing in a fit or a photometry pass reads them, and a shared ``psf.dir`` holds
+        gigabytes of them; :meth:`_ensure_dpsfs` loads them again if a map is rebuilt.
+        """
+        if not getattr(self, "_epsf_loaded", False):
+            return
+        for dpsf in (self.dpsf_hi, self.dpsf_lo):
+            dpsf.epsf_obj.epsf.clear()
+        self._epsf_loaded = False
+        logger.info("released the ePSF grids; memory: %.1f GB", memory())
 
     def _missing_psf_dates(self, pattern: str, csv: str) -> list[float]:
         """Epochs this band needs for which no grid file exists.
@@ -2319,11 +2686,15 @@ class Pipeline:
     @staticmethod
     def _centroids(prm) -> list[np.ndarray]:
         # do NOT drop any region: the PSF cube must stay index-aligned
-        return [np.squeeze(p.xy) for p in prm.regions.geometry.centroid]
+        # The centroid of a concave or multi-part region can lie outside it, where
+        # other exposures overlap: take a point inside the region then.
+        geoms = prm.regions.geometry
+        return [np.squeeze((c if g.contains(c) else g.representative_point()).xy)
+                for g, c in zip(geoms, geoms.centroid)]
 
     def _drizzle_lo_blurred(self, positions) -> np.ndarray:
         """Lo-res PSF cube at ``positions`` with the configured broadening."""
-        cube = self.dpsf_lo.get_psf_radec(positions, **self._size_kw())
+        cube = self.dpsf_lo.get_psf_radec(positions, center=True, **self._size_kw())
         blur = self._blur_fwhm()
         if blur:
             from .mock_mosaic import gaussian_blur_psf
@@ -2346,7 +2717,8 @@ class Pipeline:
         """A band's PSF map from the run directory, on the scale ``psf.ee_anchor`` asks for.
 
         Every read of a stored map outside :meth:`build_psfs` goes through here,
-        so that no path hands out stamps on another scale than the run's.
+        so that no path hands out stamps on another scale than the run's. The
+        file itself is never changed.
 
         Args:
             band: ``"hi"`` or ``"lo"``.
@@ -2358,14 +2730,17 @@ class Pipeline:
         # PSF image files are used as given; the patterns then hold the default JWST bands
         mode = "none" if cfg.image_psfs else cfg.psf.ee_anchor
         if prm.psfs is not None:
-            if mode != "none" and prm.pscale == 1.0:
-                # a map from before the pixel scale was stored; the anchor radius needs it
-                self._ensure_dpsfs()
-                dpsf = self.dpsf_hi if band == "hi" else self.dpsf_lo
-                prm.pscale = float(dpsf.driz_pscale)
-            if _anchor_psf_map(prm, pattern, mode, f"{band}-res band"):
-                prm.to_file(path)
-                logger.info("%s-res band: PSF map rewritten on the new scale, %s", band, path.name)
+            if not cfg.image_psfs:
+                # lo-res stamps without the grid field are on the lo-res grid (before 2026-12-13);
+                # the stored scale is absent on older maps, and may be that of the wrong grid
+                from astropy.io import fits
+
+                native = band == "lo" and _provenance(prm, "grid") != "detection"
+                scale = self._pixel_scale_arcsec(WCS(fits.getheader(cfg.sci_lo if native else cfg.sci_hi)))
+                if not np.isclose(prm.pscale, scale, rtol=1e-3):
+                    logger.info("%s: stamps are %.4f arcsec/pix (stored: %.4f)", path.name, scale, prm.pscale)
+                    prm.pscale = scale
+            _anchor_psf_map(prm, pattern, mode, f"{band}-res band")
         return prm
 
     def _image_psf_stamp(self, path: str, mosaic: str,
@@ -2380,12 +2755,17 @@ class Pipeline:
         the model by half a detection pixel (k = 2) and changes its shape: +3.6% flux at
         a 6x nesting, +0.7% at 3x (tests/test_image_psf.py mock); at 2x, -1.1% to -0.3%
         without the astrometry fit and +0.6% to 0.0% with it (TODO.md).
+        The center of the file is ``(n - 1) / 2``: its middle pixel, or for an even side the
+        corner between the four middle pixels. The stamp returned has an odd side with the
+        PSF on its middle pixel, so an even file is resampled also at the same scale.
         Resampling is cubic about the center and keeps the sum, which is the
-        throughput. ``psf.size`` crops the stamp.
+        throughput. A target pixel larger than the file's gets the sum over its area,
+        as when the image is binned; the file's values are taken to be integrated over
+        the file's own pixels. ``psf.size`` crops the stamp.
         """
         from astropy.io import fits
         from astropy.wcs.utils import proj_plane_pixel_scales
-        from scipy.ndimage import map_coordinates
+        from scipy.ndimage import map_coordinates, spline_filter
 
         hdr_m = fits.getheader(mosaic)
         wcs_m = WCS(hdr_m).celestial
@@ -2402,13 +2782,26 @@ class Pipeline:
         total = float(stamp.sum())
         if finer is not None and scale_p < scale_m * (1 - 1e-3):
             scale_m = float(np.mean(proj_plane_pixel_scales(WCS(fits.getheader(finer)).celestial)) * 3600.0)
-        if abs(scale_p / scale_m - 1.0) > 1e-3:
+        even = any(side % 2 == 0 for side in stamp.shape)
+        if even:
+            logger.warning("%s: even-sided PSF stamp %s; its center is taken to be between the middle pixels "
+                           "and it is resampled onto an odd side, which blurs a sharp PSF. Give an odd side", Path(path).name, stamp.shape)
+        if even or abs(scale_p / scale_m - 1.0) > 1e-3:
             half_arcsec = (min(stamp.shape) - 1) / 2 * scale_p
             n = 2 * int(np.floor(half_arcsec / scale_m)) + 1
             c_in = (np.array(stamp.shape) - 1) / 2.0
             g = (np.arange(n) - (n - 1) / 2.0) * scale_m / scale_p
-            yy, xx = np.meshgrid(g + c_in[0], g + c_in[1], indexing="ij")
-            out = map_coordinates(stamp, [yy, xx], order=3, mode="constant", cval=0.0)
+            # A coarser pixel sums the file over its area: m x m samples, spaced so that they add
+            # the second moment of the larger pixel, (r^2 - 1) / 12. For an integer ratio r this
+            # is the r x r block sum.
+            r = max(scale_m / scale_p, 1.0)
+            m = int(np.ceil(r - 1e-3))
+            step = np.sqrt((r**2 - 1) / (m**2 - 1)) if m > 1 else 0.0
+            sub = (np.arange(m) - (m - 1) / 2.0) * step
+            coef = spline_filter(stamp, order=3)  # once, not for each of the m x m samples
+            out = sum(map_coordinates(coef, np.meshgrid(g + c_in[0] + dy, g + c_in[1] + dx, indexing="ij"),
+                                      order=3, mode="constant", cval=0.0, prefilter=False)
+                      for dy in sub for dx in sub)
             stamp = out * (total / out.sum()) if out.sum() != 0 else out
             logger.info("%s: resampled PSF from %.4f to %.4f arcsec/pix (%dx%d)",
                         Path(path).name, scale_p, scale_m, n, n)
@@ -2419,6 +2812,15 @@ class Pipeline:
             if half < cy:
                 stamp = stamp[cy - half:cy + half + 1, cx - half:cx + half + 1]
         return stamp.astype(np.float64), scale_m, wcs_out
+
+    def _drop_kernel_map(self) -> None:
+        """Remove the kernel map; it was matched between the PSF maps about to be replaced.
+
+        In a seeded run directory this removes the link, not the map it points to.
+        """
+        for path in (self.f_kernel, self.f_kernel.with_suffix(".fits")):
+            path.unlink(missing_ok=True)
+        self.prm_kern = None
 
     def _build_image_psf_maps(self) -> "Pipeline":
         """PSF maps with one region (the mosaic footprint) per band, from ``psf.file_*``."""
@@ -2454,6 +2856,7 @@ class Pipeline:
                                   blur_fwhm=float(self._blur_fwhm() or 0.0) if band == "lo" else 0.0)
                 prm.to_file(self.f_psf_hi if band == "hi" else self.f_psf_lo)
                 maps[band] = prm
+            self._drop_kernel_map()
             self.prm_hi, self.prm_lo = maps["hi"], maps["lo"]
         if cfg.psf.ee_anchor != "none":
             logger.info("psf.ee_anchor=%r does not apply to PSF image files; stamps used as given",
@@ -2471,12 +2874,18 @@ class Pipeline:
         with self._phase("epsf grids"):
             self._ensure_dpsfs()
         cfg = self.run_config
+        # "center": maps without it hold PSFs up to half a pixel off the stamp center,
+        # another offset in every region: rebuild them
+        # a map that does not record its drizzle parameters is rebuilt: which ones made
+        # it cannot be told once the mosaic header has changed
+        kern_hi, pixfrac_hi = self.dpsf_hi.drizzle_params()
+        kern_lo, pixfrac_lo = self.dpsf_lo.drizzle_params()
         want_hi = {"pattern": cfg.psf.pattern_hi, "psf_size": float(cfg.psf.size or 0.0),
-                   "blur_fwhm": 0.0}
+                   "blur_fwhm": 0.0, "driz_kernel": kern_hi, "pixfrac": pixfrac_hi, "center": "stamp"}
         want_lo = {"pattern": cfg.psf.pattern_lo, "psf_size": float(cfg.psf.size or 0.0),
                    "blur_fwhm": float(self._blur_fwhm() or 0.0),
                    # maps without it hold stamps on the lo-res grid: rebuild them
-                   "grid": "detection"}
+                   "grid": "detection", "driz_kernel": kern_lo, "pixfrac": pixfrac_lo, "center": "stamp"}
         if self.f_psf_hi.exists() and self.f_psf_lo.exists() and not overwrite:
             with self._phase("psf maps") as phase:
                 cached_hi = PSFRegionMap.from_geojson(str(self.f_psf_hi))
@@ -2492,8 +2901,10 @@ class Pipeline:
                     self._anchor_psf_maps(cached_hi, cached_lo, write=True)
                     self.prm_hi, self.prm_lo = cached_hi, cached_lo
                     logger.info(
-                        "loaded cached PSF maps from %s (psf_size=%.3g, blur=%.3g)",
+                        "loaded cached PSF maps from %s (psf_size=%.3g, blur=%.3g, "
+                        "pixfrac hi=%.3g lo=%.3g)",
                         self.out_dir, want_lo["psf_size"], want_lo["blur_fwhm"],
+                        pixfrac_hi, pixfrac_lo,
                     )
                     return self
             logger.warning(
@@ -2506,7 +2917,7 @@ class Pipeline:
         with self._phase("psf maps"):
             prm_hi, prm_lo = self._region_maps()
             prm_hi.psfs = self.dpsf_hi.get_psf_radec(
-                self._centroids(prm_hi), **self._size_kw()
+                self._centroids(prm_hi), center=True, **self._size_kw()
             )
             prm_lo.psfs = self._drizzle_lo_blurred(self._centroids(prm_lo))
             blur = self._blur_fwhm()
@@ -2515,6 +2926,7 @@ class Pipeline:
             _stamp_provenance(prm_hi, **want_hi)
             _stamp_provenance(prm_lo, **want_lo)
             self._anchor_psf_maps(prm_hi, prm_lo, write=False)
+            self._drop_kernel_map()
             prm_hi.to_file(self.f_psf_hi)
             prm_lo.to_file(self.f_psf_lo)
             self.prm_hi, self.prm_lo = prm_hi, prm_lo
@@ -2542,7 +2954,9 @@ class Pipeline:
                 regularized, it is optimized once on a representative region.
 
         A cached map records the method and regularization that produced it and
-        is reused only when the method matches; otherwise it is rebuilt. The
+        is reused only when the method and ``psf.size`` match; otherwise it is
+        rebuilt. :meth:`build_psfs` removes it whenever it writes new PSF maps,
+        so a kernel never outlives the PSF pair it was matched between. The
         matching method is worth a few percent in the flux scale
         (docs/ENCIRCLED_ENERGY.pdf), so silently reusing a map built another way
         would apply a correction the run did not ask for.
@@ -2556,8 +2970,13 @@ class Pipeline:
                 cached_reg = _provenance(cached, "kernel_reg")
                 cached_reg = float("nan") if cached_reg is None else float(cached_reg)
                 cached_source = _provenance(cached, "kernel_psf_source")
+                want_size = float(self.run_config.psf.size or 0.0)
+                misfit = None
+                if self.prm_hi is not None and self.prm_lo is not None:
+                    misfit = _kernel_misfit(self.prm_hi, self.prm_lo, cached)
                 if (cached_method is not None and str(cached_method) == method
-                        and str(cached_source) == _KERNEL_PSF_SOURCE):
+                        and str(cached_source) == _KERNEL_PSF_SOURCE and misfit is None
+                        and _provenance_matches(cached, {"psf_size": want_size}) is None):
                     phase.from_disk()
                     self.prm_kern = cached
                     logger.info(
@@ -2566,10 +2985,12 @@ class Pipeline:
                     )
                     return self
             logger.warning(
-                "cached kernel map %s was built with method=%s from %s; this run "
-                "wants %s from %s, so it is being rebuilt",
+                "cached kernel map %s was built with method=%s from %s at psf_size=%s; "
+                "this run wants %s from %s at psf_size=%.3g%s, so it is being rebuilt",
                 self.f_kernel, cached_method or "unrecorded",
-                cached_source or "unrecorded", method, _KERNEL_PSF_SOURCE,
+                cached_source or "unrecorded", _provenance(cached, "psf_size"),
+                method, _KERNEL_PSF_SOURCE, want_size,
+                f", and {misfit}" if misfit else "",
             )
 
         if not self.run_config.image_psfs:
@@ -2601,10 +3022,8 @@ class Pipeline:
                 prm_kern.regions["psf_key_2"].to_numpy(dtype=int)
             ]
 
-            if self.run_config.image_psfs:
-                pixel_ratio = round(prm_lo.pscale / prm_hi.pscale)
-            else:
-                pixel_ratio = round(self.dpsf_lo.driz_pscale / self.dpsf_hi.driz_pscale)
+            # from the maps, not from the DrizzlePSF pair: the stamps may be older than its grid
+            pixel_ratio = round(prm_lo.pscale / prm_hi.pscale)
             # Kernels are matched between unit-sum PSF *shapes*
             # (docs/PSF_SHAPE_THROUGHPUT_CONVENTION.md).  Feeding native-sum stamps
             # would make sum(kernel) carry sum(psf_lo)/sum(psf_hi), which then hides
@@ -2677,8 +3096,38 @@ class Pipeline:
             self.prm_kern = prm_kern
         return self
 
+    def _load_fit_maps(self) -> None:
+        """Load the PSF and kernel maps a finished fit used, and change none of them.
+
+        A kernel map of any age and method is accepted: it is the one behind the
+        stored fluxes. Lo-res stamps from before 2026-12-13 are on the lo-res
+        grid and are read at that scale.
+
+        Raises:
+            FileNotFoundError: A map, or its stamps, is missing.
+            ValueError: The kernel map does not belong to the PSF maps.
+        """
+        files = [f for g in (self.f_psf_hi, self.f_psf_lo, self.f_kernel)
+                 for f in (g, g.with_suffix(".fits"))]
+        missing = [f.name for f in files if not f.exists()]
+        remedy = (f"The maps of a finished fit are not rebuilt on reading. To make new ones: "
+                  f"mophongo run {self.f_config} psfs kernels")
+        if missing:
+            raise FileNotFoundError(
+                f"{self.out_dir} holds a finished fit without {', '.join(missing)}. {remedy}")
+        with self._phase("psf maps" + _FROM_DISK):
+            self.prm_hi, self.prm_lo = self._read_psf_map("hi"), self._read_psf_map("lo")
+        with self._phase("matching kernels" + _FROM_DISK):
+            prm_kern = PSFRegionMap.from_geojson(str(self.f_kernel))
+            misfit = _kernel_misfit(self.prm_hi, self.prm_lo, prm_kern)
+            if misfit is not None:
+                raise ValueError(f"{self.f_kernel} does not fit the PSF maps beside it: {misfit}. {remedy}")
+            self.prm_kern = self._fit_kernel = prm_kern
+        logger.info("loaded the PSF and kernel maps of the fit from %s (kernel: %s, from %s)", self.out_dir,
+                    _provenance(prm_kern, "kernel_method"), _provenance(prm_kern, "kernel_psf_source"))
+
     def _ensure_maps(self) -> None:
-        """Load the cached PSF maps and build the kernel map if missing.
+        """Load the cached PSF maps and build the kernel map if missing, for a new fit.
 
         The hi-res map is needed as well as the lo-res one: it is the
         detection-band PSF the template build scheme reads from ``psfs[0]``
@@ -2690,6 +3139,9 @@ class Pipeline:
                     self.prm_lo = self._read_psf_map("lo")
                 if self.prm_hi is None and self.f_psf_hi.exists():
                     self.prm_hi = self._read_psf_map("hi")
+            if (not self.run_config.image_psfs and self.prm_lo is not None
+                    and _provenance(self.prm_lo, "grid") != "detection"):
+                self.build_psfs()  # stamps on the lo-res grid, from before 2026-12-13
         if self.prm_kern is None:
             self.build_kernels()
 
@@ -2761,8 +3213,16 @@ class Pipeline:
             # A trial run only repairs its own patch, so its cache must not
             # satisfy a full-field run (or a differently-placed patch).
             "trial_box": json.dumps(getattr(self, "trial_box_hi", None)),
+            # The cache holds segmap labels and FLAG_SATURATED_* values keyed
+            # by catalog id, so it is only valid for the segmap and catalog it
+            # was built with, and for the repair code that built it.
+            "segmap": str(cfg.segmap),
+            "catalog": str(cfg.catalog),
+            "version": REPAIR_CACHE_VERSION,
         }
-        for key in ("sci_hi", "wht_hi"):
+        if cfg.psf.pixfrac_hi is not None or cfg.psf.driz_kernel_hi is not None:
+            prov["drizzle"] = f"{cfg.psf.driz_kernel_hi} {cfg.psf.pixfrac_hi}"
+        for key in ("sci_hi", "wht_hi", "segmap", "catalog"):
             prov[key + "_mtime"] = str(int(Path(prov[key]).stat().st_mtime))
         return prov
 
@@ -2931,6 +3391,42 @@ class Pipeline:
             r"_MJD\d+_FOV30_GRID1_OS4"
         )
 
+    def _load_halo_dpsf(self, pattern: str) -> tuple[Any, str]:
+        """The PSF of the halo model of the saturation repair, with its grids loaded.
+
+        Large-FOV grids for the halo model (halo + spikes); the core fit keeps the
+        MJD-matched ``psf.pattern_hi`` ePSFs and the halo is grafted outside their
+        support. Same two-PSF split as the original standalone repair flow.
+
+        Returns:
+            The ``DrizzlePSF`` and ``pattern``; ``None`` and ``""`` where the grids are
+            not to be had, and ``None`` where ``pattern`` is ``psf.pattern_hi`` itself.
+        """
+        from .psf import DrizzlePSF
+
+        cfg = self.run_config
+        if not pattern or pattern == cfg.psf.pattern_hi:
+            return None, pattern
+        dpsf = DrizzlePSF(
+            driz_image=str(cfg.sci_hi),
+            info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
+                  self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
+            kernel=cfg.psf.driz_kernel_hi, pixfrac=cfg.psf.pixfrac_hi,
+        )
+        try:
+            self._load_epsf(dpsf, pattern, cfg.csv_hi, "halo")
+        except (FileNotFoundError, ValueError) as exc:
+            # Missing grids with autobuild off, or a pattern the autobuild grammar cannot
+            # parse (e.g. a legacy-order spelling): degrade to the psf.pattern_hi reach
+            # instead of failing the run — the repair itself is unaffected.
+            logger.warning(
+                "halo PSF grids unavailable for %r (%s); flag reach "
+                "limited to the psf.pattern_hi field of view",
+                pattern, exc,
+            )
+            return None, ""
+        return dpsf, pattern
+
     def _load_detection_ivar(
         self, sci_hi: np.ndarray, wht_hi: np.ndarray | None = None
     ) -> np.ndarray | None:
@@ -2961,6 +3457,8 @@ class Pipeline:
             logger.info("detection weight map %s (not read: extend_mode=%r)", path.name, mode)
             return None
 
+        if wht_hi is None:
+            _check_map_grid("wht_hi", path, "sci_hi", WCS(fits.getheader(cfg.sci_hi)))
         box_hi = getattr(self, "trial_box_hi", None)
         # The detection background is measured but NOT subtracted: that would
         # change 'default' templates too. It matters for the extended schemes,
@@ -2985,7 +3483,10 @@ class Pipeline:
         Args:
             kernels: When ``False``, skip loading/building the PSF and kernel
                 maps so data can be loaded and inspected quickly before a run
-                (:meth:`run` finishes the maps later).
+                (:meth:`run` finishes the maps later). When ``True`` and the
+                run directory holds a finished fit, the maps of that fit are
+                loaded as they are (:meth:`_load_fit_maps`); :meth:`run`
+                reads them again and checks them against the config.
         """
         from astropy.io import fits
         from .catalog import get_bg_and_ivar
@@ -3006,6 +3507,8 @@ class Pipeline:
         # Before anything is read: a lo-res mosaic that is not nested in the
         # hi-res grid fits without an error and returns nonsense.
         _check_nested_grids(wcs_hi, wcs_hi.array_shape, wcs_lo, wcs_lo.array_shape)
+        _check_map_grid("segmap", cfg.segmap, "sci_hi", wcs_hi)
+        _check_map_grid("wht_lo", cfg.wht_lo, "sci_lo", wcs_lo)
 
         # Trial patch: read only those pixels, but into full-shape arrays so
         # nothing downstream has to know. self.trial_box_hi/_lo also scope the
@@ -3055,34 +3558,8 @@ class Pipeline:
             with self._phase("saturation repair") as phase:
                 from .repair import repair_in_memory
 
-                self._ensure_dpsfs(load_epsf=True)
-                # Large-FOV grids for the halo model (halo + spikes); the core
-                # fit keeps the MJD-matched psf.pattern_hi ePSFs and the halo is
-                # grafted outside their support. Same two-PSF split as the
-                # original standalone repair flow.
                 pattern_halo = cfg.repair_psf_pattern or self._repair_halo_pattern()
-                stamp_dpsf = None
-                if pattern_halo and pattern_halo != cfg.psf.pattern_hi:
-                    from .psf import DrizzlePSF
-
-                    stamp_dpsf = DrizzlePSF(
-                        driz_image=str(cfg.sci_hi),
-                        info=(self.dpsf_hi.flt_keys, self.dpsf_hi.wcs,
-                              self.dpsf_hi.footprint, self.dpsf_hi.hdrs),
-                    )
-                    try:
-                        self._load_epsf(stamp_dpsf, pattern_halo, cfg.csv_hi, "halo")
-                    except (FileNotFoundError, ValueError) as exc:
-                        # Missing grids with autobuild off, or a pattern the
-                        # autobuild grammar cannot parse (e.g. a legacy-order
-                        # spelling): degrade to the psf.pattern_hi reach instead of
-                        # failing the run — the repair itself is unaffected.
-                        logger.warning(
-                            "halo PSF grids unavailable for %r (%s); flag reach "
-                            "limited to the psf.pattern_hi field of view",
-                            pattern_halo, exc,
-                        )
-                        stamp_dpsf, pattern_halo = None, ""
+                _check_map_grid("wht_hi", self.resolve_wht_hi(), "sci_hi", wcs_hi)
                 wht0 = _read_image(self.resolve_wht_hi(), box_hi)
                 if cfg.repair_cache_path:
                     cache_path = Path(cfg.repair_cache_path)
@@ -3101,6 +3578,17 @@ class Pipeline:
                     cached = self._load_repair_cache(
                         cache_path, prov, tmpl_hi, wht0, segmap, cat
                     )
+                if cached is None:
+                    # only now the ePSF grids, gigabytes of them: a cached repair needs none
+                    self._ensure_dpsfs(load_epsf=True)
+                    wanted = pattern_halo
+                    stamp_dpsf, pattern_halo = self._load_halo_dpsf(wanted)
+                    if pattern_halo != wanted:  # no halo grids: a repair made without them will do
+                        prov = self._repair_provenance(pattern_halo)
+                        if cfg.repair_reuse:
+                            cached = self._load_repair_cache(
+                                cache_path, prov, tmpl_hi, wht0, segmap, cat
+                            )
                 if cached is not None:
                     phase.from_disk()
                     tmpl_hi, wht_hi_repaired, cat = cached[0], cached[1], cached[2]
@@ -3183,6 +3671,7 @@ class Pipeline:
             bg, ivar = self._bg_and_ivar_boxed(
                 sci_lo, wht_lo, box_lo,
                 bg_filter_sigma=cfg.bg_filter_sigma,
+                mask_passes=cfg.bg_mask_passes,
                 label=f"{self._filter_lo() or 'lo band'}, {Path(cfg.wht_lo).name}"
                       f"{' (1/rms^2)' if cfg.wht_lo_kind == 'rms' else ''}",
             )
@@ -3215,14 +3704,18 @@ class Pipeline:
             sl_hi = _box_slice(box_hi)
             tmpl_box = tmpl_hi[sl_hi]
             bad_hi = ~np.isfinite(tmpl_box)
-            np.nan_to_num(tmpl_box, copy=False)
+            tmpl_box[bad_hi] = 0.0
             if ivar_hi is not None:
                 ivar_hi_box = ivar_hi[sl_hi]
                 ivar_hi_box[bad_hi] = 0.0
                 ivar_hi_box[~np.isfinite(ivar_hi_box)] = 0.0
 
         if kernels:
-            self._ensure_maps()
+            if self.prm_kern is None and self.f_fit_table.exists():
+                self._load_fit_maps()
+            else:
+                self._ensure_maps()
+            self._release_epsf()
 
         # finish construction: regular __init__ on the loaded products.
         # psfs[0] is the hi-res map, which template extension needs; it is None
@@ -3348,6 +3841,20 @@ class Pipeline:
             )
             return np.zeros(image.shape, dtype=image.dtype)
 
+    def _residual_box(self, scenes: Sequence["Scene"], k: int) -> tuple[int, int, int, int] | None:
+        """Pixels of the fit grid where a trial run's image or model is not zero; None for a full field.
+
+        The trial box, out to whole sky blocks (8 native pixels of ``k`` fit pixels, the unit in
+        which ``fit_sky`` subtracts the sky), and the scenes that reach beyond it.
+        """
+        if self.trial_box_lo is None:
+            return None
+        y0, y1, x0, x1 = self.trial_box_lo
+        b = 8 * k
+        y0, y1, x0, x1 = zip((y0 // 8 * b, -(-y1 // 8) * b - 1, x0 // 8 * b, -(-x1 // 8) * b - 1),
+                             *(s.bbox for s in scenes))
+        return min(y0), max(y1) + 1, min(x0), max(x1) + 1
+
     def _residual_memmap(self, shape: tuple[int, int]) -> np.memmap:
         """Create ``f_residual`` at full size and map its data section.
 
@@ -3454,10 +3961,18 @@ class Pipeline:
         ``dx``, ``dy`` are the *applied* shift field sampled at the scene
         centre, so they stay a summary of what the sources actually moved
         rather than the last pass's coefficients, which is a different and
-        smaller thing.
+        smaller thing. ``flag_astrom`` is 0 converged, 1 not converged and
+        therefore fitted at zero shift (``dx``, ``dy`` read 0), -1 no shift
+        fitted.
 
         Public because a run that died drawing figures re-emits this from a
         reloaded fit, and it has to be the same file either way.
+
+        ``dx_fit``, ``dy_fit`` are the shift the scene's own fit left and
+        ``dx_field``, ``dy_field`` the shift field of its trusted neighbors
+        from the post-run field check (NaN where it did not run). They differ
+        from ``dx``, ``dy`` only where the check replaced the shift by the
+        field (``flag_astrom`` 2).
         """
         cfg = self.run_config
         # chi2 is judged against the residual with *every* scene's model
@@ -3473,20 +3988,24 @@ class Pipeline:
             # taken as the plain mean of what was actually applied. See
             # Scene.mean_shift for why this is not a field evaluation.
             dx, dy = s.mean_shift()
+            fit = getattr(s, "astrom_fit_shift", None) or (dx, dy)
+            fld = getattr(s, "astrom_field", None) or (np.nan, np.nan)
             anchors = getattr(s, "is_bright", None)
             rep = getattr(s, "anchor_report", None)
             applied = bool(rep is not None and rep.applied)
             rows.append(
                 (s.id, len(s.templates),
                  0 if anchors is None else int(np.sum(anchors)), ra, dec,
-                 float(dx), float(dy), s.shift_error(), s.shift_scatter(),
+                 float(dx), float(dy), float(fit[0]), float(fit[1]),
+                 float(fld[0]), float(fld[1]), s.shift_error(), s.shift_scatter(),
                  float(rep.sys_floor) if applied else np.nan,
                  s.chi2_dof(global_residual),
-                 -1 if s.astrom_converged is None else int(not s.astrom_converged))
+                 _scene_flag_astrom(s))
             )
         table = Table(
             rows=rows,
             names=["id", "n_templates", "n_anchor", "ra", "dec", "dx", "dy",
+                   "dx_fit", "dy_fit", "dx_field", "dy_field",
                    "sigma_shift", "shift_rms", "astrom_floor", "chi2_dof",
                    "flag_astrom"],
         )
@@ -3599,6 +4118,14 @@ class Pipeline:
             s.astrom_converged = None if conv < 0 else bool(conv)
             step = float(row["astrom_step"])
             s.astrom_step = None if np.isnan(step) else step
+            if "astrom_replaced" in table.colnames:  # the post-run field check
+                fit = (float(row["dx_fit"]), float(row["dy_fit"]))
+                fld = (float(row["dx_field"]), float(row["dy_field"]))
+                s.astrom_fit_shift = None if np.isnan(fit).any() else fit
+                s.astrom_field = None if np.isnan(fld).any() else fld
+                s.astrom_field_replaced = bool(row["astrom_replaced"])
+                if "field_source" in table.colnames:
+                    s.astrom_field_source = str(row["field_source"]).strip() or None
             matched += 1
         return matched
 
@@ -3697,6 +4224,22 @@ class Pipeline:
                    "astrom_niter", "astrom_converged", "astrom_step",
                    "astrom_robust", "astrom_nreject", "astrom_floor",
                    "astrom_neff", "shift_rms", "sigma_shift", "chi2_dof"],
+        )
+        # The post-run field check, for write_scene_catalog after a reload:
+        # the shift the scene's own fit left, the field of its neighbors (NaN
+        # where the check did not run or found no neighbors), where that field
+        # came from ("" without the check) and whether it replaced the shift.
+        fit = [getattr(s, "astrom_fit_shift", None) or (np.nan, np.nan) for s in self.scenes]
+        fld = [getattr(s, "astrom_field", None) or (np.nan, np.nan) for s in self.scenes]
+        table["dx_fit"] = np.array([f[0] for f in fit], dtype=float)
+        table["dy_fit"] = np.array([f[1] for f in fit], dtype=float)
+        table["dx_field"] = np.array([f[0] for f in fld], dtype=float)
+        table["dy_field"] = np.array([f[1] for f in fld], dtype=float)
+        table["field_source"] = np.array(
+            [getattr(s, "astrom_field_source", None) or "" for s in self.scenes], dtype="U10"
+        )
+        table["astrom_replaced"] = np.array(
+            [int(getattr(s, "astrom_field_replaced", False)) for s in self.scenes], dtype=int
         )
         table["shift_coeff"] = coeff
         return table
@@ -4058,6 +4601,38 @@ class Pipeline:
             fig.savefig(save, dpi=180, bbox_inches="tight")
         return fig, ax
 
+    def plot_field_check(
+        self, *, ifilt: int = 1, save: str | os.PathLike | None = None
+    ):
+        """Sky map of the post-run astrometric field check of one band.
+
+        Every scene's fitted shift on the sky, saturated groups, scenes that
+        did not converge or fitted no shift, and the re-solved scenes ringed
+        with the reference shift they were given
+        (:func:`mophongo.astrom_field.plot_field_check`).
+
+        Args:
+            ifilt: Fitted image index.
+            save: Optional path to save the figure to.
+
+        Returns:
+            ``(fig, ax)``, or None when the check did not run on that band.
+        """
+        from .astrom_field import plot_field_check
+
+        table = getattr(self, "astrom_field_tables", {}).get(ifilt)
+        wcs = self.wcs[0] if getattr(self, "wcs", None) is not None else None
+        if table is None or wcs is None:
+            return None
+        cd = np.asarray(wcs.pixel_scale_matrix, dtype=float)
+        pscale = self._pixel_scale_arcsec(wcs)
+        name = self.run_config.name if getattr(self, "run_config", None) else "field check"
+        return plot_field_check(
+            table, save=save, title=name,
+            pix_to_sky=cd / np.sqrt(abs(np.linalg.det(cd))),
+            pixel_scale_mas=pscale * 1000.0 if pscale else None,
+        )
+
     # -- step 4: outputs ---------------------------------------------------
     def write_outputs(self) -> "Pipeline":
         """Write residual FITS, fit table, and scene diagnostics."""
@@ -4180,6 +4755,14 @@ class Pipeline:
         # shift field: only exists when astrometry was actually solved
         with self._phase("field figures"):
             out = self.plot_shift_field(save=f"{stem}_shift_field.png")
+        if out is not None:
+            import matplotlib.pyplot as plt
+
+            plt.close(out[0])
+
+        # the post-run astrometric field check: only where it ran
+        with self._phase("field figures"):
+            out = self.plot_field_check(save=f"{stem}_shift_check.png")
         if out is not None:
             import matplotlib.pyplot as plt
 
@@ -4396,11 +4979,10 @@ class Pipeline:
         # what both readers want anyway.
         #
         # Offsets come from the shapes recorded above, so each dataset is
-        # created at its final size and every stamp is written straight into
-        # its own slot. Collecting the flattened stamps in a list and
-        # concatenating held a full extra copy of every stamp -- 12 GB on a
-        # MINERVA field -- at the very end of the run, on top of the two
-        # template sets that are still alive here.
+        # created at its final size and written in runs of _STAMP_RUN pixels.
+        # Collecting all flattened stamps first held a full extra copy of every
+        # stamp -- 12 GB on a MINERVA field -- at the very end of the run, on
+        # top of the two template sets that are still alive here.
         hdr = self._stamps_header(ifilt, len(conv))
         offs = {}
         for tag in ("hi", "lo"):
@@ -4414,30 +4996,19 @@ class Pipeline:
                     continue
                 value = hdr[key]
                 h5.attrs[key] = value if isinstance(value, (int, float, str)) else str(value)
-            pixels = {}
-            for tag in ("hi", "lo"):
-                grp = h5.create_group(f"tmpl_{tag}")
-                total = int(offs[tag][-1])
-                # chunks bounded independently of stamp size: a 1 Mi-element
-                # chunk is 4 MiB, and a stamp spans at most a few of them
-                # uncompressed: gzip-1 bought 26% on a full field (11.2 ->
+            for tag, tmpls in (("hi", [hi_by_id.get(int(t.id)) for t in conv]), ("lo", conv)):
+                grp, off = h5.create_group(f"tmpl_{tag}"), offs[tag]
+                # Uncompressed: gzip-1 bought 26% on a full field (11.2 ->
                 # 8.3 GiB) for 206 s of the 1112 s run, and these files are
                 # working products read back by the diagnostics, not archive.
-                # Chunked anyway, so a single-source read still touches only
-                # its own chunks.
-                pixels[tag] = grp.create_dataset(
-                    "pixels", shape=(total,), dtype="f4",
-                    chunks=(min(1 << 20, max(total, 1)),),
-                )
-                grp.create_dataset("offset", data=offs[tag], dtype="i8")
-            for i, t_lo in enumerate(conv):
-                t_hi = hi_by_id.get(int(t_lo.id))
-                for tag, t in (("hi", t_hi), ("lo", t_lo)):
-                    o0, o1 = int(offs[tag][i]), int(offs[tag][i + 1])
-                    if o1 > o0:
-                        pixels[tag][o0:o1] = np.asarray(
-                            t.data, dtype=np.float32
-                        ).ravel()
+                # Not chunked: file writes are then megabytes with any HDF5
+                # version, and a single source is read on its own.
+                pixels = grp.create_dataset("pixels", shape=(int(off[-1]),), dtype="f4")
+                grp.create_dataset("offset", data=off, dtype="i8")
+                for i, j in _stamp_runs(off):
+                    flat = [t.data.ravel() for t in tmpls[i:j] if t is not None]
+                    if flat:
+                        pixels[off[i] : off[j]] = np.concatenate(flat, dtype=np.float32)
             src = h5.create_group("sources")
             for name, values in rows.items():
                 arr = np.asarray(values)
@@ -4462,29 +5033,30 @@ class Pipeline:
         """
         path = Path(path)
         if h5py.is_hdf5(path):
-            return Pipeline._read_stamps_h5(path)
+            return list(Pipeline._iter_stamps_h5(path))
         # a stamps file written before the HDF5 switch
         logger.info("reading legacy FITS stamps %s", path.name)
         return Pipeline._read_stamps_fits(path)
 
     @staticmethod
-    def _read_stamps_h5(path: Path) -> list[dict]:
-        out: list[dict] = []
+    def _iter_stamps_h5(path: Path) -> Iterator[dict]:
+        """The per-source dicts of an HDF5 stamps file; the arrays are views into one run of stamps."""
+
+        def stamps(grp: h5py.Group) -> Iterator[np.ndarray]:
+            off = grp["offset"][:]
+            for i, j in _stamp_runs(off):
+                flat = np.asarray(grp["pixels"][off[i] : off[j]], dtype=np.float32)
+                yield from (flat[off[k] - off[i] : off[k + 1] - off[i]] for k in range(i, j))
+
         with h5py.File(path, "r") as h5:
-            src = h5["sources"]
-            cols = {name: src[name][:] for name in src}
-            pix = {tag: h5[f"tmpl_{tag}"]["pixels"] for tag in ("hi", "lo")}
-            off = {tag: h5[f"tmpl_{tag}"]["offset"][:] for tag in ("hi", "lo")}
-            n = len(next(iter(cols.values()))) if cols else 0
-            for i in range(n):
-                rec = {name: values[i] for name, values in cols.items()}
-                for tag in ("hi", "lo"):
-                    flat = pix[tag][off[tag][i] : off[tag][i + 1]]
-                    rec[f"tmpl_{tag}"] = np.asarray(flat, dtype=np.float32).reshape(
-                        int(rec[f"ny_{tag}"]), int(rec[f"nx_{tag}"])
-                    )
-                out.append(rec)
-        return out
+            cols = {name: ds[:] for name, ds in h5["sources"].items()}
+            for *values, hi, lo in zip(
+                *cols.values(), stamps(h5["tmpl_hi"]), stamps(h5["tmpl_lo"]), strict=True
+            ):
+                rec = dict(zip(cols, values))
+                rec["tmpl_hi"] = hi.reshape(int(rec["ny_hi"]), int(rec["nx_hi"]))
+                rec["tmpl_lo"] = lo.reshape(int(rec["ny_lo"]), int(rec["nx_lo"]))
+                yield rec
 
     @staticmethod
     def _read_stamps_fits(path: Path) -> list[dict]:
@@ -4518,9 +5090,9 @@ class Pipeline:
         config = self.config
         # replicate run()'s pre-fit grid transform so shapes and coordinates
         # match the templates the stamps were written from
-        k = bin_factor_from_wcs(self.wcs[0], self.wcs[ifilt]) if self.wcs is not None else 1
-        self.fit_bin_factors.append(int(k))
-        if k > 1 and config.multi_resolution_method == "upsample":
+        k = self._bin_factor(ifilt, config)
+        self.fit_bin_factors.append(k)
+        if k > 1 and config.multi_resolution_method == "upsample" and ifilt not in self._upsampled:
             logger.info("upsampling %s by factor %d", self._band_label(ifilt), k)
             # The weight goes with the image, or the restored instance carries
             # a native-grid weight beside a reference-grid image while
@@ -4533,6 +5105,7 @@ class Pipeline:
             if self.weights is not None:
                 self.weights[ifilt] = w_i
             self.wcs[ifilt] = self.wcs[0]
+            self._upsampled[ifilt] = k
 
         shape_hi = self.images[0].shape
         shape_lo = self.images[ifilt].shape
@@ -4546,7 +5119,8 @@ class Pipeline:
                 hdr = dict(h5.attrs)
         else:
             hdr = dict(fits.getheader(path))
-        src = Pipeline.read_stamps(path)
+        # one source at a time: a list would hold every stamp twice until the end
+        src = Pipeline._iter_stamps_h5(path) if h5py.is_hdf5(path) else Pipeline.read_stamps(path)
         if True:
             if int(hdr.get("IFILT", ifilt)) != int(ifilt):
                 raise ValueError(
@@ -4559,35 +5133,15 @@ class Pipeline:
                     f"stamps file {path.name} grids do not match the loaded "
                     "images; stale file? Delete it to regenerate."
                 )
-            # The stamps are written last, and only with save_stamps, so a
-            # later fit in this out_dir that stopped in the figure loop or ran
-            # without stamps leaves an earlier fit's file beside its own
-            # tables. The template table is written early, from the same
-            # templates in the same order.
-            ttab = getattr(self, "template_table", None)
-            if ttab is not None and not (
-                len(ttab) == len(src)
-                and np.array_equal([int(r["id"]) for r in src],
-                                   np.asarray(ttab["id"], int))
-                and np.allclose([float(r["flux"]) for r in src],
-                                np.asarray(ttab["flux"], float),
-                                rtol=1e-5, atol=0, equal_nan=True)
-            ):
-                raise ValueError(
-                    f"stamps file {path.name} does not match "
-                    f"{self.f_templates.name}; written by an earlier fit? "
-                    "Delete it to regenerate."
-                )
             buf_hi = np.zeros(shape_hi, dtype=np.float32)
             buf_lo = np.zeros(shape_lo, dtype=np.float32)
             hi_templates: list[Template] = []
             lo_templates: list[Template] = []
             for row in src:
                 sid = int(row["id"])
-                ny, nx = int(row["ny_hi"]), int(row["nx_hi"])
-                if ny and nx:
+                if row["tmpl_hi"].size:
                     t_hi = Template.from_stamp(
-                        np.array(row["tmpl_hi"], dtype=np.float32).reshape(ny, nx),
+                        row["tmpl_hi"],
                         (int(row["x0_hi"]), int(row["y0_hi"])),
                         (float(row["xs_hi"]), float(row["ys_hi"])),
                         shape_hi,
@@ -4597,9 +5151,8 @@ class Pipeline:
                     )
                     t_hi.flag = int(row["flag_hi"])
                     hi_templates.append(t_hi)
-                ny, nx = int(row["ny_lo"]), int(row["nx_lo"])
                 t_lo = Template.from_stamp(
-                    np.array(row["tmpl_lo"], dtype=np.float32).reshape(ny, nx),
+                    row["tmpl_lo"],
                     (int(row["x0_lo"]), int(row["y0_lo"])),
                     (float(row["xs_lo"]), float(row["ys_lo"])),
                     shape_lo,
@@ -4622,6 +5175,24 @@ class Pipeline:
                     [float(row["shift_x"]), float(row["shift_y"])], dtype=float
                 )
                 lo_templates.append(t_lo)
+            # The stamps are written last, and only with save_stamps, so a
+            # later fit in this out_dir that stopped in the figure loop or ran
+            # without stamps leaves an earlier fit's file beside its own
+            # tables. The template table is written early, from the same
+            # templates in the same order.
+            ttab = getattr(self, "template_table", None)
+            if ttab is not None and not (
+                len(ttab) == len(lo_templates)
+                and np.array_equal([t.id for t in lo_templates], np.asarray(ttab["id"], int))
+                and np.allclose([t.flux for t in lo_templates],
+                                np.asarray(ttab["flux"], float),
+                                rtol=1e-5, atol=0, equal_nan=True)
+            ):
+                raise ValueError(
+                    f"stamps file {path.name} does not match "
+                    f"{self.f_templates.name}; written by an earlier fit? "
+                    "Delete it to regenerate."
+                )
 
         tmpls = Templates()
         tmpls.original_shape = shape_hi
@@ -4674,23 +5245,32 @@ class Pipeline:
                 f"{self.f_fit_table.name} and {self.f_residual.name} — run() "
                 "and write_outputs() first"
             )
-        if self.images is None and self.run_config.fit["fit_sky"] and not self.f_sky.exists():
+        loaded_config = None
+        fit_sky = self.run_config.fit["fit_sky"] if self.images is None else self.config.fit_sky
+        if fit_sky and not self.f_sky.exists() and getattr(self, "group_sky", None) is None:
             # fits before 2026-12-24 had no such option and left no sky file
             logger.warning(
                 "no %s: this fit subtracted the background map, so the same is done "
                 'here (as with "fit_sky": false)', self.f_sky.name,
             )
             self.run_config.fit["fit_sky"] = False
+            if self.images is not None:
+                # loaded with only the median of the background taken off: load again
+                loaded_config, self.images = replace(self.config, fit_sky=False), None
         # data first: load_data() finishes construction via __init__, which
         # resets the product lists that load_outputs() fills
         if self.images is None:
             self.load_data()
+            if loaded_config is not None:
+                self.config = loaded_config
         if ifilt <= 0 or ifilt >= len(self.images):
             raise ValueError("ifilt must be between 1 and len(images)-1")
         config = self.config
         self.load_outputs()
         residual = np.asarray(self.residuals[0], dtype=np.float32)
 
+        in_memory = getattr(self, "all_templates", None) or []
+        bin_factors = getattr(self, "fit_bin_factors", [])
         self.fit_bin_factors = []
         self.all_scenes = []
         # prefer HDF5, fall back to a stamps file written before the switch
@@ -4701,6 +5281,22 @@ class Pipeline:
         )
         if f_stamps.exists():
             self._templates_from_stamps(f_stamps, ifilt)
+        elif getattr(self, "_det_weight_released", False) and len(in_memory) >= ifilt:
+            # run() on this instance: a rebuild needs the detection weight it
+            # released, and the fitted templates are still here
+            templates = in_memory[ifilt - 1]
+            ttab = getattr(self, "template_table", None)
+            if ttab is None or not np.array_equal(
+                [t.flux for t in in_memory[0]], np.asarray(ttab["flux"], float), equal_nan=True
+            ):
+                raise ValueError(
+                    f"{self.f_templates.name} is not from the fit in memory: call "
+                    "write_outputs() first, or use a fresh Pipeline"
+                )
+            logger.info("no stamps file: using the fitted templates in memory")
+            self.fit_bin_factors = [bin_factors[ifilt - 1]]
+            self.templates = templates
+            self.all_templates = [templates]
         else:
             logger.warning(
                 "stamps file %s not found; regenerating templates through the "
@@ -4742,7 +5338,8 @@ class Pipeline:
             self.all_templates = [templates]
             self.write_stamps(ifilt=ifilt)
 
-        if config.fit_sky:
+        # once only: after a run or an earlier load_fit the image has no sky left
+        if config.fit_sky and self.group_sky is None:
             from .group_sky import read_sky_map
 
             # the residual was made with the fitted sky subtracted
@@ -4780,7 +5377,8 @@ class Pipeline:
             templates: Fitted templates with their amplitudes and errors.
             psf: PSF map of the fitted band.
             idx: Fitted image index.
-            throughput: Filter-mean stamp sum, written as ``throughput_<idx>``.
+            throughput: Filter-mean stamp sum, written as ``throughput_<idx>`` and
+                used, as in the fit, where a stamp has no finite positive sum.
         """
         hi_by_id = {}
         if getattr(self, "tmpls", None) is not None:
@@ -4790,6 +5388,7 @@ class Pipeline:
         var_total: defaultdict[int, float] = defaultdict(float)
         var_pred_total: defaultdict[int, float] = defaultdict(float)
         change = []
+        n_fallback = 0
         for tmpl in templates:
             # the position the fit used: the source on the grid of the template image
             ref, w = hi_by_id.get(int(tmpl.id)), self.wcs[0] if self.wcs is not None else None
@@ -4799,6 +5398,9 @@ class Pipeline:
             if w is not None:
                 ra, dec = (float(v) for v in w.wcs_pix2world(*ref.position_original, 0))
             ee = psf.get_ee_box(ra, dec)
+            if not np.isfinite(ee) or ee <= 0.0:
+                ee = throughput
+                n_fallback += 1
             old = float(getattr(tmpl, "ee_psf_lo", np.nan))
             if np.isfinite(old) and old > 0:
                 change.append(ee / old)
@@ -4811,10 +5413,20 @@ class Pipeline:
             row = row_of.get(int(pid))
             if row is None:
                 continue
-            cat[f"flux_{idx}_total"][row] = total
-            cat[f"err_{idx}_total"][row] = np.sqrt(var_total[pid])
+            # a template without weight has no flux: as in _update_catalog_with_fluxes
+            measured = not np.isinf(var_pred_total[pid])
+            cat[f"flux_{idx}_total"][row] = total if measured else self.config.bad_value
+            cat[f"err_{idx}_total"][row] = (
+                np.sqrt(var_total[pid]) if measured else self.config.bad_value
+            )
             cat[f"err_pred_{idx}_total"][row] = np.sqrt(var_pred_total[pid])
             cat[f"throughput_{idx}"][row] = throughput
+        if n_fallback:
+            logger.warning(
+                "filter %d: the PSF stamp of %d of %d templates has no finite positive sum; "
+                "their flux_%d_total uses the filter-mean EE %.5f",
+                idx, n_fallback, len(templates), idx, throughput,
+            )
         if change:
             change = np.asarray(change)
             logger.info(
@@ -4822,6 +5434,84 @@ class Pipeline:
                 "of the fit (range %.5f to %.5f); total-flux columns rewritten",
                 change.size, float(np.median(change)), float(change.min()), float(change.max()),
             )
+
+    def _check_pass_inputs(self, cat: Table) -> str:
+        """Warn where the inputs of a photometry pass are not those of the fit it redoes.
+
+        The pass measures the fit's templates and residual, but reads the
+        images, segmap, weight map and catalog anew from its own config, cut
+        to that config's trial patch. The fit's config is the snapshot
+        :meth:`run` left in ``out_dir`` (:meth:`save_config`). File names are
+        compared, not paths, since ``ozify.py`` points every input at
+        ``<base>/data``. A difference never stops the pass: the table it
+        replaces is archived, and the pass is cheap to redo.
+
+        Args:
+            cat: Table of the fit, for the number of sources affected.
+
+        Returns:
+            The keys that differ, for the ``PHOTDIFF`` header card: comma
+            separated, ``"none"``, or ``"not checked"`` without a snapshot.
+        """
+        cfg = self.run_config
+        try:
+            text = self.f_config.read_text()
+            fit = RunConfig.from_json(self.f_config)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "inputs of this photometry pass not checked against the fit's: "
+                "cannot read its config snapshot %s (%s)", self.f_config, exc,
+            )
+            return "not checked"
+        # a snapshot without the key is from before 2026-12-24, when every fit
+        # subtracted the background map; RunConfig would fill in its own default
+        fit_sky = bool(fit.fit["fit_sky"]) and '"fit_sky"' in text
+
+        def file(path: str | None) -> str | None:
+            return Path(path).name if path else None
+
+        n = len(cat)
+        lost = int(np.sum(~np.isin(np.asarray(cat["id"]), np.asarray(self.catalog["id"]))))
+        every = f"all {n} sources"
+        # load_data drops the sources outside the footprint of its weight map
+        dropped = (f"; {lost} of {n} sources ({100.0 * lost / max(n, 1):.1f}%) are not in the catalog "
+                   "of the pass and get no ap_flux_cat and ap_flux_est3" if lost else "")
+        errors = (f"the aperture errors (ap_err_*) of {every} use the pixel noise of the new map, and "
+                  f"stay unset where it has no data{dropped}")
+        maps = ("the pass keeps the PSF maps of the run directory and ignores this file, so "
+                "the totals still rest on the fit's PSF")
+        checks = [
+            ("trial", fit.trial_geometry(), cfg.trial_geometry(),
+             f"{lost} of {n} sources ({100.0 * lost / max(n, 1):.1f}%) are not in the catalog of the "
+             f"pass and get no ap_flux_cat and ap_flux_est3; the aperture errors of {every} are "
+             "calibrated on the new patch, and stay unset outside it"),
+            ("sci_hi", file(fit.sci_hi), file(cfg.sci_hi),
+             "the templates are the fit's, cut from its own image, unless the stamps file is missing"),
+            ("sci_lo", file(fit.sci_lo), file(cfg.sci_lo),
+             "the fluxes still come from the residual of the fit; only ap_flux_obs and the noise "
+             f"scale of {every} follow the new image"),
+            ("segmap", file(fit.segmap), file(cfg.segmap),
+             f"the neighbor mask of ap_res and ap_flux_est3 changes, for up to {every}"),
+            ("catalog", file(fit.catalog), file(cfg.catalog),
+             f"ap_flux_cat and ap_flux_est3 of {every} take their aperture-to-total from the new "
+             f"catalog by id, which is right only if its ids are the fit's{dropped}"),
+            ("wht_lo", file(fit.wht_lo), file(cfg.wht_lo), errors),
+            ("wht_lo_kind", fit.wht_lo_kind, cfg.wht_lo_kind, errors),
+            ("fit_sky", fit_sky, bool(self.config.fit_sky),
+             f"ap_flux_obs of {every} has another sky subtracted than the residual of the fit"),
+            ("bg_mask_passes", fit.bg_mask_passes, cfg.bg_mask_passes,
+             f"ap_flux_obs of {every} has another sky subtracted than the residual of the fit"),
+            ("psf.file_hi", file(fit.psf.file_hi), file(cfg.psf.file_hi), maps),
+            ("psf.file_lo", file(fit.psf.file_lo), file(cfg.psf.file_lo), maps),
+        ]
+        differ = [c for c in checks if c[1] != c[2]]
+        for key, old, new, effect in differ:
+            logger.warning(
+                "photometry pass: %s is %r, the fit used %r: %s. To fix, set it as in %s and "
+                "redo the pass (mophongo run <config> phot), or refit",
+                key, new, old, effect, self.f_config,
+            )
+        return ", ".join(c[0] for c in differ) or "none"
 
     def rerun_photometry(self, ifilt: int = 1) -> "Pipeline":
         """Redo the aperture photometry of a finished run without refitting.
@@ -4833,8 +5523,9 @@ class Pipeline:
         variance), runs :meth:`_add_aperture_photometry` again, and rewrites
         ``<name>_fit_table.fits``.
 
-        Only the aperture columns, ``totcor_cat`` and the total-flux columns
-        are replaced. The totals are the fitted amplitudes over ``ee_psf_lo``,
+        Only the aperture columns, ``totcor_cat``, the catalog aperture
+        (``phot.aperture_catalog``) and the total-flux columns are replaced.
+        The totals are the fitted amplitudes over ``ee_psf_lo``,
         and that is taken from the PSF map as it is now: the scale of the
         stamps can change after a fit (``psf.ee_anchor``), the amplitudes
         cannot. The other columns the fit produced (``flux``, ``err``,
@@ -4849,6 +5540,12 @@ class Pipeline:
         record the code version and the ``fit.phot`` settings its aperture
         columns were written with.
 
+        The config of the pass is compared with the fit's snapshot
+        (:meth:`_check_pass_inputs`): each input that differs is logged as a
+        warning and named in the header card ``PHOTDIFF``. ``PHOTWHT``,
+        ``PHOTWKND``, ``PHOTCAT`` and ``PHOTTRIA`` record the weight map, its
+        kind, the catalog and the trial patch of the pass.
+
         Args:
             ifilt: Fitted image index (1-based, as elsewhere).
 
@@ -4860,6 +5557,7 @@ class Pipeline:
         self.load_fit(ifilt)
         config = self.config
         cat = self.table
+        differ = self._check_pass_inputs(cat)
         templates = self.all_templates[0]
 
         # psfcor_<i> is the name cor_<i> had before it became a joint PSF and
@@ -4868,13 +5566,32 @@ class Pipeline:
                              "ee_psf_hi", f"psfcor_{ifilt}")
                  if c in cat.colnames]
         cat.remove_columns(stale)
+        # load_data cut this catalog with the config of the pass, which can drop
+        # sources the fit has
+        by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
+        rows = np.array([by_id.get(int(i), -1) for i in cat["id"]], dtype=int)
+        absent = rows < 0
+        if absent.any():
+            ids = [int(i) for i in cat["id"][absent]]
+            logger.warning(
+                "%d of %d fitted sources (%.1f%%) are not in the catalog of this pass (ids %s%s): "
+                "their ap_flux_cat and ap_flux_est3 stay unset. The trial patch, wht_lo "
+                "(footprint_filter) or catalog of its config differs from the fit's. To fix, set "
+                "them as in %s and redo the pass: mophongo run <config> phot",
+                len(ids), len(cat), 100.0 * len(ids) / len(cat), ids[:10],
+                " ..." if len(ids) > 10 else "", self.f_config,
+            )
         # a fit run without a catalog aperture never copied that column over
         col = config.phot.aperture_catalog
         if isinstance(col, str) and col not in cat.colnames:
-            by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
-            rows = [by_id[int(i)] for i in cat["id"]]
-            cat[col] = self.catalog[col][rows]
+            if absent.any():
+                # NaN: measured in the encircled-energy aperture (aper_<i>)
+                cat[col] = np.nan
+                cat[col][~absent] = self.catalog[col][rows[~absent]]
+            else:
+                cat[col] = self.catalog[col][rows]
 
+        self._refresh_catalog_aperture(cat, col)
         psf = self.psfs[ifilt] if self.psfs is not None else None
         throughput = _filter_psf_throughput(
             psf,
@@ -4909,6 +5626,14 @@ class Pipeline:
             source_version(), "mophongo that wrote the aperture columns"
         )
         cat.meta["PHOTCFG"] = (str(config.phot), "settings of the aperture pass")
+        # what this pass read beside the fit's products: the weight map of the
+        # aperture errors, the catalog of the catalog-side columns, the patch
+        rc = self.run_config
+        cat.meta["PHOTWHT"] = (Path(rc.wht_lo).name, "weight map of the aperture errors")
+        cat.meta["PHOTWKND"] = (rc.wht_lo_kind, "wht_lo_kind of that map")
+        cat.meta["PHOTCAT"] = (Path(rc.catalog).name, "catalog of the aperture pass")
+        cat.meta["PHOTTRIA"] = (json.dumps(rc.trial) if rc.trial else "none", "trial patch")
+        cat.meta["PHOTDIFF"] = (differ, "inputs unlike the fit's")
         logger.info("aperture pass settings: %s", config.phot)
 
         # No table is ever overwritten: the one being replaced is archived under
@@ -4938,6 +5663,43 @@ class Pipeline:
             version, previous.name,
         )
         return self
+
+    def _refresh_catalog_aperture(self, cat: Table, col: str | float | None) -> None:
+        """Take the catalog aperture of the fitted sources from the catalog of this pass.
+
+        ``totcor_cat`` is read from that catalog and corrects the flux in its
+        aperture, so the copy of the column that the fit left in its table must
+        not be used with it. A source that the catalog no longer has keeps the
+        fit's value; it gets no ``totcor_cat`` either. A catalog without the
+        column leaves all values of the fit, with a warning.
+
+        Args:
+            cat: The fit table, changed in place.
+            col: ``phot.aperture_catalog``; only a column name does something.
+        """
+        if not isinstance(col, str):
+            return
+        if col not in self.catalog.colnames:
+            logger.warning(
+                "the catalog of this pass has no column %s: the pass measures in the apertures "
+                "of the fit, for which its total correction may not have been made", col,
+            )
+            return
+        by_id = {int(i): k for k, i in enumerate(self.catalog["id"])}
+        known = np.flatnonzero([int(i) in by_id for i in cat["id"]])
+        rows = [by_id[int(i)] for i in cat["id"][known]]
+        new = np.ma.filled(np.ma.asarray(self.catalog[col], dtype=float), np.nan)[rows]
+        old = np.ma.filled(np.ma.asarray(cat[col], dtype=float), np.nan)[known]
+        changed = ~np.isclose(new, old, rtol=1e-5, atol=0.0, equal_nan=True)
+        if changed.any():
+            cat[col][known[changed]] = new[changed]
+            logger.warning(
+                "the catalog aperture %s of %d of %d sources (%.1f%%) is not the one in the fit "
+                "table (median %.3g, was %.3g): the pass measures in the new one, for which the "
+                "catalog's total correction was made",
+                col, int(changed.sum()), len(cat), 100.0 * changed.mean(),
+                np.nanmedian(new[changed]), np.nanmedian(old[changed]),
+            )
 
     @contextmanager
     def log_run(self, path: str | Path | None = None):
@@ -5134,7 +5896,8 @@ class Pipeline:
 
         A campaign submits a field's bands together, and each would otherwise
         re-run the same repair: it depends on the detection image, its weight,
-        ``psf.pattern_hi``, the halo pattern, ``repair_kwargs`` and the trial box
+        the segmap and catalog, ``psf.pattern_hi``, the halo pattern,
+        ``repair_kwargs``, the trial box and the repair code version
         (:meth:`_repair_provenance`), and on nothing that varies between bands.
         Running it once per field turns that duplicated work into a cache hit,
         and removes the concurrent writes to a shared cache file that come with
@@ -5236,8 +5999,11 @@ class Pipeline:
         scene_flags
             Scene-level astrometry verdict per scene id, inherited by every
             source fitted in that scene and written as ``flag_astrom_<idx>``
-            (0 converged, 1 still moving when the pass budget ran out).
+            (0 converged, 1 still moving when the pass budget ran out and
+            therefore fitted at zero shift).
             Sources with no template, and scenes with no verdict, keep -1.
+            2: the post-run field check replaced the scene's shift by the
+            shift field of its neighbors (``FitConfig.astrom_field_check``).
         """
 
         parent_ids = [
@@ -5257,6 +6023,8 @@ class Pipeline:
         # int16, not int8: astropy writes an int8 column as a FITS logical,
         # and -1 comes back as True.
         cat[f"flag_astrom_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
+        # 1 where the solve held the flux at its lower bound (FitConfig.fit_method)
+        cat[f"flag_bound_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
         # Anchor weight from FitConfig.astrom_robust: 1.0 when the pass is off,
         # declined, or found nothing to downweight; 0.0 for a rejected anchor.
         # Always written, so an A/B pair of runs differs in the column values
@@ -5282,9 +6050,12 @@ class Pipeline:
         # ee_psf_lo is measured on the drizzled stamp at each source position
         # (PSFRegionMap.get_ee_box, recorded by Templates.convolve_templates).
         # The filter-level mean is the fallback for templates that never saw a
-        # PSF map.  ee_tmpl is deliberately not used here: the amplitude does
-        # not scale with blanked wing flux (docs/ENCIRCLED_ENERGY.pdf).
+        # PSF map.  ee_tmpl is not applied here: flux_<i>_total of a blend then
+        # counts the wing light on a neighbour's segment in both sources, unless
+        # psf_wings_norm_after_zeroing is set (docs/templates.md, "Normalization
+        # order").
         ee_used: list[float] = []
+        n_fallback = 0
         # first template wins for a parent: deblend children of one source share
         # a scene, so any of them names it
         scene_of_parent: dict[int, int] = {}
@@ -5293,6 +6064,7 @@ class Pipeline:
         # minimum rather than a mean, because the question the column answers
         # is whether any part of this source was thrown out of the shift fit.
         astrom_w_of_parent: dict[int, float] = {}
+        bound_of_parent: dict[int, bool] = {}
         for k, (tmpl, pid, fl, er, ep) in enumerate(
             zip(templates, parent_ids, fluxes, errs, err_pred)
         ):
@@ -5302,9 +6074,13 @@ class Pipeline:
                 scene_of_parent.setdefault(pid, int(scene_ids[k]))
             aw = float(getattr(tmpl, "astrom_weight", 1.0))
             astrom_w_of_parent[pid] = min(astrom_w_of_parent.get(pid, 1.0), aw)
+            bound_of_parent[pid] = bound_of_parent.get(pid, False) or bool(
+                getattr(tmpl, "at_bound", False)
+            )
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
                 ee = throughput
+                n_fallback += 1
             ee = float(ee)
             ee_used.append(ee)
             flux_sum[pid] += fl
@@ -5319,7 +6095,6 @@ class Pipeline:
             )
         if ee_used:
             arr = np.asarray(ee_used)
-            n_fallback = int(np.sum(arr == throughput))
             logger.info(
                 "flux_%d_total divided by ee_psf_lo: median %.5f, range %.5f-%.5f "
                 "over %d templates (%d fell back to the filter mean %.5f)",
@@ -5337,22 +6112,35 @@ class Pipeline:
                     idx, n_fallback, arr.size, idx, throughput,
                 )
 
+        n_no_weight = 0
         for pid, fl in flux_sum.items():
             ci = id_to_index.get(pid)
             if ci is None:
                 continue
-            cat[f"flux_{idx}"][ci] = fl
-            cat[f"err_{idx}"][ci] = err_sum[pid]
+            if np.isinf(err_pred_sum[pid]):
+                # No pixel with weight: the ridge alone set the solver's flux
+                # (0) and its error, so both stay at bad_value.
+                n_no_weight += 1
+            else:
+                cat[f"flux_{idx}"][ci] = fl
+                cat[f"err_{idx}"][ci] = err_sum[pid]
+                cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
+                cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}"][ci] = err_pred_sum[pid]
-            cat[f"flux_{idx}_total"][ci] = flux_total_sum[pid]
-            cat[f"err_{idx}_total"][ci] = err_total_sum[pid]
             cat[f"err_pred_{idx}_total"][ci] = err_pred_total_sum[pid]
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
+            cat[f"flag_bound_{idx}"][ci] = int(bound_of_parent[pid])
             sid = scene_of_parent.get(pid, -1)
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:
                 cat[f"flag_astrom_{idx}"][ci] = scene_flags.get(sid, -1)
+        if n_no_weight:
+            logger.warning(
+                "filter %d: %d of %d fitted sources have no pixel with weight under "
+                "their template; flux_%d and err_%d are not set for them",
+                idx, n_no_weight, len(flux_sum), idx, idx,
+            )
 
     # ------------------------------------------------------------------
     # template build scheme (extend_mode) resolution
@@ -5418,6 +6206,7 @@ class Pipeline:
                 blend_p=float(config.psf_wings_blend_p),
                 background_only=bool(config.extend_wings_background_only),
                 rms=None if config.psf_wings_rms is None else float(config.psf_wings_rms),
+                norm_after_zeroing=bool(config.psf_wings_norm_after_zeroing),
             )
             return kwargs
         if mode == "classic":
@@ -5579,8 +6368,8 @@ class Pipeline:
         - float/int => same for all images
         - np.ndarray(len(images)-1) => per image (idx>=1), pick [idx-1]
         - None => the diameter enclosing cfg.phot.aperture_ee of image idx's
-                    model PSF; then 1.5 × FWHM of PSF[idx] (in *pixels* of
-                    image idx), fallback 3.0 pixels if PSF is missing.
+                    model PSF; then 1.5 × FWHM of PSF[idx], fallback a
+                    *radius* of 3.0 pixels of image idx if PSF is missing.
         Units: cfg.phot.units ("arcsec" or "pix"); the encircled-energy path is
         always in arcsec, since that is what the PSF stamp measures.
         """
@@ -5608,7 +6397,7 @@ class Pipeline:
                 return float(ee_diam / (2.0 * pscale))
 
         if diam is None:
-            # default: 1.5×FWHM of this image PSF (pixels)
+            # default: a diameter of 1.5×FWHM of this image PSF (pixels)
             psf_i = None
             if self.psfs is not None and len(self.psfs) > idx:
                 psf_i = self.psfs[idx]
@@ -5620,9 +6409,13 @@ class Pipeline:
                         fwhm_pix = self._gaussian_fwhm_pix(psf_i.psfs[0])
                     except Exception:
                         fwhm_pix = None
+                    # stamp pixels -> pixels of the fit grid (1.0: scale not recorded)
+                    pscale = self._pixel_scale_arcsec(self.wcs[idx] if self.wcs is not None else None)
+                    if fwhm_pix and pscale and getattr(psf_i, "pscale", 1.0) != 1.0:
+                        fwhm_pix *= psf_i.pscale / pscale
             else:
                 fwhm_pix = None
-            rad_pix = 1.5 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
+            rad_pix = 0.75 * fwhm_pix if fwhm_pix and fwhm_pix > 0 else 3.0
             logger.info(f"Using aperture diam 1.5x fwhm {2*rad_pix:.2f} pix for image {idx}")
             return float(rad_pix)
 
@@ -5701,9 +6494,45 @@ class Pipeline:
         """
         x0 = tmpl.input_position_cutout[0] + float(offset[0])
         y0 = tmpl.input_position_cutout[1] + float(offset[1])
-        aper = CircularAperture((float(x0), float(y0)), r=float(radius_pix))
-        phot = aperture_photometry(tmpl.data, aper, method="exact")
-        return float(phot["aperture_sum"][0])
+        box, frac = _aperture_weights(x0, y0, radius_pix, tmpl.data.shape)
+        return _weighted_sum(tmpl.data[box], frac)
+
+    def _catalog_aperture_maps(self) -> tuple[np.ndarray, np.ndarray | None]:
+        """Segmentation map and detection weight the catalog apertures were measured with.
+
+        A config-driven run maps its files again and reads only the pixels under
+        the apertures: :meth:`run` has released the weight by then, and the
+        saturation repair changes both maps in memory.
+        """
+        cfg = getattr(self, "run_config", None)
+        if cfg is not None:
+            return _read_image(cfg.segmap), _read_image(self.resolve_wht_hi())
+        if self.segmap is None:
+            raise ValueError("phot.aperture_neighbor_scaling needs a segmentation map")
+        return self.segmap, self.weights[0] if self.weights else None
+
+    @staticmethod
+    def _neighbor_area_scaling(
+        position: tuple[float, float], radius_pix: float, own: tuple[int, ...],
+        segmap: np.ndarray, weight: np.ndarray | None,
+    ) -> float:
+        """Area of an aperture over its part outside other segments; NaN if none is left.
+
+        This is the factor by which ``sep.sum_circle`` with ``segmap`` and
+        ``seg_id`` scales a sum up for the pixels of other segments. Pixels
+        without weight count in neither area: the catalog scales for them as
+        well, but its aperture-to-total already carries that part.
+        """
+        mask = CircularAperture(position, r=float(radius_pix)).to_mask(method="exact")
+        sl, sl_mask = mask.get_overlap_slices(segmap.shape)
+        if sl is None:
+            return np.nan
+        area, seg = mask.data[sl_mask], segmap[sl]
+        if weight is not None:
+            w = weight[sl]
+            area = np.where(np.isfinite(w) & (w > 0), area, 0.0)
+        kept = np.where((seg == 0) | np.isin(seg, own), area, 0.0).sum()
+        return float(area.sum() / kept) if kept > 0 else np.nan
 
     def _totcor_cat(self, cat: Table) -> tuple[dict[int, float], dict[int, float]]:
         """Catalog-side aperture-to-total and hi-res stamp EE, per source id.
@@ -5777,26 +6606,41 @@ class Pipeline:
         id_to_row = {int(i): k for k, i in enumerate(cat["id"])}
         wcs_hi = self.wcs[0] if self.wcs is not None else None
 
+        def _values(name: str) -> np.ndarray:
+            """A catalog column as plain floats, NaN where it is masked."""
+            return np.ma.filled(np.ma.asarray(source_cat[name]).astype(float), np.nan)
+
+        radec = None
+        if psf_hi is not None and wcs_hi is not None:
+            radec = np.column_stack(wcs_hi.wcs_pix2world(_values("x"), _values("y"), 0)).tolist()
+        totcor = _values(col) if col is not None else None
+        if rebuild:
+            kron_flux, aper_flux, kron_radius = (_values(c) for c in kron_cols)
+        # the sum of each PSF stamp, by its index: a region holds many sources
+        stamp_sums: dict[int, float] = {}
+
+        col_tcc, col_ee = cat["totcor_cat"], cat["ee_psf_hi"]
         out: dict[int, float] = {}
         ee_hi_by_id: dict[int, float] = {}
         both: list[tuple[float, float]] = []  # (rebuilt, column) where both exist
         n_bad = 0
         # Kron-route sources without a total, by catalog input (one source can count twice)
         why = {"kron_flux": 0, "aper_flux": 0, "kron_radius": 0}
-        for row in source_cat:
-            sid = int(row["id"])
+        for n, sid in enumerate(int(i) for i in source_cat["id"]):
             ci = id_to_row.get(sid)
             if ci is None:
                 continue
-            stamp = None
+            stamp, tot = None, np.nan
             if psf_hi is not None:
-                ra = dec = None
-                if wcs_hi is not None:
-                    ra, dec = (float(v) for v in wcs_hi.wcs_pix2world(
-                        float(row["x"]), float(row["y"]), 0))
-                stamp = (psf_hi.get_psf(ra, dec) if isinstance(psf_hi, PSFRegionMap)
-                         else np.asarray(psf_hi))
-            tot = float(np.nansum(stamp)) if stamp is not None else np.nan
+                key = 0
+                if isinstance(psf_hi, PSFRegionMap):
+                    key = psf_hi.stamp_index(*(radec[n] if radec is not None else (None, None)))
+                    stamp = psf_hi.psfs[key]
+                else:
+                    stamp = np.asarray(psf_hi)
+                if key not in stamp_sums:
+                    stamp_sums[key] = float(np.nansum(stamp))
+                tot = stamp_sums[key]
             # fraction of a point source's light inside the hi-res PSF stamp
             if explicit is not None:
                 ee_hi = float(explicit)
@@ -5805,28 +6649,25 @@ class Pipeline:
             else:
                 ee_hi = 1.0
             ee_hi_by_id[sid] = ee_hi
-            cat["ee_psf_hi"][ci] = ee_hi
+            col_ee[ci] = ee_hi
 
             rebuilt = np.nan
             if rebuild and stamp is not None and np.isfinite(tot) and tot > 0:
-                f_kron = float(row[cfg.phot.kron_flux_col])
-                f_aper = float(row[cfg.phot.aper_flux_col])
-                r_kron = float(row[cfg.phot.kron_radius_col])  # arcsec
-                if (np.isfinite(f_kron) and np.isfinite(f_aper) and f_aper > 0
+                f_kron, f_aper = float(kron_flux[n]), float(aper_flux[n])
+                r_kron = float(kron_radius[n])  # arcsec
+                if (np.isfinite(f_kron) and f_kron > 0 and np.isfinite(f_aper) and f_aper > 0
                         and np.isfinite(r_kron) and r_kron > 0):
                     r_pix = float(cfg.phot.kron_k) * r_kron / pscale
                     cy, cx = (stamp.shape[0] - 1) / 2.0, (stamp.shape[1] - 1) / 2.0
-                    aper = CircularAperture((cx, cy), r=max(r_pix, 0.5))
-                    inside = float(
-                        aperture_photometry(stamp, aper, method="exact")["aperture_sum"][0]
-                    )
+                    box, frac = _aperture_weights(cx, cy, max(r_pix, 0.5), stamp.shape)
+                    inside = _weighted_sum(stamp[box], frac)
                     if np.isfinite(inside) and inside > 0:
                         # absolute: stamp-relative fraction times the stamp's own EE
                         ee_h = min(inside / tot * ee_hi, 1.0)
                         rebuilt = (f_kron / f_aper) / ee_h
 
             if col is not None:
-                tcc = float(row[col])
+                tcc = float(totcor[n])
                 if not (np.isfinite(tcc) and tcc > 0):
                     tcc = np.nan
                 elif np.isfinite(rebuilt):
@@ -5836,13 +6677,13 @@ class Pipeline:
             if not np.isfinite(tcc):
                 n_bad += 1
                 if col is None and rebuild:
-                    f_kron, f_aper, r_kron = (float(row[c]) for c in kron_cols)
-                    why["kron_flux"] += not np.isfinite(f_kron)
+                    f_kron, f_aper, r_kron = kron_flux[n], aper_flux[n], kron_radius[n]
+                    why["kron_flux"] += not (np.isfinite(f_kron) and f_kron > 0)
                     why["aper_flux"] += not (np.isfinite(f_aper) and f_aper > 0)
                     why["kron_radius"] += not (np.isfinite(r_kron) and r_kron > 0)
                 continue
             out[sid] = tcc
-            cat["totcor_cat"][ci] = tcc
+            col_tcc[ci] = tcc
         if n_bad:
             if col is not None:
                 cause = f"column '{col}' empty or <= 0"
@@ -5850,7 +6691,7 @@ class Pipeline:
                        "where the F444W flux or an aperture sum is not positive)")
             else:
                 cause = "rebuilt from the Kron columns: " + ", ".join([
-                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' empty",
+                    f"{why['kron_flux']} '{cfg.phot.kron_flux_col}' <= 0 or empty",
                     f"{why['aper_flux']} '{cfg.phot.aper_flux_col}' <= 0 or empty",
                     f"{why['kron_radius']} '{cfg.phot.kron_radius_col}' empty",
                 ])
@@ -5937,7 +6778,9 @@ class Pipeline:
                                ``psfcor`` (the name of this column before) had
                                both sums at one radius and both relative to
                                their stamps: equal to this wherever R = R_cat
-                               and the two stamps hold the same fraction
+                               and the two stamps hold the same fraction.
+                               ``phot.aperture_neighbor_scaling`` multiplies
+                               ap_hi by :meth:`_neighbor_area_scaling`
         ee_psf_hi            – fraction of a point source's light the hi-res
                                PSF stamp holds (band-independent)
         ap_flux_corr_{idx}   – ap_flux * totcor: total flux
@@ -5981,15 +6824,21 @@ class Pipeline:
         (:func:`_aperture_variances`):
 
             ap_err^2      = V_disk + t_disk^2 * (err^2 - err_pred^2)
+                            + (t_disk^2 - t_disk_w^2) * err_pred^2
             ap_err_est3^2 = (ap_model/flux * cor * totcor_cat * err)^2
-                            + V_Omega - (t_Omega * err_pred)^2
+                            + V_Omega - (t_Omega_w * err_pred)^2
 
         The first is the pixel noise in the aperture plus the amplitude
         uncertainty that blending adds; for an isolated source it is the pixel
         noise alone. The second adds the error of the corrected model term to
         that of the unscaled residual sum. The corrections are treated as
-        noiseless. Pixels without weight add no variance, as they add no flux,
-        and a source whose aperture holds no valid pixel gets no error. The
+        noiseless. A pixel without weight holds no data, so the residual is
+        zeroed there: the source's own model stands in for it in the raw sums,
+        and the residual sums skip it. It adds no pixel variance, the ``_w``
+        sums of ``t`` run over the pixels with weight only, and the last term
+        of ``ap_err^2`` (0 for a covered disk) is the error of the model on
+        the missing pixels. A source whose aperture holds no valid pixel gets
+        no error. The
         variances are sums over independent pixels of the same inverse
         variance the fit used, so they share its calibration: correlated noise
         enters only through the scale ``get_bg_and_ivar`` measured on block
@@ -6014,8 +6863,6 @@ class Pipeline:
         Both raw sums are written whatever the rule picks, so the choice is
         auditable and either can be recovered without a rerun.
         """
-        from photutils.aperture import CircularAperture, aperture_photometry
-
         cfg = self.config
         if image is not None and image.shape != residual.shape:
             raise ValueError(f"image shape {image.shape} differs from the residual's {residual.shape}")
@@ -6037,36 +6884,35 @@ class Pipeline:
         # r_ee where the catalog supplies no aperture, which makes the max
         # below a no-op rather than a special case.
         r_ee_pix = self._resolve_image_ap_radius_pix(idx, cfg)
-        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix)
+        if psf is None and cfg.phot.aperture_diam is None:
+            n = len({int(t.id_parent if getattr(t, "parent_id", None) is not None else t.id)
+                     for t in templates})
+            logger.warning(
+                "image %d: no PSF for this band, so the aperture of %d of %d sources (%.1f%%) is a "
+                "circle of radius %.1f fit pixels, or the catalog aperture where that is larger, and "
+                "not the one of aperture_ee=%s. To fix, load or build the PSF maps and redo only "
+                "the photometry: mophongo run <config> psfs phot",
+                idx, n, len(cat), 100.0 * n / max(len(cat), 1), r_ee_pix, cfg.phot.aperture_ee,
+            )
+        # On the downsample path the fit grid is the band's own, k times coarser than
+        # the reference grid of the segmap, the hi-res templates and r_cat.
+        k = self.fit_bin_factors[-1] if cfg.multi_resolution_method == "downsample" else 1
+        segmap = self.segmap
+        if k > 1 and segmap is not None:
+            segmap = segmap[k // 2 :: k, k // 2 :: k]
+        r_cat_by_id = self._resolve_catalog_ap_radius_pix(cat, cfg, r_default=r_ee_pix * k)
         pscale_img = self._pixel_scale_arcsec(
             self.wcs[idx] if self.wcs is not None else None
         ) or np.nan
+        cat_maps = self._catalog_aperture_maps() if cfg.phot.aperture_neighbor_scaling else None
+        scalings: list[float] = []
+        cols = {name: cat[name] for name in _aperture_column_names(idx)}
         # residual+model patch measurement (raw)
         for tmpl, fl in zip(templates, fluxes):
             pid = tmpl.id_parent if getattr(tmpl, "parent_id", None) is not None else tmpl.id
             row = id_to_row.get(int(pid))
             if row is None:
                 continue
-
-            # --- raw aperture flux on (model + residual) in the *current image* ---
-            res_patch = residual[tmpl.slices_original]
-            model_patch = fl * tmpl.data[tmpl.slices_cutout]
-            patch = res_patch + model_patch
-
-            # Omega = disk(R) with *other* sources' segment pixels zeroed, the
-            # region Estimator 3 sums the residual over. Neighbours are already
-            # subtracted in the model, but their residuals are not this source's
-            # to claim, and inside a shared aperture they would be.
-            res_omega = res_patch
-            other_px = None  # other sources' segment pixels in the patch, if any
-            if self.segmap is not None:
-                seg_patch = self.segmap[tmpl.slices_original]
-                if seg_patch.shape == res_patch.shape:
-                    mine = (seg_patch == int(tmpl.id)) | (seg_patch == int(pid))
-                    other = (seg_patch != 0) & ~mine
-                    if other.any():
-                        res_omega = np.where(other, 0.0, res_patch)
-                        other_px = other
 
             # Aperture at the *fitted* position: the astrometric passes moved
             # both the source and its resampled template off the catalog
@@ -6076,27 +6922,60 @@ class Pipeline:
             x0 = tmpl.input_position_cutout[0] - tmpl.slices_cutout[1].start + sx
             y0 = tmpl.input_position_cutout[1] - tmpl.slices_cutout[0].start + sy
 
-            def _sum_in(arr: np.ndarray, r_pix: float) -> float:
-                aper = CircularAperture((float(x0), float(y0)), r=float(r_pix))
-                return float(
-                    aperture_photometry(arr, aper, method="exact")["aperture_sum"][0]
-                )
-
-            def _raw(r_pix: float) -> float:
-                return _sum_in(patch, r_pix)
-
-            r_cat_pix = r_cat_by_id.get(int(pid))
-            if not (r_cat_pix is not None and np.isfinite(r_cat_pix) and r_cat_pix > 0):
-                r_cat_pix = r_ee_pix
+            r_cat_ref = r_cat_by_id.get(int(pid))  # reference pixels
+            if not (r_cat_ref is not None and np.isfinite(r_cat_ref) and r_cat_ref > 0):
+                r_cat_ref = r_ee_pix * k
+            r_cat_pix = r_cat_ref / k  # fit pixels
             # The rule: the larger of the two. Below the catalog's aperture
             # floor the EE aperture takes over; above it the band is measured
             # in the catalog's own aperture, which is what leaves cor as a
             # pure PSF correction at a shared radius.
             r_img_pix = max(float(r_cat_pix), float(r_ee_pix))
 
-            ap_ee = _raw(r_ee_pix)
-            ap_catap = _raw(r_cat_pix) if r_cat_pix != r_ee_pix else ap_ee
+            # --- raw aperture flux on (model + residual) in the *current image* ---
+            # A stamp is much larger than the aperture: everything below reads
+            # the pixels in the aperture's box only.
+            res_stamp = residual[tmpl.slices_original]
+            tmpl_stamp = tmpl.data[tmpl.slices_cutout]
+            wht_stamp = None if weights is None else weights[tmpl.slices_original]
+
+            def _under(r_pix: float) -> tuple:
+                """Raw sum, box, covered fractions, inverse variance, valid pixels, residual."""
+                box, frac = _aperture_weights(x0, y0, r_pix, res_stamp.shape)
+                res_px, w_px, valid = res_stamp[box], None, None
+                if wht_stamp is not None:
+                    # A pixel without weight holds no data (load_data sets it to
+                    # 0), so the residual there is minus the model. Zero it: the
+                    # model then stands in for the missing pixel in the raw sums,
+                    # and the residual sums (ap_res, est3) skip it.
+                    w_px = np.asarray(wht_stamp[box], dtype=float)
+                    valid = np.isfinite(w_px) & (w_px > 0)
+                    res_px = np.where(valid, res_px, 0.0)
+                raw = _weighted_sum(res_px + fl * tmpl_stamp[box], frac)
+                return raw, box, frac, w_px, valid, res_px
+
+            ap_ee, *under = _under(r_ee_pix)
+            ap_catap = ap_ee
+            if r_cat_pix != r_ee_pix:
+                ap_catap, *under_cat = _under(r_cat_pix)
+                if r_img_pix == r_cat_pix:
+                    under = under_cat
             ap_raw = ap_catap if r_img_pix == r_cat_pix else ap_ee
+            box, frac, w_px, valid, res_px = under  # of the measured aperture
+
+            # Omega = disk(R) with *other* sources' segment pixels zeroed, the
+            # region Estimator 3 sums the residual over. Neighbours are already
+            # subtracted in the model, but their residuals are not this source's
+            # to claim, and inside a shared aperture they would be.
+            other_px = None  # other sources' segment pixels in the box, if any
+            if segmap is not None:
+                seg_stamp = segmap[tmpl.slices_original]
+                if seg_stamp.shape == res_stamp.shape:
+                    seg_px = seg_stamp[box]
+                    mine = (seg_px == int(tmpl.id)) | (seg_px == int(pid))
+                    other = (seg_px != 0) & ~mine
+                    if other.any():
+                        other_px = other
 
             # ap_lo (times the post-conv total): the post-conv total rather
             # than 1.0 accounts for any flux lost at the template boundary
@@ -6138,25 +7017,30 @@ class Pipeline:
             t_hi = hi_by_id.get(int(tmpl.id))
             if t_hi is not None:
                 num_hi = float(t_hi.data.sum())
-                ap_f = self._aperture_sum_on_template(t_hi, r_cat_pix)
+                ap_f = self._aperture_sum_on_template(t_hi, r_cat_ref)
+                if cat_maps is not None:
+                    scalings.append(self._neighbor_area_scaling(
+                        t_hi.input_position_original, r_cat_ref, (int(tmpl.id), int(pid)), *cat_maps
+                    ))
+                    ap_f *= scalings[-1]
                 if np.isfinite(ap_f) and ap_f > 0 and num_hi > 0 and den > 0 and num > 0:
                     ee_hi = float(ee_psf_hi.get(int(pid), 1.0))
                     cor = (ap_f / num_hi * ee_hi) / (den / num * ee)
 
-            cat[f"ap_model_{idx}"][row] = ap_model
-            cat[f"ap_flux_{idx}"][row] = ap_raw
-            cat[f"ap_flux_ee_{idx}"][row] = ap_ee
-            cat[f"ap_flux_catap_{idx}"][row] = ap_catap
-            cat[f"aper_{idx}"][row] = 2.0 * r_img_pix * pscale_img
-            cat[f"aper_ee_{idx}"][row] = 2.0 * r_ee_pix * pscale_img
-            cat[f"ee_psf_lo_{idx}"][row] = ee
-            cat[f"stampcor_{idx}"][row] = inv_ap_b
-            cat[f"totcor_{idx}"][row] = totcor
-            cat[f"cor_{idx}"][row] = cor
-            cat[f"ap_flux_corr_{idx}"][row] = ap_corr
+            cols[f"ap_model_{idx}"][row] = ap_model
+            cols[f"ap_flux_{idx}"][row] = ap_raw
+            cols[f"ap_flux_ee_{idx}"][row] = ap_ee
+            cols[f"ap_flux_catap_{idx}"][row] = ap_catap
+            cols[f"aper_{idx}"][row] = 2.0 * r_img_pix * pscale_img
+            cols[f"aper_ee_{idx}"][row] = 2.0 * r_ee_pix * pscale_img
+            cols[f"ee_psf_lo_{idx}"][row] = ee
+            cols[f"stampcor_{idx}"][row] = inv_ap_b
+            cols[f"totcor_{idx}"][row] = totcor
+            cols[f"cor_{idx}"][row] = cor
+            cols[f"ap_flux_corr_{idx}"][row] = ap_corr
             tcc = totcor_cat.get(int(pid), np.nan)
             if np.isfinite(cor) and np.isfinite(tcc):
-                cat[f"ap_flux_cat_{idx}"][row] = ap_raw * cor * tcc
+                cols[f"ap_flux_cat_{idx}"][row] = ap_raw * cor * tcc
 
             # Estimator 3 (flux_estimator_comparison.pdf, Eq. 12):
             #   aper(model - model_nn, R) * cor * totcor_cat + sum_Omega(res)
@@ -6164,60 +7048,66 @@ class Pipeline:
             # added unscaled. `ap_flux_cat_{idx}` above scales `ap_raw`, which
             # already contains the residual, so the two are different
             # estimators and not two spellings of one.
-            ap_res = _sum_in(res_omega, r_img_pix)
-            cat[f"ap_res_{idx}"][row] = ap_res
+            ap_res = _weighted_sum(
+                res_px if other_px is None else np.where(other_px, 0.0, res_px), frac)
+            cols[f"ap_res_{idx}"][row] = ap_res
             if image is not None:
                 # the raw aperture flux: the image as fitted, no model removed
-                cat[f"ap_flux_obs_{idx}"][row] = _sum_in(
-                    np.asarray(image[tmpl.slices_original], dtype=float), r_img_pix
+                cols[f"ap_flux_obs_{idx}"][row] = _weighted_sum(
+                    np.asarray(image[tmpl.slices_original][box], dtype=float), frac
                 )
             if np.isfinite(cor) and np.isfinite(tcc):
-                cat[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
+                cols[f"ap_flux_est3_{idx}"][row] = ap_model * cor * tcc + ap_res
 
             # --- errors: see the docstring and _aperture_variances ---
             if weights is not None:
-                w_patch = np.asarray(weights[tmpl.slices_original], dtype=float)
-                valid = np.isfinite(w_patch) & (w_patch > 0)
-                var_patch = np.zeros(w_patch.shape)
-                var_patch[valid] = 1.0 / w_patch[valid]
-                tmpl_patch = tmpl.data[tmpl.slices_cutout]
-                # One overlap mask for the four sums, all at the measured
+                # One set of weights for the four sums, all at the measured
                 # radius. A pixel the aperture covers by a fraction m enters
                 # the flux sum as m * value, so it enters the variance as
                 # m**2 / w: summing m / w instead overstates the noise of
                 # every edge pixel.
-                ap_mask = CircularAperture(
-                    (float(x0), float(y0)), r=float(r_img_pix)
-                ).to_mask(method="exact")
-                sl_patch, sl_mask = ap_mask.get_overlap_slices(var_patch.shape)
-                v_disk = v_omega = t_disk = t_omega = np.nan
-                if sl_patch is not None:
-                    m = ap_mask.data[sl_mask]
-                    v_px = m**2 * var_patch[sl_patch]
-                    t_px = m * tmpl_patch[sl_patch]
+                v_disk = v_omega = t_disk = t_disk_valid = t_omega = np.nan
+                if frac.size:
+                    var_px = np.zeros(w_px.shape)
+                    var_px[valid] = 1.0 / w_px[valid]
+                    v_px = frac**2 * var_px
+                    t_px = frac * tmpl_stamp[box]
+                    # the residual sums skip pixels without weight (_under),
+                    # so the template share the fit took out of them
+                    # is summed over the pixels with weight only
+                    t_valid_px = np.where(valid, t_px, 0.0)
                     v_disk = v_omega = float(v_px.sum())
-                    t_disk = t_omega = float(t_px.sum())
+                    t_disk = float(t_px.sum())
+                    t_disk_valid = t_omega = float(t_valid_px.sum())
                     if other_px is not None:
-                        keep = ~other_px[sl_patch]
+                        keep = ~other_px
                         v_omega = float(v_px[keep].sum())
-                        t_omega = float(t_px[keep].sum())
+                        t_omega = float(t_valid_px[keep].sum())
                 err_fit = float(getattr(tmpl, "err", np.nan))
                 var_ap, var_res = _aperture_variances(
                     v_disk, v_omega, t_disk, t_omega,
                     err_fit, float(getattr(tmpl, "err_pred", np.nan)),
+                    t_disk_valid=t_disk_valid,
                 )
                 if image is not None and np.isfinite(v_disk):
-                    cat[f"ap_err_obs_{idx}"][row] = float(np.sqrt(v_disk))
+                    cols[f"ap_err_obs_{idx}"][row] = float(np.sqrt(v_disk))
                 if np.isfinite(var_ap):
                     ap_err = float(np.sqrt(var_ap))
-                    cat[f"ap_err_{idx}"][row] = ap_err
-                    cat[f"ap_err_corr_{idx}"][row] = ap_err * totcor
+                    cols[f"ap_err_{idx}"][row] = ap_err
+                    cols[f"ap_err_corr_{idx}"][row] = ap_err * totcor
                     if np.isfinite(cor) and np.isfinite(tcc):
                         corr = abs(cor * tcc)
-                        cat[f"ap_err_cat_{idx}"][row] = ap_err * corr
-                        cat[f"ap_err_est3_{idx}"][row] = float(
+                        cols[f"ap_err_cat_{idx}"][row] = ap_err * corr
+                        cols[f"ap_err_est3_{idx}"][row] = float(
                             np.sqrt((den * corr * err_fit) ** 2 + var_res)
                         )
+        if scalings:
+            s = np.asarray(scalings)
+            logger.info(
+                "aperture_neighbor_scaling: cor_%d of %d of %d templates raised for the area under "
+                "other segments (largest factor %.3f); %d with no other area left get none",
+                idx, int((s > 1).sum()), s.size, float(np.nanmax(s, initial=1.0)), int(np.isnan(s).sum()),
+            )
 
     def _fit_catalog(self, config: _FitConfig) -> Table:
         """Output-catalog skeleton :meth:`run` fits into: id/x/y + provenance."""
@@ -6307,6 +7197,7 @@ class Pipeline:
             if self.weights is not None and len(self.weights):
                 scheme_kw.setdefault("detection_weight", self.weights[0])
             positions = list(zip(cat["x"], cat["y"]))
+            ids = [int(i) for i in cat["id"]]
             min_snr = float(config.template_min_snr)
             if min_snr > 0:
                 snr = self._template_snr(cat)
@@ -6317,12 +7208,14 @@ class Pipeline:
                     min_snr, int(keep.sum()), len(keep), int((~keep).sum()),
                 )
                 positions = [p for p, k in zip(positions, keep) if k]
+                ids = [i for i, k in zip(ids, keep) if k]
             self.tmpls.extract_templates(
                 images[0],
                 segmap,
                 positions,
                 wcs=wcs[0] if wcs is not None else None,
                 dilate_segmap=config.template_dilate_segmap,
+                ids=ids,
                 **scheme_kw,
             )
             if "is_deblended" in cat.colnames:
@@ -6446,6 +7339,28 @@ class Pipeline:
             s.sky, s.sky_err = float(level[i]), float(err[i])
         self.group_sky = sky
 
+    def _bin_factor(self, ifilt: int, config: _FitConfig) -> int:
+        """Reference pixels per native pixel of band ``ifilt``, on a side.
+
+        The upsample path puts the band on the reference grid once and rebinds
+        its WCS, so later calls (a second :meth:`run`, a scene refit) cannot
+        read the factor from the WCS; it is remembered instead. The templates
+        still need the projection onto the native pixels then.
+
+        Raises:
+            ValueError: "downsample" is asked for a band that is no longer on
+                its native grid.
+        """
+        if ifilt in self._upsampled:
+            if config.multi_resolution_method != "upsample":
+                raise ValueError(
+                    f"band {ifilt} is already on the reference grid, so "
+                    f"multi_resolution_method={config.multi_resolution_method!r} "
+                    "needs a fresh Pipeline"
+                )
+            return self._upsampled[ifilt]
+        return int(bin_factor_from_wcs(self.wcs[0], self.wcs[ifilt])) if self.wcs is not None else 1
+
     def _convolved_templates(
         self, ifilt: int, config: _FitConfig
     ) -> tuple[list[Template], np.ndarray | None]:
@@ -6468,19 +7383,21 @@ class Pipeline:
             if isinstance(kernel, PSFRegionMap):
                 logger.info("using kernel lookup table %s", kernel.name)
 
-            k = bin_factor_from_wcs(wcs[0], wcs[ifilt]) if wcs is not None else 1
-            self.fit_bin_factors.append(int(k))
+            k = self._bin_factor(ifilt, config)
+            self.fit_bin_factors.append(k)
+            native = ifilt not in self._upsampled
 
             # Native lo-band pixel scale, recorded before the upsample path
-            # rebinds wcs[ifilt] to the reference WCS: the delivered PSF stamps
-            # stay on the native grid, so PSFSZ/RCIRC metadata must use this.
+            # rebinds wcs[ifilt] to the reference WCS: PSFSZ/RCIRC of PSF stamps
+            # that do not record their own scale use it (_record_psf_ee).
             if not hasattr(self, "native_pscales"):
                 self.native_pscales: dict[int, float | None] = {}
-            self.native_pscales[ifilt] = self._pixel_scale_arcsec(
-                wcs[ifilt] if wcs is not None else None
-            )
+            if native:
+                self.native_pscales[ifilt] = self._pixel_scale_arcsec(
+                    wcs[ifilt] if wcs is not None else None
+                )
 
-            if k > 1:
+            if k > 1 and native:
                 if config.multi_resolution_method == "upsample":
                     logger.info("upsampling %s by factor %d", self._band_label(ifilt), k)
                     images[ifilt], weights_i = _upsample_boxed(
@@ -6494,8 +7411,8 @@ class Pipeline:
                     # image. The upsampled weight used to live only in this local,
                     # so afterwards images[ifilt] was on the reference grid while
                     # weights[ifilt] was still native -- and `wcs[ifilt] = wcs[0]`
-                    # above erases the evidence, because the next call computes
-                    # k = 1 and upsamples neither. A second pass over the same band
+                    # above erased the evidence, because the next call upsampled
+                    # neither. A second pass over the same band
                     # (`_solve_frozen_scene`, or any refit) then indexed a native
                     # weight map with reference-grid slices. Numpy clips
                     # out-of-range slices rather than raising, so that read
@@ -6504,6 +7421,7 @@ class Pipeline:
                     # was masked over valid pixels.
                     if weights is not None:
                         weights[ifilt] = weights_i
+                    self._upsampled[ifilt] = k
                 else:
                     logger.info("downsampling templates and kernels by factor %d", k)
                     tmpls_lo = Templates()
@@ -6584,13 +7502,18 @@ class Pipeline:
         # config-driven construction: load data + maps on first run()
         if getattr(self, "run_config", None) is not None:
             if self.images is None:
-                self.load_data()
-            elif self.kernels[-1] is None:
-                # data pre-loaded with load_data(kernels=False): finish the maps
+                self.load_data(kernels=False)
+            if self._fit_kernel is not None and self.kernels[-1] is self._fit_kernel:
+                # load_data() or load_fit() came first and read the maps of the finished fit as
+                # they are; a new fit reads them again below, with the checks
+                self.prm_hi = self.prm_lo = self.prm_kern = self._fit_kernel = self.kernels[-1] = None
+            if self.kernels[-1] is None:
+                # a new fit: maps that a finished fit left here are checked, not taken as they are
                 self._ensure_maps()
                 self.psfs[0] = self.prm_hi  # template extension reads psfs[0]
                 self.psfs[-1] = self.prm_lo
                 self.kernels[-1] = self.prm_kern
+            self._release_epsf()
 
         images = self.images
         segmap = self.segmap
@@ -6652,6 +7575,7 @@ class Pipeline:
         self.residuals: list[np.ndarray] = []
         self.all_templates: list[Template] = []
         self.all_scenes: list[Scene] = []
+        self.astrom_field_tables: dict[int, Table] = {}
         self.fit_bin_factors: list[int] = []
         self.model_images = _ModelImages(self)
         for ifilt in range(1, len(images)):
@@ -6767,16 +7691,30 @@ class Pipeline:
                 if config.fit_astrometry_niter > 0 else "",
             )
 
-            # Scenes still moving when the budget ran out: their shifts are the
-            # last iterate, not a converged solution. Worth knowing which.
+            # Scenes still moving when the budget ran out were fitted at zero
+            # shift (_refine_scene_astrometry). Worth knowing which.
             if unconverged:
                 slow = sorted(unconverged, key=lambda s: -(s.astrom_step or 0.0))
                 logger.warning(
                     "[Scenes] %d of %d scene(s) did not converge in %d passes "
-                    "(tol %s); worst: %s",
+                    "(tol %s), fitted at zero shift; worst: %s",
                     len(unconverged), len(scenes), niter_scene, tol_txt,
                     ", ".join(f"scene {s.id} ({s.astrom_step:.3f} pix)" for s in slow[:5]),
                 )
+
+            # Post-run field check (FitConfig.astrom_field_check): scenes whose
+            # shift went wild are re-solved at the shift field of their trusted
+            # neighbors. Needs the pre-shift pixels released just below.
+            if (
+                config.astrom_field_check
+                and config.fit_astrometry_joint
+                and config.fit_astrometry_niter > 0
+            ):
+                with self._phase("astrometric field check"):
+                    self._astrom_field_check(scenes, config, ifilt)
+
+            with self._phase("field flux solve"):
+                self._solve_field_fluxes(ifilt, scenes, templates, weights_i, config)
 
             # Every shifted template holds its pre-shift pixels so that each
             # pass resamples the original instead of compounding the cubic
@@ -6806,8 +7744,12 @@ class Pipeline:
                 res[sl] += s.model_image()  # adds models in place
               # then subtract from image to get residual, in place:
               # `images - res` would hold a third full-field array while the
-              # model is still alive
-              np.subtract(images[ifilt], res, out=res)
+              # model is still alive. A trial run writes its own part of the frame
+              # only: elsewhere both are zero, and the file stays sparse there
+              upsampled = config.multi_resolution_method == "upsample"
+              sl = _box_slice(self._residual_box(
+                  scenes, self.fit_bin_factors[-1] if upsampled else 1))
+              np.subtract(images[ifilt][sl], res[sl], out=res[sl])
 
             fluxes = [t.flux for t in templates]
             errs = [t.err for t in templates]
@@ -6852,10 +7794,8 @@ class Pipeline:
             template_scene_ids = [scene_of_template.get(id(t), -1) for t in templates]
             # Convergence is a property of the scene, and every source fitted
             # in it shares the verdict: its shift came out of the same passes.
-            scene_astrom_flags = {
-                s.id: (-1 if s.astrom_converged is None else int(not s.astrom_converged))
-                for s in scenes
-            }
+            # 2: the field check replaced the scene's shift by the field.
+            scene_astrom_flags = {s.id: _scene_flag_astrom(s) for s in scenes}
             with self._phase("catalog update"):
                 self._update_catalog_with_fluxes(
                     cat,

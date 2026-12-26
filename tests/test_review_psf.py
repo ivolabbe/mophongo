@@ -75,8 +75,9 @@ def _make_dpsf(
     flt_wcs = _make_wcs(size, input_pscale)
     flt_wcs.expweight = 1.0
     path = tmp_path / "synthetic_driz.fits"
-    fits.writeto(path, np.zeros((size, size), dtype=np.float32), driz_wcs.to_header(),
-                 overwrite=True)
+    header = driz_wcs.to_header()
+    header["KERNEL"], header["PIXFRAC"] = "square", 0.75
+    fits.writeto(path, np.zeros((size, size), dtype=np.float32), header, overwrite=True)
     key = ("synthetic_flt.fits", 1)
     info = ([key], {key: flt_wcs}, {key: Polygon(flt_wcs.calc_footprint())},
             {key: fits.Header()})
@@ -279,12 +280,12 @@ def test_stamp_encircled_energy_warns_with_the_count_of_stamps_that_miss(caplog)
 
 
 # ----------------------------------------------------------------------
-# F165: get_psf_radec reads the mosaic once
+# F165: get_psf_radec does not read the mosaic
 # ----------------------------------------------------------------------
 
 
-def test_get_psf_radec_reads_mosaic_once(tmp_path, monkeypatch):
-    """F165: building N stamps reads the mosaic once, with unchanged stamps."""
+def test_get_psf_radec_does_not_read_the_mosaic(tmp_path, monkeypatch):
+    """F165: stamps need the WCS of the mosaic only; they equal those cut from its pixels."""
     dpsf = _make_dpsf(tmp_path, _GaussianEPSF())
     positions = [tuple(float(v) for v in dpsf.driz_wcs.pixel_to_world_values(x, y))
                  for x, y in ((40.2, 41.7), (64.0, 64.0), (80.6, 50.1), (50.3, 90.8))]
@@ -304,7 +305,7 @@ def test_get_psf_radec_reads_mosaic_once(tmp_path, monkeypatch):
     monkeypatch.setattr(psf_module.fits, "getdata", counting_getdata)
     cube = dpsf.get_psf_radec(positions, filter="TEST", size=20, parity="any")
 
-    assert len(calls) == 1
+    assert not calls
     np.testing.assert_array_equal(cube, expected)
 
 

@@ -22,6 +22,7 @@ from typing import Any, Sequence
 from copy import copy, deepcopy
 import logging
 import numpy as np
+import psfquilt
 from collections import defaultdict
 from collections.abc import Iterator, Sequence as _SequenceABC
 
@@ -5760,6 +5761,7 @@ class Pipeline:
                 versions.append(f"{pkg} {metadata.version(pkg)}")
             except metadata.PackageNotFoundError:
                 versions.append(f"{pkg} not installed")
+        versions.append(f"psfquilt {psfquilt.__version__}")  # the code that is imported, not the metadata
         handle.write(f"packages {', '.join(versions)}\n")
         handle.write(f"out_dir {self.out_dir}\n{'=' * 78}\n")
 
@@ -5804,14 +5806,15 @@ class Pipeline:
         # consuming them. It writes to the real stdout rather than the tee:
         # the file copy already arrives through the root handler above, and
         # teeing here would duplicate every line in the file.
-        pkg = logging.getLogger("mophongo")
+        pkgs = [logging.getLogger(name) for name in ("mophongo", "psfquilt", "regionmap")]
         handler = None
-        if not pkg.handlers and not had_console_handler:
+        if not any(pkg.handlers for pkg in pkgs) and not had_console_handler:
             handler = logging.StreamHandler(old_out)
             handler.setFormatter(fmt)
-            pkg.addHandler(handler)
-            if pkg.level == logging.NOTSET:
-                pkg.setLevel(logging.INFO)
+            for pkg in pkgs:
+                pkg.addHandler(handler)
+                if pkg.level == logging.NOTSET:
+                    pkg.setLevel(logging.INFO)
         try:
             yield path
         except BaseException as exc:
@@ -5822,7 +5825,8 @@ class Pipeline:
             handle.write(f"finished in {time.time() - started:.1f}s\n")
         finally:
             if handler is not None:
-                pkg.removeHandler(handler)
+                for pkg in pkgs:
+                    pkg.removeHandler(handler)
             root.removeHandler(file_handler)
             root.setLevel(old_root_level)
             # captureWarnings(False) first: it clears logging's internal "already

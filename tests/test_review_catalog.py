@@ -117,7 +117,7 @@ def test_catalog_import_does_not_need_private_photutils_default_columns() -> Non
         "del c.DEFAULT_COLUMNS\n"
         "import mophongo.catalog\n"
     )
-    env = dict(os.environ, PYTHONPATH=src)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.environ.get("PYTHONPATH", "")]))
     proc = subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, text=True
     )

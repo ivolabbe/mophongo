@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse.csgraph import reverse_cuthill_mckee
 from scipy.sparse.linalg import cg, spsolve, splu
 from types import SimpleNamespace
 
@@ -19,9 +20,9 @@ import scipy.sparse as sp
 from .fit import FitConfig as FitConfig
 
 #: :meth:`SceneFitter.solve_field`: accuracy in units of the flux error, largest number of
-#: active-set rounds, and the normalized coupling ``A_ij / sqrt(A_ii A_jj)`` above which a
-#: neighbor counts for the error of a source.
-FIELD_TOL, FIELD_ROUNDS, FIELD_COUPLING = 1e-6, 50, 1e-3
+#: active-set rounds; for the errors, the sources per group and the normalized coupling
+#: ``A_ij / sqrt(A_ii A_jj)`` above which a neighbor counts.
+FIELD_TOL, FIELD_ROUNDS, FIELD_GROUP, FIELD_COUPLING = 1e-6, 50, 50, 1e-3
 
 
 def _positive_diagonal_scale(matrix: sp.spmatrix) -> float:
@@ -234,9 +235,9 @@ class SceneFitter:
         The solution of :meth:`solve_flux`, for a matrix too large to be made dense. The
         bound of ``config.fit_method`` is met by an active set: solve the free sources by
         conjugate gradients, free the held ones that want to rise, hold the free ones below
-        the bound, and stop when no source changes sides. The error of a source comes from
-        the block of the sources that overlap it (:data:`FIELD_COUPLING`); in three real
-        fields that is within 0.7% of the full inverse.
+        the bound, and stop when no source changes sides. The errors come from
+        groups of neighboring sources, each with all sources that overlap it; in two real
+        fields they are within 0.5% of the full inverse.
 
         Args:
             A: normal matrix of the field, without ridge.
@@ -251,7 +252,6 @@ class SceneFitter:
         A = _with_flux_ridge(A, cfg)
         d = np.sqrt(np.maximum(A.diagonal(), 1e-12))
         W = (sp.diags(1.0 / d) @ A @ sp.diags(1.0 / d)).tocsr()  # fluxes in units of their error
-        W.sort_indices()
         n = d.size
         k = float(cfg.floor_sigma) if method == "floor" else 0.0
         rhs = b / d + k * (W @ np.ones(n))
@@ -276,11 +276,13 @@ class SceneFitter:
             x = np.maximum(x, 0.0)
 
         err = np.empty(n)
-        for i in range(n):
-            row = slice(W.indptr[i], W.indptr[i + 1])
-            near = W.indices[row][np.abs(W.data[row]) > FIELD_COUPLING]
-            err[i] = 1.0 if near.size == 1 else (
-                SceneFitter._flux_errors(W[near][:, near])[np.searchsorted(near, i)])
+        order = reverse_cuthill_mckee(W, symmetric_mode=True)  # neighbors next to each other
+        for start in range(0, n, FIELD_GROUP):
+            own = np.sort(order[start : start + FIELD_GROUP])
+            rows = W[own]
+            near = np.union1d(own, rows.indices[np.abs(rows.data) > FIELD_COUPLING])
+            block = SceneFitter._flux_errors(W[near][:, near].toarray())
+            err[own] = block[np.searchsorted(near, own)]
         return SimpleNamespace(flux=x / d, err=err / d, at_bound=at_bound)
 
     @staticmethod

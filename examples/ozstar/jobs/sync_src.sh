@@ -18,6 +18,12 @@ module load $PYMODULES
 unset PYTHONPATH   # keep the EasyBuild shim off sys.path; see setup_env.sh
 
 git -C "$SRC" fetch --quiet origin "$BRANCH"
+# The venv stays as it is, so code that needs other packages may not come in here.
+if ! git -C "$SRC" diff --quiet HEAD "origin/$BRANCH" -- pyproject.toml; then
+    echo "STOP: pyproject.toml of origin/$BRANCH differs from the clone's. The clone was not moved." >&2
+    echo "Run 'submit.py setup' when no job of this run is running or queued: it installs the packages." >&2
+    exit 1
+fi
 git -C "$SRC" checkout --quiet "$BRANCH"
 git -C "$SRC" reset --hard "origin/$BRANCH"
 echo "mophongo $(git -C "$SRC" log --oneline -1)"

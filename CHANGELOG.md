@@ -18,6 +18,11 @@
 
 Defaults and columns that change the numbers a run writes, newest first.
 
+- Review of 2026-12-25 (#151 to #188), for new fits: templates shifted before binning, centered PSF stamps, MIRI footprints
+  without the 4QPM area, and one flux solve for the whole field. MIRI point sources rise by about 1% in `flux_1_total`;
+  sources a fraction of a native pixel off by up to 10%, and sources beside a former scene boundary by more. Fluxes held at
+  the lower bound have `flag_bound_<i>`. A template without weight has flux and error NaN (was 0 and 1000).
+- `phot` measures only the pixels with weight, and stops or warns where catalog, config or PSF maps do not fit the fit.
 - MINERVA staged catalogs, level `.3`: `tot_cor_cen` is each source's own ratio
   of the offset and the centered aperture, NaN where the F444W flux or a sum is
   not positive (was: the median ratio of the aperture class below S/N 10). The

@@ -2,6 +2,32 @@
 
 This file tracks future desired features, checks, and investigations.
 
+- [ ] After the review of 2026-12-25 (`STATUS.md`, #151 to #188).
+  - Refit: MIRI bands of A2744, UDS, COSMOS and EGS, and the Roman IRAC and WISE tiles. A `phot` pass does not bring the
+    template, PSF and boundary fixes. Regenerate the cluster configs first; A2744 configs without `psf.pixfrac_lo` stop.
+  - Decide with that refit: `MIRI_DRIZZLE["pixfrac_lo"]` 1.0 for A2744 (0.75 now, the mosaics say 1.0), together with a PSF
+    broadening per band and field, F1130W and F2550W included; `bg_mask_passes: 3` for A2744; `phot.aperture_neighbor_scaling`;
+    `fit.psf_wings_norm_after_zeroing` for Roman; `fit.astrom_field_check` (with fewer than
+    10 trusted scenes its reference is zero shift, and it resets converged scenes beyond 3 pixels).
+  - Old runs: look for `is being rebuilt` in the logs of phot passes after 2026-12-13; compare `use_aper` of the fit tables
+    with the staged catalogs.
+  - The PSF stamps of COSMOS F770W differ in their sum by 0.6 to 0.8% from region to region. Cause open; dividing by the local
+    pixel area makes it worse.
+  - Offsets of IRAC1 seem to vary on scales smaller than a scene: small scenes leave 1.2% less residual.
+  - Saturated stars: one template per star instead of one per catalog fragment; a narrower ring for the pedestal of a star on a
+    host; the dip of the flag model at the edge of the core stamp (`hybrid_psf_stamp`).
+  - `multi_resolution_method: downsample` is wrong (point sources +1.4% at bin factor 2, -33% at 6): fix it or remove it.
+  - `fit_sky` in tiles smaller than about 7 FWHM in radius is wrong; the code warns. Count such Roman tiles.
+  - Cache keys: `csv_hi` is not in the key of the repair cache; PSF maps do not record grid files, date mode or exposure table.
+  - `flux_1_total`: sources with `psf_wings` templates are 0.4% (F770W) to 1.0% (F560W) low, resolved galaxies about 6%.
+  - `aperture_ee` above about 0.85 sizes the aperture from the tightest stamps only.
+  - Mock noise is independent from pixel to pixel: draw it on the detector frames and drizzle it.
+  - `PSFRegionMap.from_footprints` is half of the PSF map step and the same for all bands of a field: share it. Fitted stamps on
+    native pixels would shrink the stamps file (COSMOS F770W 21 -> about 13 GB).
+  - Scripts: COSMOS `n3.0_v1.3` EAZY setup is missing; `run_verification.py`, `run_1500.py` name grids that are gone;
+    `run_1280.py`, `run_1800.py`, `run_uds_770_wren.py` write maps that are now refused; `catalog_prep.py` stops on scaled images.
+  - Zeropoint iteration: with the star flag undone in `use_phot`, real stars enter it. Effect not measured.
+  - A column with the covered fraction of the aperture; `PHOTDIFF` in the header of the mMIRI catalogs.
 - [ ] WISE astrometry (2026-12-24): 4 to 7 of about 27 scenes per COSMOS tile do not converge in 5 passes, last steps
   up to 0.9". Costs up to about 1 uJy in W2.
 - [ ] Template image and template S/N cut (Ivo, 2026-12-16; branch `feat/model-select`, `STATUS.md`).
@@ -390,7 +416,7 @@ This file tracks future desired features, checks, and investigations.
   and `ap_flux_catap_<i>` need errors of their own when a catalog aperture is
   configured.
 
-- [ ] A template with no weight gets `err_<i>` = 1000 (2026-11-25). run3
+- [x] A template with no weight gets `err_<i>` = 1000 (2026-11-25). Done: NaN (#178). run3
   `egs_f2100w` id 3238797: `flux_1` = 0, `err_pred_1` = inf, `err_1` = 1000,
   aperture columns NaN. The solver error should be inf or the row should be
   left at `bad_value`, like the sources that never got a template.

@@ -482,6 +482,9 @@ To ship a code change mid-campaign:
 $P submit.py sync          # git pull; the venv and running jobs are untouched
 ```
 
+`sync` (and `run`, which calls it) stops when `pyproject.toml` changed, because it does not
+install packages. Then run `submit.py setup` when no job of the run is running or queued.
+
 ---
 
 ## Troubleshooting

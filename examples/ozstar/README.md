@@ -181,7 +181,8 @@ $P submit.py run  uds_f770w_trial --time 06:00:00
 
 To ship a code change into a campaign that is already set up, `submit.py sync`
 does a `git pull` in the run tree and leaves the venv alone. mophongo is
-installed editable, so that is enough. Jobs already running keep the code they
+installed editable, so that is enough unless `pyproject.toml` changed: then `sync`
+stops, and `submit.py setup` installs the packages. Jobs already running keep the code they
 imported; queued ones pick it up when they start.
 
 ## What ozify.py does

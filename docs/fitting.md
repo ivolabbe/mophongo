@@ -199,31 +199,22 @@ scene, out to at most `max_merge_radius` pixels so merges stay local
 (underfilled scenes with no neighbor within the radius stay as they are).
 The pipeline calls it through `generate_scenes`.
 
-### Scenes that cut a blend
+### Where a scene ends
 
 In a crowded field the coupled sources form one component of thousands of
-templates, and `scene_max_size` and `scene_max_merge_radius` cut it through
-blends. Each scene is solved alone, on an image that still holds the other
-scenes, so the two sides of a cut take each other's light. In a mock with
-sources 1.5 PSF FWHM apart this moves a quarter of the fluxes by more than
-0.3 of their error, and the brightest cases by 80 errors.
+templates (COSMOS F770W: 192,555 of 275,118), and `scene_max_size` and
+`scene_max_merge_radius` cut it, through blends too. That does not touch the
+fluxes. Scenes serve the astrometry: when their shifts have settled,
+{meth}`mophongo.scene_fitter.SceneFitter.solve_field` solves the fluxes of the
+whole field together, with the bound of `fit_method`, and takes the error of each
+source from the block of the sources that overlap it. The solve is sparse
+(conjugate gradients on an active set) and takes seconds for a full field.
 
-`scene_leak_<i>` in the fit table marks these sources: the flux offset
-expected from the light of other scenes, in flux errors
-({func}`mophongo.scene.measure_scene_leaks`). It is 0 away from cuts, and a
-warning counts the sources above 0.3.
+A saturated star has a scene of its own (see below). The field solve includes
+it, so its neighbors do not keep its light.
 
-`FitConfig.scene_cut_overlap` (default `False`) corrects them. After the
-scene solves, {func}`mophongo.scene.solve_cut_scenes` solves each cut scene
-once more, flux-only, together with the sources of other scenes that overlap
-a member, and with the light of everything beyond subtracted. In the mocks the
-fluxes and errors then agree with the fit of the whole field to about 0.1
-error. The option also keeps sources blended across a cut from being
-astrometric anchors: in their own scene they look isolated, and they can pull
-its shift off by pixels.
-
-A saturated star has a scene of its own (see below), which is a cut too: the
-sources under its wings are marked, and the option solves them with the star.
+A source blended with one across a scene boundary is no astrometric anchor: in
+its own scene it looks isolated, and it could pull the shift off by pixels.
 
 ### generate_scenes
 
@@ -499,7 +490,8 @@ and *then* resamples the templates, so the fluxes it produced belong to the
 basis as it stood before that pass's shift — the last applied shift is never
 accounted for. Without the closing pass the stored fluxes, errors, model and
 residual would describe a template basis that no longer exists. The extra
-solve leaves the fitted shifts alone and costs one pass.
+solve leaves the fitted shifts alone and costs one pass. The fluxes of the
+whole field are then solved together on these templates (see *Where a scene ends*).
 
 The tolerance is a stopping rule, not an accuracy claim, and `0.1` fit-grid
 pixels is chosen against the noise rather than against the arithmetic. The
@@ -667,7 +659,6 @@ page.
 | `scene_coupling_thresh` | `float` | `1e-3` | Leakage score above which templates share a scene. |
 | `scene_max_size` | `int \| None` | `1000` | Soft cap on templates per scene, enforced by local threshold-raising. `None` disables. |
 | `scene_max_merge_radius` | `float` | `1500.0` | The scene length scale (pixels): scenes wider than this are split, underfilled scenes look no further for a merge partner, and a merge that would exceed it is refused. `np.inf` disables all three. |
-| `scene_cut_overlap` | `bool` | `False` | Solve scenes that were cut through a blend once more, together with the sources across the cut. |
 | `generate_scene_catalog` | `bool` | `False` | Write `scene_catalog_<i>.ecsv` and exit without fitting. |
 
 Aperture fields (the `phot` block: `aperture_diam`, `aperture_ee`,

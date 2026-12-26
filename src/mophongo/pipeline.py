@@ -2187,32 +2187,27 @@ class Pipeline:
         )
         return scene.astrom_converged
 
-    def _handle_scene_cuts(
+    def _solve_field_fluxes(
         self, ifilt: int, scenes: list[Scene], templates: list[Template],
         weight: np.ndarray | None, config: "_FitConfig",
     ) -> None:
-        """Mark the sources next to a scene cut, and correct them if the config asks.
+        """Solve the fluxes of the whole field together, on the final templates.
 
-        Always measures ``Template.scene_leak``; ``config.scene_cut_overlap`` then solves
-        the cut scenes again (:func:`mophongo.scene.solve_cut_scenes`).
+        Scenes serve the astrometry. Where one ends, its last source still shares light with
+        the first of the next, so fluxes solved scene by scene count that light twice. A
+        saturated star has a scene of its own, and its neighbors would keep its light.
         """
-        from .scene import measure_scene_leaks, solve_cut_scenes
+        from .scene_fitter import SceneFitter, build_normal
 
-        leak = np.abs(measure_scene_leaks(scenes, templates))
-        n_off = int(np.sum(leak > 0.3))
-        if n_off:
-            logger.log(
-                logging.INFO if config.scene_cut_overlap else logging.WARNING,
-                "[Scenes] %d of %d template(s) hold light of a neighbor scene: flux off by "
-                "more than 0.3 errors (largest %.1f), see scene_leak_%d%s",
-                n_off, leak.size, float(np.nanmax(leak)), ifilt,
-                "" if config.scene_cut_overlap else "; scene_cut_overlap=true corrects them",
-            )
-        if config.scene_cut_overlap:
-            if weight is None:
-                weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
-            n = solve_cut_scenes(scenes, templates, self.images[ifilt], weight, config)
-            logger.info("[Scenes] %d of %d scene(s) solved again across their cuts", n, len(scenes))
+        if weight is None:
+            weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
+        A, b, _ = build_normal(list(templates), self.images[ifilt], weight)
+        sol = SceneFitter.solve_field(A, b, config)
+        for tmpl, flux, err, held in zip(templates, sol.flux, sol.err, sol.at_bound):
+            tmpl.flux, tmpl.err, tmpl.at_bound = flux, err, bool(held)
+        for scene in scenes:
+            scene.solution.flux = np.array([t.flux for t in scene.templates])
+            scene.solution.err = np.array([t.err for t in scene.templates])
 
     def _solve_frozen_scene(self, id_scene: int, ids: np.ndarray,
                             config: "_FitConfig", ifilt: int):
@@ -6030,9 +6025,6 @@ class Pipeline:
         cat[f"flag_astrom_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
         # 1 where the solve held the flux at its lower bound (FitConfig.fit_method)
         cat[f"flag_bound_{idx}"] = np.full(len(cat), -1, dtype=np.int16)
-        # Expected flux offset from the light of other scenes, in flux errors
-        # (scene.measure_scene_leaks): 0 away from scene cuts and without a template.
-        cat[f"scene_leak_{idx}"] = np.zeros(len(cat), dtype=np.float32)
         # Anchor weight from FitConfig.astrom_robust: 1.0 when the pass is off,
         # declined, or found nothing to downweight; 0.0 for a rejected anchor.
         # Always written, so an A/B pair of runs differs in the column values
@@ -6073,7 +6065,6 @@ class Pipeline:
         # is whether any part of this source was thrown out of the shift fit.
         astrom_w_of_parent: dict[int, float] = {}
         bound_of_parent: dict[int, bool] = {}
-        leak_of_parent: dict[int, float] = {}  # the largest of a parent's templates
         for k, (tmpl, pid, fl, er, ep) in enumerate(
             zip(templates, parent_ids, fluxes, errs, err_pred)
         ):
@@ -6085,9 +6076,6 @@ class Pipeline:
             astrom_w_of_parent[pid] = min(astrom_w_of_parent.get(pid, 1.0), aw)
             bound_of_parent[pid] = bound_of_parent.get(pid, False) or bool(
                 getattr(tmpl, "at_bound", False)
-            )
-            leak_of_parent[pid] = max(
-                leak_of_parent.get(pid, 0.0), float(getattr(tmpl, "scene_leak", 0.0)), key=abs
             )
             ee = getattr(tmpl, "ee_psf_lo", np.nan)
             if not np.isfinite(ee) or ee <= 0.0:
@@ -6143,7 +6131,6 @@ class Pipeline:
             cat[f"throughput_{idx}"][ci] = throughput
             cat[f"astrom_weight_{idx}"][ci] = astrom_w_of_parent.get(pid, 1.0)
             cat[f"flag_bound_{idx}"][ci] = int(bound_of_parent[pid])
-            cat[f"scene_leak_{idx}"][ci] = leak_of_parent.get(pid, 0.0)
             sid = scene_of_parent.get(pid, -1)
             cat[f"scene_{idx}"][ci] = sid
             if scene_flags:
@@ -7726,8 +7713,8 @@ class Pipeline:
                 with self._phase("astrometric field check"):
                     self._astrom_field_check(scenes, config, ifilt)
 
-            with self._phase("scene cuts"):
-                self._handle_scene_cuts(ifilt, scenes, templates, weights_i, config)
+            with self._phase("field flux solve"):
+                self._solve_field_fluxes(ifilt, scenes, templates, weights_i, config)
 
             # Every shifted template holds its pre-shift pixels so that each
             # pass resamples the original instead of compounding the cubic

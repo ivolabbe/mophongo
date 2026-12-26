@@ -45,7 +45,6 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 `FitConfig` fields commonly set: `fit_method` (`"floor"`), `floor_sigma` (1.5),
 `fit_astrometry_joint` (true), `fit_astrometry_niter` (5; 0 disables shifts),
 `extend_mode` (`"psf_wings"`), `scene_max_size` (1000), `scene_max_merge_radius` (1500 px),
-`scene_cut_overlap` (false; true corrects sources at scene cuts in crowded fields, see `scene_leak_1`),
 `template_min_snr` (0, off; 5 for the MINERVA and UNCOVER runs from 2026-12-16: sources below
 that isophotal S/N on the template image get no template, see `snr_tmpl`),
 `psf_wings_norm_after_zeroing` (false; true counts the wing light of a blend once, which

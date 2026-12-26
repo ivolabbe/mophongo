@@ -630,10 +630,11 @@ def test_kicked_scene_fluxes_recover_and_the_rest_are_unchanged(runs):
     back = np.abs(check[TARGET] - clean[TARGET]) / err
     assert back.max() < 0.5 and np.median(back) < 0.1
 
-    # every other scene is bit-identical to the clean run
-    for sid in clean:
-        if sid != TARGET:
-            np.testing.assert_array_equal(check[sid], clean[sid])
+    # every other scene is that of the clean run (one flux solve for the field: to its tolerance)
+    for scene in runs["clean"].scenes:
+        if scene.id != TARGET:
+            small = 1e-3 * np.array([t.err for t in scene.templates])
+            assert np.all(np.abs(check[scene.id] - clean[scene.id]) < small)
 
 
 def test_check_off_keeps_the_kick_and_records_no_field(runs):

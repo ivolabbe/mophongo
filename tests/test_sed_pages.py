@@ -103,7 +103,7 @@ ROWS = [
     dict(z_old=7.5, z_new=7.6, f444=150.0),                                              # 16 highz
     dict(z_old=7.5, z_new=13.0, f444=140.0),                                             # 17 z_new > 12: no
     dict(z_spec=8.0, f444=130.0, f1500=10.0, e1500=1.0, flag1500=4),                     # 18 flag 4 in F1500W
-    dict(z_spec=8.0, f444=120.0, flag_star=1),                                           # 19 star flag
+    dict(z_spec=8.0, f444=120.0, flag_star=1, use_phot=0),                               # 19 an AGN with the star flag
     dict(z_old=1.2, quiescent=True, f444=900.0),                                         # 20 q, bin 0
     dict(z_old=1.3, quiescent=True, f444=800.0),                                         # 21 q, bin 0
     dict(z_old=1.4, quiescent=True, f444=700.0),                                         # 22 q, bin 0
@@ -135,7 +135,7 @@ def test_classes_order_and_membership(tables: tuple[Table, Table, Table]) -> Non
     assert got["red_flagged"] == [7]
     assert got["z9"] == [11, 12]
     assert got["lrds"] == [28]                      # once, and not the one without MIRI
-    assert got["highz"] == [11, 12, 13, 15, 16]
+    assert got["highz"] == [11, 12, 13, 15, 16, 19]     # 19: star flag and use_phot = 0, but z_spec 8
     assert got["quiescent"] == [20, 21, 22, 23, 24, 25]
 
 

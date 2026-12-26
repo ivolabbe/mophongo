@@ -30,7 +30,7 @@ The measurement proceeds in four stages:
 3. **PSF matching.** Each template is convolved with a convolution kernel
    that transforms the high-resolution PSF into the PSF of the measurement
    band. Kernels may be single arrays or spatially varying
-   {class}`mophongo.psf_map.PSFRegionMap` lookups
+   {class}`psfquilt.psf_map.PSFRegionMap` lookups
    (see {doc}`psf` and {doc}`psf_maps`).
 4. **Simultaneous fit.** All matched templates in a band are fit to the
    science pixels by sparse weighted linear least squares. Overlapping
@@ -86,11 +86,11 @@ photometry with `photutils` is simpler and sufficient.
   {class}`mophongo.templates.Templates`: extraction from the segmentation
   map, PSF-wing extension, convolution, and multi-resolution block
   projection.
-- **PSFs** — {doc}`psf` covers {class}`mophongo.psf.PSF` and
-  {class}`mophongo.psf.DrizzlePSF` (analytic, empirical, and drizzled JWST
+- **PSFs** — {doc}`psf` covers {class}`psfquilt.psf.PSF` and
+  {class}`psfquilt.psf.DrizzlePSF` (analytic, empirical, and drizzled JWST
   PSFs, matching-kernel construction and regularization) and the
   `stpsf`-backed `PSFFactory`; {doc}`psf_maps` covers
-  {class}`mophongo.psf_map.PSFRegionMap`, which tiles a mosaic into regions
+  {class}`psfquilt.psf_map.PSFRegionMap`, which tiles a mosaic into regions
   of constant effective PSF.
 - **Fitting** — {doc}`fitting` covers
   {class}`mophongo.fit.SparseFitter`, {class}`mophongo.fit.FitConfig`,
@@ -187,7 +187,7 @@ Mophongo requires Python >= 3.11, < 3.13. The main scientific dependencies
 are `numpy`, `scipy`, `astropy`, `photutils`, and `stpsf` (for JWST PSF
 generation), with `drizzlepac` used to drizzle PSF grids onto mosaic frames.
 `shapely` and `geopandas` are also required: they back the
-{class}`mophongo.psf_map.PSFRegionMap` region geometry used by every
+{class}`psfquilt.psf_map.PSFRegionMap` region geometry used by every
 config-driven run. `pyproject.toml` holds the complete list. Install
 with Poetry (`poetry install`) or in editable mode with
 `pip install -e .`.

@@ -184,7 +184,7 @@ The keyword-only `extend_mode` selects the build scheme described under
 here, whereas `FitConfig.extend_mode` — what a pipeline run uses — defaults
 to `"psf_wings"`. Every build-time scheme requires `detection_psf`, the
 high-resolution PSF on the detection grid: a single array or a
-{class}`~mophongo.psf_map.PSFRegionMap` looked up per source at the
+{class}`~psfquilt.psf_map.PSFRegionMap` looked up per source at the
 template's sky position, with the derived template size set from the map's
 *widest* member ({func}`~mophongo.template_schemes.representative_psf`). The
 schemes grade data against the PSF by SNR, using the formal per-pixel noise
@@ -550,7 +550,7 @@ The two remaining modes run after extraction as method calls on the container.
 The pipeline applies them for `extend_mode="psf_convolution"` (legacy alias
 `"psf"`) and `"psf_model"`
 respectively, the latter with `mode="model"`. Both accept either a single PSF
-array or a spatially varying {class}`mophongo.psf_map.PSFRegionMap`
+array or a spatially varying {class}`psfquilt.psf_map.PSFRegionMap`
 ({doc}`psf_maps`), normalize the PSF to a unit-sum shape for the morphology
 operation, and record the native finite-stamp sum only as throughput metadata
 (`extension_psf_throughput`).
@@ -639,7 +639,7 @@ read only when the selected mode uses them.
 
 {meth}`~mophongo.templates.Templates.convolve_templates` convolves every
 template with a PSF-matching kernel — a single array or a
-{class}`~mophongo.psf_map.PSFRegionMap` looked up at each source's sky
+{class}`~psfquilt.psf_map.PSFRegionMap` looked up at each source's sky
 position — enlarging each cutout by the kernel size with even padding and
 setting `FLAG_CONVOLVED`. Identity (delta-function) kernels, and
 `kernel=None`, skip the convolution and leave the template pixels unchanged.

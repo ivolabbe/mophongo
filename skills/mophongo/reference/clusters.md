@@ -107,7 +107,8 @@ refusing to run: /fred has [<sha> ...], main is <sha>. Run 'submit.py setup' (fi
 ```
 
 A code change reaches a campaign only after commit and push (by whoever owns the
-change), then `submit.py sync`. `--force-stale` overrides; do not use it to get past a
+change), then `submit.py sync`; when `pyproject.toml` changed, `sync` stops and
+`submit.py setup` is needed. `--force-stale` overrides; do not use it to get past a
 commit that was never pushed. Jobs already running keep the code they imported.
 
 ### A photometry pass on OzStar (`MANUAL.md` 3.6)

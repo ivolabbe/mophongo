@@ -37,8 +37,8 @@ Products, per filter `<f>`, in `out_dir`:
 
 - `mock_<f>_wcs.csv` — one row per detector exposure with the SIP WCS,
   `exptime`, and `mjd-avg` columns consumed by
-  {class}`mophongo.psf.DrizzlePSF` and
-  {class}`mophongo.psf_map.PSFRegionMap`.
+  {class}`psfquilt.psf.DrizzlePSF` and
+  {class}`psfquilt.psf_map.PSFRegionMap`.
 - `mock_<f>_sci.fits` — mosaic image (noise plus injected sources), with
   `KERNEL`/`PIXFRAC` drizzle keywords and `BUNIT` in the header.
 - `mock_<f>_wht.fits` — weight map (see convention below), with `WHTTYPE`,
@@ -143,7 +143,7 @@ mosaic FITS stubs), {meth}`~mophongo.mock_mosaic.MockMosaic.inject_noise_all`
 (exposure-time maps and Gaussian noise following the convention above, via
 {meth}`~mophongo.mock_mosaic.MockMosaic.inject_noise` per filter),
 {meth}`~mophongo.mock_mosaic.MockMosaic.load_drizzle_psfs` (a
-{class}`~mophongo.psf.DrizzlePSF` per filter), and
+{class}`~psfquilt.psf.DrizzlePSF` per filter), and
 {meth}`~mophongo.mock_mosaic.MockMosaic.inject_point_sources`, writes
 `mock_truth.ecsv`, and returns `(paths, noise_info, dpsfs, truth)`.
 
@@ -178,7 +178,7 @@ Gaussian transfer function in Fourier space
 ({func}`mophongo.mock_mosaic.gaussian_blur_fourier`), so it is
 grid-independent and exact for sub-pixel sigmas;
 {meth}`~mophongo.mock_mosaic.MockMosaic.get_filter_psf_radec` delegates to
-{meth}`mophongo.psf.DrizzlePSF.get_psf_radec` and then applies it. The same
+{meth}`psfquilt.psf.DrizzlePSF.get_psf_radec` and then applies it. The same
 operator is available standalone, driven by the per-filter FWHM lookup:
 
 ```python
@@ -250,7 +250,7 @@ All four are frozen dataclasses; follow the links for field-level detail.
 - {class}`~mophongo.verification.WHTNoiseCheck` — summary statistics of
   `(sci - truth) * sqrt(wht)` for one filter.
 - {class}`~mophongo.verification.WienerPSFMaps` — the source, target, and
-  kernel {class}`mophongo.psf_map.PSFRegionMap` trio with the chosen Wiener
+  kernel {class}`psfquilt.psf_map.PSFRegionMap` trio with the chosen Wiener
   lambda and per-region throughputs.
 - {class}`~mophongo.verification.PipelineScenarioResult` — one scenario
   run: the pipeline, fit and source-recovery tables, residual and model
@@ -334,11 +334,11 @@ faint in the detection band.
 ### PSF and kernel maps
 
 {func}`~mophongo.verification.build_wiener_psf_maps` builds
-{class}`mophongo.psf_map.PSFRegionMap` maps for a source and target filter
+{class}`psfquilt.psf_map.PSFRegionMap` maps for a source and target filter
 (defaulting to F444W and F770W) plus their overlay kernel map, evaluates a
 drizzled PSF at each region centroid on the source-filter grid, applies the
 mock's blur, and optimizes a single Wiener regularization with
-{meth}`mophongo.psf.PSF.optimize_matching_kernel_regularization`. Native
+{meth}`psfquilt.psf.PSF.optimize_matching_kernel_regularization`. Native
 finite-stamp sums are preserved as throughput metadata; the maps carry only
 unit-sum shapes and matching kernels. It writes `diagnostic_wiener.png`,
 `psf_kernel_wiener_lambda_scan.csv`, `psf_kernel_wiener_results.csv`, and

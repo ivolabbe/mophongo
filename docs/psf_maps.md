@@ -3,7 +3,7 @@
 A mosaic built from many exposures has no single PSF. Each exposure
 contributes a PSF whose shape depends on detector, position angle, and epoch,
 so the effective PSF at a sky position depends on which exposures cover that
-position. Mophongo represents this with {class}`mophongo.psf_map.PSFRegionMap`:
+position. Mophongo represents this with {class}`psfquilt.psf_map.PSFRegionMap`:
 a partition of the sky into polygonal regions, each covered by a fixed set of
 exposures, with one PSF (or matching kernel) stamp per region. Lookups at a
 sky position then reduce to a point-in-polygon query followed by an array
@@ -25,7 +25,7 @@ maps sit in the full run, see {doc}`pipeline`.
 
 ## How regions are formed
 
-{meth}`~mophongo.psf_map.PSFRegionMap.from_footprints` takes a mapping of
+{meth}`~psfquilt.psf_map.PSFRegionMap.from_footprints` takes a mapping of
 frame identifier to footprint polygon (in sky coordinates, degrees) and
 intersects the footprints sequentially. Every distinct set of overlapping
 frames becomes one region, stored in a `geopandas.GeoDataFrame` with a
@@ -44,9 +44,9 @@ cube in `psfs` is indexed by `psf_key`, so the cube must stay aligned with
 the regions table.
 
 The footprints and the stamps both come from the band's
-{class}`mophongo.psf.DrizzlePSF` ({doc}`psf`): its `footprint` attribute maps
+{class}`psfquilt.psf.DrizzlePSF` ({doc}`psf`): its `footprint` attribute maps
 each exposure to its sky polygon, and
-{meth}`~mophongo.psf.DrizzlePSF.get_psf_radec` drizzles one PSF at each
+{meth}`~psfquilt.psf.DrizzlePSF.get_psf_radec` drizzles one PSF at each
 region centroid, in region order. This is what
 {meth}`mophongo.pipeline.Pipeline.build_psfs` does for each band:
 
@@ -135,7 +135,7 @@ pairwise intersections tile the sky.
 
 `pscale` : `float`, default `1.0`
 : Pixel scale of `psfs` in arcsec per pixel. Only sets the units of
-  {attr}`~mophongo.psf_map.PSFRegionMap.r_lim`; encircled-energy fractions
+  {attr}`~psfquilt.psf_map.PSFRegionMap.r_lim`; encircled-energy fractions
   are unaffected.
 
 The spatial index (`tree`, a Shapely `STRtree`) is derived state, rebuilt by
@@ -146,7 +146,7 @@ raises `PicklingError: Prepared geometries cannot be pickled`.
 
 ### Building and loading maps
 
-{meth}`~mophongo.psf_map.PSFRegionMap.from_footprints` builds a map from a
+{meth}`~psfquilt.psf_map.PSFRegionMap.from_footprints` builds a map from a
 `(frame_id -> footprint polygon)` mapping as described above; note its
 factory defaults for the geometry tolerances (`snap_tol=0.5/3600`,
 `area_factor=100.0`) differ from the dataclass defaults. Passing per-frame
@@ -154,27 +154,27 @@ factory defaults for the geometry tolerances (`snap_tol=0.5/3600`,
 their set of PA classes instead of the exact frame set, which coarsens the
 map; `pa_tol=0` (the default) disables orientation coarsening.
 
-{meth}`~mophongo.psf_map.PSFRegionMap.to_file` writes the regions table
+{meth}`~psfquilt.psf_map.PSFRegionMap.to_file` writes the regions table
 (geometry plus all columns, including provenance) to GeoJSON and, when
 `psfs` is set, the stamp cube to a FITS file with the same base name.
-{meth}`~mophongo.psf_map.PSFRegionMap.from_geojson` reverses both, but only
+{meth}`~psfquilt.psf_map.PSFRegionMap.from_geojson` reverses both, but only
 `regions` and `psfs` are stored: the tolerances, `pscale`, and `footprints`
 come back as constructor defaults unless passed again as keyword arguments,
 and `name` is reset to the file's base name.
 
-{meth}`~mophongo.psf_map.PSFRegionMap.plot` draws the regions colored by a
+{meth}`~psfquilt.psf_map.PSFRegionMap.plot` draws the regions colored by a
 column (default `psf_key`), forwarding extra keywords to
 `GeoDataFrame.plot`, and returns `(fig, ax)` with the x-axis inverted (RA
 increasing left).
 
 ### Looking up the PSF at a position
 
-{meth}`~mophongo.psf_map.PSFRegionMap.lookup_key` returns the integer
+{meth}`~psfquilt.psf_map.PSFRegionMap.lookup_key` returns the integer
 `psf_key` at a sky position in degrees (the CRS of `regions`), an O(log N)
 STRtree point-in-polygon query. When the point falls inside no region (for
 example just outside the mosaic edge) it returns the key of the nearest
 region, or `None` with `nearest=False`.
-{meth}`~mophongo.psf_map.PSFRegionMap.get_psf` returns the corresponding
+{meth}`~psfquilt.psf_map.PSFRegionMap.get_psf` returns the corresponding
 2-D stamp `psfs[key]`; a `None`/NaN position or failed lookup logs a warning
 and returns the stamp at index 0.
 
@@ -200,7 +200,7 @@ that stamp to FITS with a WCS centered on the position (see
 ### Convolving a whole image with a map
 
 A map holds a different stamp in every region, so a mosaic cannot be
-convolved in one pass. {meth}`~mophongo.psf_map.PSFRegionMap.convolve_image`
+convolved in one pass. {meth}`~psfquilt.psf_map.PSFRegionMap.convolve_image`
 does it region by region: each region is cut out with a border wide enough
 that its own pixels see nothing of the cut (`buffer`, by default half the
 largest stamp), convolved with that region's stamp, and only the pixels
@@ -225,7 +225,7 @@ sci = fits.getdata("f444w_sci.fits")
 matched = prm.convolve_image(sci, WCS(fits.getheader("f444w_sci.fits")))
 ```
 
-{func}`mophongo.psf_map.convolve_fits` is the file-level wrapper: it reads the
+{func}`psfquilt.psf_map.convolve_fits` is the file-level wrapper: it reads the
 science image and its WCS, convolves, and writes the result under the input
 header plus `CONVMAP` and `CONVNREG` provenance keywords. The map may be an
 object or the GeoJSON a run left behind (its `.fits` stamp sidecar is picked
@@ -254,21 +254,21 @@ be inpainted or masked with a halo before this call: zero-filled holes ring.
 ### Matching to a theoretical analytic target
 
 The same map machinery can sharpen an image toward a theoretical target PSF.
-{meth}`~mophongo.psf_map.PSFRegionMap.gaussian_psf_map` constructs one
+{meth}`~psfquilt.psf_map.PSFRegionMap.gaussian_psf_map` constructs one
 noise-free, unit-sum Gaussian per region. The target's core is phase-matched
 to the measured subpixel centroid of the corresponding source PSF by default;
 otherwise a fixed array-center target would turn the region-dependent drizzle
 phase into an astrometric shift. A larger `shape` zero-pads the finite source
 support during inversion and suppresses circular FFT wraparound. It is kernel
 support, not a claim that the physical PSF itself is hundreds of pixels wide.
-{meth}`~mophongo.psf_map.PSFRegionMap.moffat_psf_map` provides the same path
+{meth}`~psfquilt.psf_map.PSFRegionMap.moffat_psf_map` provides the same path
 for a circular Moffat target and records its `beta`. Winged targets are
 rendered directly on the requested support before discrete unit
 normalization; rendering a small Moffat and then padding it would truncate
 and renormalize the intended wings.
 
-{meth}`~mophongo.psf_map.PSFRegionMap.matching_kernel_map` then delegates each
-source/target pair to the existing {func}`mophongo.utils.matching_kernel`,
+{meth}`~psfquilt.psf_map.PSFRegionMap.matching_kernel_map` then delegates each
+source/target pair to the existing {func}`psfquilt.utils.matching_kernel`,
 normalizes both PSF shapes and the final kernel to unit sum, and returns a new
 kernel map ready for `convolve_image`:
 
@@ -361,13 +361,13 @@ making the operation a deconvolution.
 
 ### Derived maps
 
-{meth}`~mophongo.psf_map.PSFRegionMap.group_by_pa` returns a new map in
+{meth}`~psfquilt.psf_map.PSFRegionMap.group_by_pa` returns a new map in
 which regions whose contributing frames share a single position-angle class
 (derived from the supplied FITS headers) and the same relative per-detector
 exposure-time profile are dissolved into one region, reducing the region
 count on mosaics with many same-orientation exposures.
 
-{meth}`~mophongo.psf_map.PSFRegionMap.overlay_with` returns a new map whose
+{meth}`~psfquilt.psf_map.PSFRegionMap.overlay_with` returns a new map whose
 regions are the pairwise intersections with a second map (or a single
 clipping polygon), recording the parent keys as `psf_key_1`/`psf_key_2`.
 The pipeline uses the map-map form to build the kernel map on the joint
@@ -381,8 +381,8 @@ When `psfs` holds absolutely calibrated stamps, their finite sums are
 realized encircled energies (the shape-versus-throughput convention of
 {doc}`psf`). The map measures and caches them:
 
-{meth}`~mophongo.psf_map.PSFRegionMap.refresh_ee` measures the encircled
-energy of every stamp via {func}`mophongo.psf.stamp_encircled_energy`; it
+{meth}`~psfquilt.psf_map.PSFRegionMap.refresh_ee` measures the encircled
+energy of every stamp via {func}`psfquilt.psf.stamp_encircled_energy`; it
 runs automatically on construction and needs a manual call only if `psfs`
 is mutated in place. The results are exposed as the per-`psf_key` arrays
 `ee_box` (full square stamp) and `ee_rlim` (inscribed circle), the
@@ -409,7 +409,7 @@ print(np.round(prm.ee_box, 3), round(prm.get_ee_box(10.0075, 0.005), 3))  # [0.9
 
 {meth}`mophongo.pipeline.Pipeline.build_psfs` builds one map per band. For
 each band it forms the region map from the exposure footprints of the
-band's {class}`mophongo.psf.DrizzlePSF`, clips it to the drizzled mosaic
+band's {class}`psfquilt.psf.DrizzlePSF`, clips it to the drizzled mosaic
 outline with `overlay_with`, and drizzles a PSF at every region centroid, at
 the center of its stamp (`center=True`), so that the matching kernels carry no
 shift.
@@ -425,12 +425,12 @@ The two maps are written to
 
 {meth}`mophongo.pipeline.Pipeline.build_kernels` overlays the hi and lo
 geometry maps and computes one matching kernel per overlay region with
-{func}`mophongo.utils.matching_kernel`, passing its own `method` argument,
+{func}`psfquilt.utils.matching_kernel`, passing its own `method` argument,
 which defaults to `"wiener"` rather than the `"window"` default of
 `matching_kernel` itself. Kernels are matched between unit-sum PSF *shapes*;
 for regularized methods (anything but `"window"`), when the regularization
 parameter is not given it is optimized once on the median PSF shape with
-{meth}`mophongo.psf.PSF.optimize_matching_kernel_regularization` and reused
+{meth}`psfquilt.psf.PSF.optimize_matching_kernel_regularization` and reused
 for every region. The finished kernels are renormalized to unit sum, so the
 kernel carries no flux scale of its own, and the map is written to
 `<name>_kernel.geojson`.

@@ -20,10 +20,10 @@ except ModuleNotFoundError as exc:
     raise ImportError(
         f"mophongo needs psfquilt {_PSF_PACKAGE_VERSION}, which is not installed. {_PSF_PACKAGE_REMEDY}"
     ) from exc
-if _psf_package.__version__ != _PSF_PACKAGE_VERSION:
+if getattr(_psf_package, "__version__", None) != _PSF_PACKAGE_VERSION:
     raise ImportError(
-        f"mophongo needs psfquilt {_PSF_PACKAGE_VERSION} and found {_psf_package.__version__} "
-        f"in {_psf_package.__file__}. {_PSF_PACKAGE_REMEDY}"
+        f"mophongo needs psfquilt {_PSF_PACKAGE_VERSION} and found {getattr(_psf_package, '__version__', 'no version')} "
+        f"in {_psf_package.__path__}. {_PSF_PACKAGE_REMEDY}"
     )
 
 from .templates import Templates, Template

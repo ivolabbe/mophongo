@@ -83,7 +83,7 @@ fit.
    `"psf_wings"`, `"wren"` and `"classic"` build their composite inside
    `extract_templates`; `"psf_convolution"` and `"psf_model"` reshape the
    cutout afterwards. Every scheme except `"none"` needs the detection-band PSF in
-   `psfs[0]` (an array or a {class}`mophongo.psf_map.PSFRegionMap`), and no
+   `psfs[0]` (an array or a {class}`psfquilt.psf_map.PSFRegionMap`), and no
    other index is substituted for it: a lower-resolution PSF would give wrong
    wings and wrong extension radii without failing. The schemes that grade
    data against a PSF model by signal-to-noise (`"psf_wings"`, `"wren"`,
@@ -219,7 +219,7 @@ All arguments after `images` and `segmap` are keyword-only:
   `weights`, used only when `weights` is not given.
 - `kernels` (*Sequence[np.ndarray | PSFRegionMap] | None*, default `None`):
   PSF-matching kernels per image (`kernels[0]` unused). A
-  {class}`~mophongo.psf_map.PSFRegionMap` gives spatially varying kernels.
+  {class}`~psfquilt.psf_map.PSFRegionMap` gives spatially varying kernels.
 - `psf_throughputs` (*Sequence[float] | None*, default `None`): explicit
   filter-level finite-support PSF sums, one per image, used for
   `flux_<i>_total` when callers pass unit-sum PSF shapes in `psfs`. Must
@@ -305,7 +305,7 @@ Required fields:
   `sci_lo`: the load stops with the name of the file otherwise, and warns when
   the header of the map places its corners more than half a pixel away.
 - `csv_hi`, `csv_lo` (*str*): per-frame WCS csv of the hi-res and lo-res
-  mosaics, used by {class}`mophongo.psf.DrizzlePSF` to drizzle position-
+  mosaics, used by {class}`psfquilt.psf.DrizzlePSF` to drizzle position-
   dependent PSFs. See "Per-frame WCS CSVs" below for the file contents and
   how to generate them. Not needed when `psf.file_hi` and `psf.file_lo` give
   the PSFs as image files ("PSFs from image files" below).
@@ -430,13 +430,13 @@ their defaults.
 - `size` (*float | None*, default `4.0`): PSF stamp size in arcsec; `None`
   keeps the full native ePSF stamp.
 - `autobuild` (*bool*, default `True`): generate missing PSF grids with
-  {class}`mophongo.psf_factory.PSFFactory` (see caching below).
+  {class}`psfquilt.psf_factory.PSFFactory` (see caching below).
 - `ee_anchor` (*str*, default `"crds"`): absolute scale of the PSF stamps,
   whose sums turn fitted amplitudes and aperture fluxes into totals.
   `"crds"` rescales every stamp of a band by one factor so that the encircled
   energy at the largest CRDS aperture-correction radius inside the stamp
   equals the CRDS value (reference curves in
-  `src/mophongo/data/ee_reference.ecsv`); a JWST band the reference lacks is
+  `data/ee_reference.ecsv` of the package `psfquilt`); a JWST band the reference lacks is
   an error, a band of another telescope is left alone with a warning.
   `"none"` keeps the grids' own scale. The factor is recorded in the fit
   table header ({doc}`outputs`); see {doc}`psf`.
@@ -451,7 +451,7 @@ their defaults.
   `None` uses the backend default.
 - `date_mode` (*str | float*, default `"all"`): which exposure dates get
   their own grid when autobuilding (`"all"` = one per unique integer MJD; see
-  {func}`mophongo.psf_factory.dates_from_csv`).
+  {func}`psfquilt.psf_factory.dates_from_csv`).
 - `blur_fwhm` (*float | str | None*, default `"default"`): extra Gaussian
   broadening of the lo-res model PSF (FWHM, arcsec). `"default"` looks up a
   per-filter value keyed by `filter_lo`; a band without a value (F1130W,
@@ -521,7 +521,7 @@ one row per exposure that entered the mosaic, holding the frame name and SCI
 extension index, the frame's WCS keywords (`crpix*`, `crval*`, the CD
 matrix, SIP `a_*`/`b_*` distortion coefficients), array sizes (`naxis*`),
 exposure time, and observation dates (`mjd-beg`, `mjd-avg`, `mjd-end`). From
-these rows {class}`mophongo.psf.DrizzlePSF` rebuilds each frame's WCS and
+these rows {class}`psfquilt.psf.DrizzlePSF` rebuilds each frame's WCS and
 sky footprint, so it can drizzle a position-dependent PSF from the exposures
 (and observation dates) that cover a given position.
 
@@ -574,7 +574,7 @@ It writes one row per frame whose header it can read, with the WCS that
 header carries, and raises, writing nothing, when it can read none.
 
 **Auto-reconstruction.** The CSVs need not exist before a run.
-{meth}`mophongo.psf.DrizzlePSF.read_wcs_csv` derives the CSV path from the
+{meth}`psfquilt.psf.DrizzlePSF.read_wcs_csv` derives the CSV path from the
 mosaic name when none is given (stripping `_drz_sci`/`_drc_sci`/`_sci`
 and appending `_wcs.csv`), and when the file is missing and
 `auto_reconstruct=True` (the default) it calls
@@ -598,7 +598,7 @@ summary text). Expensive products are cached in `out_dir`:
 - {meth}`~mophongo.pipeline.Pipeline.build_kernels` `(overwrite=False,
   method="wiener", reg=None)`: build or reload the matching-kernel map on
   the hi/lo overlay. `method` is passed to
-  {func}`mophongo.utils.matching_kernel`; when `reg` is `None` and the
+  {func}`psfquilt.utils.matching_kernel`; when `reg` is `None` and the
   method is regularized, the regularization is optimized once on the median
   PSF shape and reused for every region. Kernels are matched between
   unit-sum PSF shapes and renormalized to unit sum, so the kernel carries no
@@ -1012,7 +1012,7 @@ Config-driven runs cache the expensive PSF products as geojson region maps in
 `out_dir` (see {doc}`psf_maps`):
 
 - `<name>_psf_hi.geojson`, `<name>_psf_lo.geojson`: per-band
-  {class}`~mophongo.psf_map.PSFRegionMap` objects: exposure-overlap regions
+  {class}`~psfquilt.psf_map.PSFRegionMap` objects: exposure-overlap regions
   with a PSF drizzled at each region centroid. The lo-res map already
   includes the configured Gaussian broadening.
 - `<name>_kernel.geojson`: the matching-kernel map on the hi/lo region
@@ -1038,7 +1038,7 @@ against `psf.pattern_hi`/`psf.pattern_lo`. When no file matches and
 `psf.autobuild`
 is `True` (the default), the pipeline derives the generator settings
 (prefix, grid size, oversampling, detector sampling, MJD tagging) from the
-pattern itself, runs {class}`mophongo.psf_factory.PSFFactory` over the band's
+pattern itself, runs {class}`psfquilt.psf_factory.PSFFactory` over the band's
 exposure csv, writes the grids into `psf.dir`, and loads them; deriving the
 settings from the search pattern guarantees the generated files are found
 again. This step is slow (it generates PSFs with stpsf). With

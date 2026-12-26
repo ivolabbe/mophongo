@@ -77,7 +77,9 @@ fi
 # earlier: on 2026-12-02 a fresh venv took stpsf 2.3.1, which refuses the 2.1.0
 # reference data on /fred that stpsf 2.2.0 reads, and no PSF grid could be
 # built. A constraints file beside the job scripts (`pip freeze
-# --exclude-editable` of a venv that works) pins the environment to it.
+# --exclude-editable | grep -v ' @ '` of a venv that works) pins the environment to
+# it. Without the grep, pip refuses the lines of psfquilt and regionmap (git URLs):
+# pyproject.toml asks for a tag, the freeze names a commit.
 CONSTRAINTS=${CONSTRAINTS:-$BASE/bin/constraints.txt}
 pin=()
 if [[ -f $CONSTRAINTS ]]; then

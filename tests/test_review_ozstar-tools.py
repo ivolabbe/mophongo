@@ -261,6 +261,8 @@ def test_release_constraints_satisfy_pyproject() -> None:
     deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
     for dep in deps:
         req = Requirement(dep)
+        if req.url:  # psfquilt: pinned by its git tag
+            continue
         pin = pins.get(canonicalize_name(req.name))
         assert pin is not None, f"{req.name} is not pinned"
         assert pin in req.specifier, f"{req.name}=={pin} is outside {req.specifier}"

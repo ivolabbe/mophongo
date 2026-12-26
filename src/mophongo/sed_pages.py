@@ -300,19 +300,21 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
                    z_spec: np.ndarray | None = None) -> dict[str, list[int]]:
     """Catalog ids per source class, the first ``n`` of each, in :data:`CLASSES` order.
 
+    ``use_phot = 1`` below includes sources with the catalog's star flag, which also marks AGN.
+
     * ``stars``: ``flag_star = 1``, ``flux_radius < STAR_RADIUS`` arcsec, REF_BAND
       S/N above STAR_SNR and unflagged, REF_BAND below STAR_FALL times F444W; by
       REF_BAND S/N.
     * ``red``, ``red_flagged``: F444W - F770W above RED_COLOR, F770W S/N above
       RED_SNR, z (spectroscopic, else release z_phot) at least RED_ZMIN; F770W
       unflagged and flagged; by F770W S/N.
-    * ``z9``: in the MIRI footprint, not a star; z_spec above Z9, or no z_spec,
+    * ``z9``: in the MIRI footprint; z_spec above Z9, or no z_spec,
       ``use_phot = 1``, release z_phot above Z9, z160 above Z9_Z16 and F444W S/N
       above Z9_SNR; by F444W flux.
     * ``lrds``: the sources of ``lrds`` (ra, dec in degrees) within LRD_MATCH
       arcsec of a catalog source measured in MIRI, in list order, each once;
       empty when ``lrds`` is None.
-    * ``highz``: ``use_phot = 1``, not a star, detected in MIRI, no NOT_CLEAN
+    * ``highz``: ``use_phot = 1``, detected in MIRI, no NOT_CLEAN
       bit in any band; z_spec above HIGHZ, or no z_spec and HIGHZ < z_phot <
       HIGHZ_MAX in both runs; by F444W flux.
     * ``quiescent``: as ``highz`` but UVJ-quiescent in the release run with z
@@ -335,8 +337,10 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
     """
     q = quantities(cat, zout, zout_release, z_spec)
     ids = np.asarray(cat["id"]).astype(int)
-    use = np.asarray(cat["use_phot"]) == 1
+    # The star flag of a catalog also marks compact AGN and sets use_phot = 0 (UNCOVER 58453):
+    # it keeps no source out of a class, and the page names it.
     star_flag = np.asarray(cat["flag_star"]) == 1
+    use = (np.asarray(cat["use_phot"]) == 1) | star_flag
     f444 = fluxes(cat, "f444w")[0]
     f_ref = fluxes(cat, REF_BAND)[0]
     with np.errstate(invalid="ignore"):
@@ -352,14 +356,14 @@ def select_classes(cat: Table, zout: Table, zout_release: Table, n: int | None =
 
         has_z = np.isfinite(q.z_spec)
         snr444 = np.nan_to_num(f444 / fluxes(cat, "f444w")[1])
-        z9 = q.in_miri & ~star_flag & ((has_z & (q.z_spec > Z9)) | (
+        z9 = q.in_miri & ((has_z & (q.z_spec > Z9)) | (
             ~has_z & use & (q.z_old > Z9) & (_floats(zout_release, "z160") > Z9_Z16) & (snr444 > Z9_SNR)))
         rows["z9"] = _order(z9, f444)
 
         rows["lrds"] = _match_lrds(cat, lrds, q.in_miri)
 
         clean = np.all([(q.flags[b] & NOT_CLEAN) == 0 for b in q.flags], axis=0)
-        good = use & clean & (q.n_det > 0) & ~star_flag
+        good = use & clean & (q.n_det > 0)
         highz = good & ((has_z & (q.z_spec > HIGHZ))
                         | (~has_z & (np.minimum(q.z_old, q.z_new) > HIGHZ)
                            & (np.maximum(q.z_old, q.z_new) < HIGHZ_MAX)))
@@ -433,6 +437,7 @@ def panel_text(cls: str, cat: Table, rows: list[int], q: Quantities) -> tuple[li
         words = [text for bit, text in FLAG_WORDS if q.flags[REF_BAND][i] & bit]
         words += ["near a bCG"] if "flag_nearbcg" in cat.colnames and _floats(cat, "flag_nearbcg")[i] == 1 else []
         words += ["use_phot = 0"] if int(cat["use_phot"][i]) != 1 else []
+        words += ["star flag"] if cls != "stars" and int(cat["flag_star"][i]) == 1 else []
         return ", ".join(words)
 
     notes: list[tuple[str, ...]] = []

@@ -3,6 +3,16 @@
 This file records completed implementations, validation runs, and the current work state.
 
 ## Current Work
+- [x] The PSF code is a package of its own, [psfquilt](https://github.com/ivolabbe/psfquilt) 0.1.0 (branch `feat/psfquilt`,
+  2026-12-26; Ivo: "factor out PSF package (drizzling PSF, psf region maps etc) into a separate repo").
+  * Moved: `psf.py`, `psf_map.py`, `psf_factory.py`, `jwst_psf.py`, `ee_anchor.py` with `data/ee_reference.ecsv`, and 18
+    functions of `utils.py` (profiles, convolution, matching kernels, WCS helpers). The old names stay: `mophongo.psf` and the
+    other four are the package's modules, `mophongo.utils` imports the functions back.
+  * Stays here: `PsfConfig`, the PSF steps of `pipeline.py`, the cache keys of the maps, the broadening defaults.
+  * The import stops when the installed psfquilt is not `_PSF_PACKAGE_VERSION` (`mophongo/__init__.py`, the same number as the
+    git tag in `pyproject.toml`); the run log names the version. Every environment needs one new install.
+  * No change of results: two mock runs (PSFs from grids, PSFs from image files; `all`, then `phot`) are bit-identical to
+    `5cca27e`: images, tables, PSF and kernel maps, stamps.
 - [x] Code review of the whole package (2026-12-25 and 26; Ivo: "do full code review, find bugs, and create fixes
   evidences by injection sims"). 32 fixes (#151 to #182), one field-wide flux solve (#187), the star flag (#188) and four
   speed changes (#183 to #186). Each pull request has its test, figure and numbers. Full suite: 1266 passed, 1 skipped.

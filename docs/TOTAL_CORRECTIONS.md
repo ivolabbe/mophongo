@@ -201,7 +201,7 @@ Stars showed it first: Phoenix models fitted to the NIRCam photometry of the
 catalog's stars predicted MIRI fluxes 4.6% (F560W) and 6.0% (F770W) above the
 catalog (`UNCOVER/sci/miri/checks/`, `star_flux_scale.py`, `stpsf_vs_crds.py`).
 
-**Fix: `psf.ee_anchor = "crds"` (default), `src/mophongo/ee_anchor.py`.** The
+**Fix: `psf.ee_anchor = "crds"` (default), `ee_anchor.py` of the package `psfquilt`.** The
 JWST flux calibration is defined together with the encircled-energy curves of
 the CRDS aperture corrections (MIRI: Gordon et al. 2025, AJ 169, 6, section
 2.1), so the stamps are tied to those curves:
@@ -219,8 +219,8 @@ the CRDS aperture corrections (MIRI: Gordon et al. 2025, AJ 169, 6, section
 - a JWST band missing from the reference is an error; a band of another
   telescope is left alone with a warning; `"none"` restores the old behavior.
 
-The reference is `src/mophongo/data/ee_reference.ecsv`, made from the CRDS
-files by `python -m mophongo.ee_anchor <miri apcorr> <nircam apcorr>`; its
+The reference is `src/psfquilt/data/ee_reference.ecsv` in the psfquilt repository, made
+from the CRDS files by `python -m psfquilt.ee_anchor <miri apcorr> <nircam apcorr>`; its
 header records file names, URLs, checksums, pedigree and history.
 
 A finished fit needs no refit: `rerun_photometry` takes `ee_psf_lo` from the
@@ -373,8 +373,8 @@ catalog and the template fit define "total" differently.
 - Code: `Pipeline._totcor_cat`, `Pipeline._add_aperture_photometry`
   (`src/mophongo/pipeline.py`), `PhotConfig.totcor_col`,
   `PhotConfig.aperture_neighbor_scaling` (`src/mophongo/fit.py`).
-- Scale of the PSF stamps: `src/mophongo/ee_anchor.py`,
-  `src/mophongo/data/ee_reference.ecsv`, `PsfConfig.ee_anchor`,
+- Scale of the PSF stamps: `ee_anchor.py` and `data/ee_reference.ecsv` of the
+  package `psfquilt`; `PsfConfig.ee_anchor`,
   `_anchor_psf_map`, `Pipeline._read_psf_map`, `Pipeline._refresh_totals`.
 - Tests: `tests/test_aperture_ee.py`, `tests/test_rerun_photometry.py`,
   `tests/test_ee_anchor.py`.

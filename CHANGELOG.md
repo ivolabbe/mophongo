@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The PSF code is the package `psfquilt`, pinned by git tag; the old module names keep working, results do not change. Existing
+  environments must be installed again (`poetry install`, `pip install -e .`, or `submit.py setup` on a cluster).
 - `RunConfig.wht_lo_kind` (`"ivar"` default, or `"rms"`): read `wht_lo` as a
   1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`). MIRI mosaics are now
   weighted with their full noise maps, never the jwst resample WHT extension

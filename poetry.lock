@@ -3624,6 +3624,41 @@ files = [
 ]
 
 [[package]]
+name = "psfquilt"
+version = "0.1.0"
+description = "PSFs of mosaics by sky position, drizzled from PSF grids, and the matching kernels between two bands"
+optional = false
+python-versions = "<3.13,>=3.11"
+groups = ["main"]
+files = []
+develop = false
+
+[package.dependencies]
+astropy = "7.1"
+drizzlepac = "3.9.1"
+geopandas = ">=1.1.1,<2.0.0"
+matplotlib = ">=3.10.3,<4.0.0"
+numpy = ">=2.2.1,<2.3.0"
+opencv-python-headless = ">=4.13.0.92,<5.0.0.0"
+pandas = ">=2.3.1,<3.0.0"
+photutils = ">=2.2.0,<3.0.0"
+pywavelets = ">=1.9.0,<2.0.0"
+regionmap = {git = "https://github.com/ivolabbe/regionmap.git"}
+scipy = ">=1.16.0,<2.0.0"
+shapely = ">=2.1.1,<3.0.0"
+stpsf = ">=2.1.0,<2.3.0"
+tqdm = ">=4.67.1,<5.0.0"
+
+[package.extras]
+test = ["pytest (>=8)"]
+
+[package.source]
+type = "git"
+url = "https://github.com/ivolabbe/psfquilt.git"
+reference = "v0.1.0"
+resolved_reference = "12b73aa9976d375bb4df6d562f1219c46cd91612"
+
+[[package]]
 name = "psutil"
 version = "7.2.2"
 description = "Cross-platform lib for process and system monitoring."
@@ -4247,6 +4282,34 @@ files = [
 attrs = ">=22.2.0"
 rpds-py = ">=0.7.0"
 typing-extensions = {version = ">=4.4.0", markers = "python_version < \"3.13\""}
+
+[[package]]
+name = "regionmap"
+version = "0.1.0"
+description = "Region maps from exposure footprints: which exposures cover each part of a mosaic, from per-exposure WCS tables"
+optional = false
+python-versions = ">=3.11"
+groups = ["main"]
+files = []
+develop = false
+
+[package.dependencies]
+astropy = ">=6.0"
+fsspec = {version = ">=2024.2", extras = ["http"]}
+geopandas = ">=1.0"
+numpy = ">=1.24"
+pandas = ">=2.0"
+shapely = ">=2.0"
+
+[package.extras]
+plot = ["matplotlib (>=3.7)"]
+test = ["matplotlib (>=3.7)", "pytest (>=7)"]
+
+[package.source]
+type = "git"
+url = "https://github.com/ivolabbe/regionmap.git"
+reference = "HEAD"
+resolved_reference = "3a71edaa17139286f3c69f9416957a5eef1be73b"
 
 [[package]]
 name = "reproject"
@@ -5814,4 +5877,4 @@ docs = ["furo", "myst-parser", "sphinx", "sphinx-copybutton"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.13"
-content-hash = "460775f532a7a9470678fa13384ef456e0e9af4424a58183f0d510f0f81f7e40"
+content-hash = "3e511a0e2e37ecc6b0fd9ec4740524fc55306aa2035a83854890e0740fc21e71"

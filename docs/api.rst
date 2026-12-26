@@ -7,10 +7,10 @@ API reference
 
    mophongo.templates
    mophongo.template_schemes
-   mophongo.psf
-   mophongo.psf_map
-   mophongo.psf_factory
-   mophongo.jwst_psf
+   psfquilt.psf
+   psfquilt.psf_map
+   psfquilt.psf_factory
+   psfquilt.jwst_psf
    mophongo.fit
    mophongo.scene
    mophongo.scene_fitter
@@ -23,3 +23,5 @@ API reference
    mophongo.mock_mosaic
    mophongo.verification
    mophongo.utils
+   psfquilt.ee_anchor
+   psfquilt.utils

@@ -21,7 +21,7 @@ around each hole, and either fills the core with the best-fit PSF model
 (`mode="subtract"`).
 
 The module is image-only by design: its inputs are a science/weight pair, a
-WCS, and a {class}`mophongo.psf.DrizzlePSF`. It does not import segmentation
+WCS, and a {class}`psfquilt.psf.DrizzlePSF`. It does not import segmentation
 maps or catalogs. The output table carries `id, xc, yc, r_equiv` per hole,
 so a separate catalog step
 ({func}`mophongo.catalog.merge_segments_at_holes`) can collect the

@@ -15,6 +15,9 @@ image simulation, and template-fitting photometry.
 - Run one test: `poetry run pytest tests/test_<module>.py::test_function`
 - Add dependencies only with Poetry, for example `poetry add <package>`
 - Never edit `poetry.lock` directly
+- The PSF code is the package `psfquilt` (github.com/ivolabbe/psfquilt), pinned by git tag. To move the pin, change in one
+  commit `poetry add "psfquilt @ git+https://github.com/ivolabbe/psfquilt.git@v<new>"` and `_PSF_PACKAGE_VERSION` in
+  `src/mophongo/__init__.py`. Then every environment must be installed again; on a cluster, `submit.py setup` per run.
 
 ## Required Reading
 
@@ -100,8 +103,8 @@ The main photometry flow is:
 
 1. Template extraction from a high-resolution detection image
    (`templates.py`).
-2. PSF handling and spatial PSF lookup (`psf.py`, `psf_map.py`).
-3. PSF matching / convolution kernels (`utils.py`, `psf.py`).
+2. PSF handling and spatial PSF lookup (package `psfquilt`: `psf.py`, `psf_map.py`).
+3. PSF matching / convolution kernels (package `psfquilt`: `utils.py`, `psf.py`).
 4. Sparse or scene-based fitting (`fit.py`, `scene.py`, `scene_fitter.py`).
 5. Pipeline orchestration and diagnostics (`pipeline.py`).
 
@@ -118,7 +121,7 @@ Key components:
   segmentation helpers.
 - `Pipeline`: main entry point for image/template fitting.
 - `MockMosaic`: synthetic JWST-like mosaic generation.
-- `PSFFactory` (`psf_factory.py`): telescope-backend registry and MJD-aware
+- `PSFFactory` (`psfquilt`, `psf_factory.py`): telescope-backend registry and MJD-aware
   PSF generation.
 - `saturate.py`: saturated-pixel repair (see Module Boundaries).
 - `repair.py`: standalone saturation-repair entry point (`mophongo-repair`
@@ -127,8 +130,7 @@ Key components:
   console script: `psf`, `stamps`, `diag`, `info`, `run`, `config`).
 - `template_schemes.py`: self-contained ports of the alternative template build
   schemes (wren fork, IDL classic) selected by `FitConfig.extend_mode`.
-- `astrometry.py`, `jwst_psf.py`: astrometric corrections and JWST PSF
-  utilities. Deblending uses `photutils.segmentation.deblend_sources`,
+- `astrometry.py`: astrometric corrections. Deblending uses `photutils.segmentation.deblend_sources`,
   re-exported from `mophongo/__init__.py`.
 - `astrom_robust.py`: robust weighting of a scene's astrometric anchors,
   selected by `FitConfig.astrom_robust`.
@@ -145,9 +147,9 @@ Guiding rules:
 - `saturate.py` is pure image-pixel repair. Inputs are `sci`, `wht`, `wcs`,
   and a `DrizzlePSF`. Outputs are a repaired image and flat fit table. It must
   not import segmentation maps, catalogs, or photometry concepts.
-- `psf.py` / `DrizzlePSF` own drizzling, ePSFs, PSF profiles, and kernel
-  diagnostics. Do not add wrappers that import fitting, saturation, or catalog
-  domains.
+- The package `psfquilt` owns drizzling, ePSFs, PSF profiles, region maps, matching kernels and the encircled-energy
+  reference. Change PSF code there; it never imports mophongo. `psf.py`, `psf_map.py`, `psf_factory.py`, `jwst_psf.py` and
+  `ee_anchor.py` in `src/mophongo/` only keep the old names, and `utils.py` imports the moved functions back.
 - `catalog.py` owns segmentation maps, source catalogs, and helpers that act on
   segmentation/catalog state. It can consume flat tables from preprocessing,
   but preprocessing must not import catalog.

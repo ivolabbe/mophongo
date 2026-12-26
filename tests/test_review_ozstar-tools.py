@@ -261,6 +261,8 @@ def test_release_constraints_satisfy_pyproject() -> None:
     deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
     for dep in deps:
         req = Requirement(dep)
+        if req.url:  # psfquilt: pinned by its git tag
+            continue
         pin = pins.get(canonicalize_name(req.name))
         assert pin is not None, f"{req.name} is not pinned"
         assert pin in req.specifier, f"{req.name}=={pin} is outside {req.specifier}"
@@ -490,3 +492,47 @@ def test_run_readme_keeps_earlier_launches(tmp_path: Path, monkeypatch: pytest.M
     assert "UDS release fit" in text and "uds_f1000w" in text and "`aaaaaaa`" in text
     assert "cosmos_f770w" in text and "`bbbbbbb`" in text
     assert text.count("`aaaaaaa`") == 1, "the second write of a launch duplicated it"
+
+
+# ------------------------------------------------------------- sync and the venv
+
+@pytest.mark.parametrize("script", ["ozstar/jobs/sync_src.sh", "canfar/jobs/update_src.sh"])
+def test_sync_stops_when_the_dependencies_changed(tmp_path: Path, script: str) -> None:
+    """A sync leaves the venv alone, so it may not bring in a commit with another pyproject.toml."""
+    def git(where: Path, *args: str) -> str:
+        cmd = ["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(name: str, text: str) -> str:
+        (origin / name).write_text(text)
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", name)
+        return git(origin, "rev-parse", "HEAD")
+
+    origin, cfg = tmp_path / "origin", tmp_path / "run1" / "config"
+    origin.mkdir()
+    cfg.mkdir(parents=True)
+    git(origin, "init", "-q", "-b", "main")
+    commit("pyproject.toml", "old")
+    git(tmp_path, "clone", "-q", str(origin), str(cfg / "mophongo"))
+    _stub(tmp_path / "stubs" / "module", "#!/bin/bash\n")
+    _stub(cfg / "venv" / "bin" / "python", "#!/bin/bash\n")
+    env = {**os.environ, "PATH": f"{tmp_path / 'stubs'}:{os.environ['PATH']}", "BASE": str(tmp_path),
+           "RUN": str(tmp_path), "CFGDIR": str(cfg), "VENV": str(cfg / "venv"), "SRC": str(cfg / "mophongo")}
+
+    def sync() -> tuple[int, str]:
+        proc = subprocess.run(["bash", str(REPO / "examples" / script)], env=env, capture_output=True, text=True)
+        return proc.returncode, git(cfg / "mophongo", "rev-parse", "HEAD")
+
+    code = commit("code.py", "new code")
+    assert sync() == (0, code)
+    commit("pyproject.toml", "new dependency")
+    assert sync() == (1, code)
+
+
+def test_sync_sends_its_own_script_first(oz: types.SimpleNamespace, cluster: dict,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy in ``bin/`` is as old as the last ``push`` and may lack the stop."""
+    monkeypatch.setattr(oz.submit, "ssh_stream", lambda command: 0)
+    oz.submit.sync_src()
+    assert cluster["upload"] == [([JOBS / "sync_src.sh"], f"{BASE}/bin")]

@@ -482,6 +482,9 @@ To ship a code change mid-campaign:
 $P submit.py sync          # git pull; the venv and running jobs are untouched
 ```
 
+`sync` (and `run`, which calls it) stops when `pyproject.toml` changed, because it does not
+install packages. Then run `submit.py setup` when no job of the run is running or queued.
+
 ---
 
 ## Troubleshooting
@@ -500,6 +503,7 @@ $P submit.py sync          # git pull; the venv and running jobs are untouched
 | `stpsf` cannot find its data | `STPSF_PATH`. Compute nodes have no internet, so it must already be on `/fred` |
 | Fit dies in 30 s with `NameResolutionError: Failed to resolve 'mast.stsci.edu'` | it tried to build a PSF grid, and stpsf resolves each exposure's OPD by querying MAST. Build the grids first: `submit.py push --psf` and/or `submit.py psf <configs>` (Part 2.4) |
 | `refusing to run: /fred has [...], main is ...` | the clone was never moved to that ref, or the difference is a local commit you did not push. `submit.py sync`, or `git push`, then resubmit. `--force-stale` submits anyway |
+| `STOP: pyproject.toml of origin/main differs`, or a job dies with `mophongo needs psfquilt ...` | the venv is older than the code. `submit.py setup`, then resubmit |
 | `PSF build log has not grown for N min` | the detached login-node build died. Read the log path it names; a first build against an empty `$STPSF_PATH` is the usual cause |
 | `No such file or directory` for an input | the staging job has not finished, or the config was not re-pushed after `ozify.py` |
 | Campaign exits during `setup` or `psf` with no error | the shell it was a child of closed. Re-launch under `nohup`; the completed steps are idempotent |

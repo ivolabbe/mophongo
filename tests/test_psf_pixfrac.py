@@ -79,7 +79,7 @@ def test_mosaic_without_drizzle_cards_raises(tmp_path, cards, missing):
 def test_given_pixfrac_equals_the_card_and_goes_before_it(tmp_path, caplog):
     info = _write_mosaics(tmp_path, KERNEL="square", PIXFRAC=1.0)
     from_card = _stamp(_dpsf(tmp_path, info))
-    with caplog.at_level(logging.WARNING, logger="mophongo.psf"):
+    with caplog.at_level(logging.WARNING, logger="psfquilt.psf"):
         narrow = _stamp(_dpsf(tmp_path, info, pixfrac=0.75))
     assert "PIXFRAC=0.75 as configured; the mosaic header says 1.0" in caplog.text
 
@@ -123,7 +123,7 @@ def test_run_config_sets_records_and_checks_the_pixfrac(tmp_path, monkeypatch, c
     np.testing.assert_allclose(again.prm_lo.psfs, first.prm_lo.psfs, rtol=1e-6)
 
     caplog.clear()
-    with caplog.at_level(logging.INFO, logger="mophongo"):
+    with caplog.at_level(logging.INFO, logger="mophongo"), caplog.at_level(logging.INFO, logger="psfquilt"):
         wide = _run(tmp_path, info, monkeypatch, pixfrac_lo=1.0, **given)
     assert "disagree on 'pixfrac'; rebuilding" in caplog.text
     assert "kernel=square, pixfrac=1" in caplog.text

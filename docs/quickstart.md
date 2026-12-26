@@ -26,6 +26,11 @@ or, in an environment you manage yourself:
 pip install -e .        # editable install from the checkout
 ```
 
+Either command also fetches the PSF code, the package
+[psfquilt](https://github.com/ivolabbe/psfquilt), from GitHub. Repeat it after a
+`git pull` that changed `pyproject.toml`: mophongo stops at import when the
+installed psfquilt is not the version it needs.
+
 Poetry keeps the environment in `.venv/` inside the checkout and does not put
 it on your `PATH`. Either prefix commands with `poetry run`, or activate it:
 
@@ -48,7 +53,7 @@ gets built for you.
 |---|---|---|
 | Inputs | in-memory numpy arrays + `astropy` Table | FITS/CSV paths in a JSON `RunConfig` |
 | PSFs | one static stamp per band, supplied by you | drizzled, position-dependent ePSFs built from the per-frame WCS CSVs |
-| Kernels | you build them ({func}`mophongo.utils.matching_kernel`), or pass a prebuilt {class}`mophongo.psf_map.PSFRegionMap` | per-region kernel map, built and geojson-cached automatically |
+| Kernels | you build them ({func}`psfquilt.utils.matching_kernel`), or pass a prebuilt {class}`psfquilt.psf_map.PSFRegionMap` | per-region kernel map, built and geojson-cached automatically |
 | Template build scheme | `"psf_wings"` by default, from the PSF stamp you pass as `psfs[0]` | the same default, from the drizzled detection-band PSF map |
 | Preprocessing | none — you supply inverse-variance weights | background/ivar estimation, footprint and trial-patch cuts |
 | Products | in-memory `(table, residuals, pipe)` only | residual FITS, fit table, per-source stamps, scene diagnostics, run log; restore later with `load_fit()` |

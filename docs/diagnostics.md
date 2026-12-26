@@ -6,7 +6,7 @@ After {meth}`mophongo.pipeline.Pipeline.run` completes (or after
 the fitted templates, the model and residual images, the fit table, and the
 band PSFs. This page covers the input quicklook, the per-source inspection
 helpers, the stamps file that persists them, run logging, and the standard
-PSF/kernel diagnostics in {mod}`mophongo.psf`. See {doc}`outputs` for the
+PSF/kernel diagnostics in {mod}`psfquilt.psf`. See {doc}`outputs` for the
 on-disk catalog products and {doc}`psf` for PSF construction itself.
 
 ```{figure} images/scene_diagnostic.png
@@ -111,7 +111,7 @@ The returned dict has these keys:
 | `img_lo` | Fitted-band image cutout on the lo-grid window. |
 | `model` | Best-fit model image cutout (`None` if no model is stored). |
 | `residual` | Residual image cutout (`None` if no residual is stored). |
-| `psf_hi`, `psf_lo` | PSF stamps at the source position, drawn from the band's static PSF or its {class}`~mophongo.psf_map.PSFRegionMap`. |
+| `psf_hi`, `psf_lo` | PSF stamps at the source position, drawn from the band's static PSF or its {class}`~psfquilt.psf_map.PSFRegionMap`. |
 | `slices_hi`, `slices_lo` | The `(slice, slice)` windows into the full hi/lo images. |
 | `position` | `(x, y)` source position on the reference grid. |
 | `flux`, `err` | Fitted template amplitude and its uncertainty. |
@@ -371,11 +371,11 @@ Use these scans rather than ad hoc PSF figures; the written
 
 ### Scanning the regularization
 
-{meth}`mophongo.psf.PSF.optimize_matching_kernel_regularization` grid-scans
+{meth}`psfquilt.psf.PSF.optimize_matching_kernel_regularization` grid-scans
 the scalar regularization parameter for the non-windowed matching methods
 (`"tikhonov"`, `"wiener"`, `"forward"`), scoring each candidate kernel with
 the figure of merit above and returning the best fit as a
-{class}`~mophongo.psf.MatchingKernelRegFit`. When the pair live on
+{class}`~psfquilt.psf.MatchingKernelRegFit`. When the pair live on
 different pixel scales, `pixel_ratio` resamples them onto a common grid
 first, so the scan scores the kernel that will actually be built.
 
@@ -398,18 +398,18 @@ and a text panel with the score breakdown.
 
 ### Optimizing a Fourier window
 
-{meth}`mophongo.psf.PSF.optimize_matching_kernel_window` grid-searches the
+{meth}`psfquilt.psf.PSF.optimize_matching_kernel_window` grid-searches the
 `(alpha, beta)` parameters of a split-cosine-bell Fourier window for
 `method="window"` matching, over all pairs with `alpha + beta <= 1`, scored
 with the same figure of merit; it returns a
-{class}`~mophongo.psf.MatchingKernelWindowFit`.
+{class}`~psfquilt.psf.MatchingKernelWindowFit`.
 
-{meth}`mophongo.psf.PSF.auto_matching_kernel_window` is the lightweight
+{meth}`psfquilt.psf.PSF.auto_matching_kernel_window` is the lightweight
 production wrapper around that search. It maps a named figure-of-merit
 preset (the default `fom="c2"` scores growth MSE + core MSE +
 `1e-3 * C(K)^2`) to the stability weights and returns the optimized
 `SplitCosineBellWindow`, ready to pass to
-{meth}`mophongo.psf.PSF.matching_kernel`. Passing `diagnostic_path` writes
+{meth}`psfquilt.psf.PSF.matching_kernel`. Passing `diagnostic_path` writes
 the window-search diagnostic (`diagnostic_window.png`).
 
 ```python
@@ -421,16 +421,16 @@ kernel = psf_hi.matching_kernel(lo_stamp, window=window)
 
 Both scans return dataclasses carrying the winner and the full search
 history, so the trade-off between fidelity and kernel stability can be
-re-examined without re-running. {class}`mophongo.psf.MatchingKernelRegFit`
+re-examined without re-running. {class}`psfquilt.psf.MatchingKernelRegFit`
 holds the chosen method and regularization together with the kernel,
 matched PSF, 1D scan and metric grids, and the sampled profiles;
-{class}`mophongo.psf.MatchingKernelWindowFit` holds the same for the window
+{class}`psfquilt.psf.MatchingKernelWindowFit` holds the same for the window
 search, with `alpha`/`beta` in place of `method`/`reg` and 2D
 `(beta, alpha)` grids. Field-level detail is in the {doc}`api` reference.
 
 ### Encircled energy of drizzled stamps
 
-{func}`mophongo.psf.stamp_encircled_energy` measures the realized encircled
+{func}`psfquilt.psf.stamp_encircled_energy` measures the realized encircled
 energy of drizzled PSF stamps. Because absolutely calibrated ePSFs drizzle
 onto an absolute flux scale, a stamp sum is itself an encircled energy;
 measuring it on the final stamp folds in the drizzle kernel, geometric

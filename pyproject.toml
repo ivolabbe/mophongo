@@ -39,6 +39,7 @@ dependencies = [
     "pysiaf (>=0.28.0,<0.29.0)",
     "pillow (>=12.0.0,<13.0.0)",
     "h5py (>=3.16.0,<4.0.0)",
+    "psfquilt @ git+https://github.com/ivolabbe/psfquilt.git@v0.1.0",
 ]
 
 [project.optional-dependencies]

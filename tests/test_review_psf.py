@@ -267,16 +267,16 @@ def test_stamp_encircled_energy_warns_with_the_count_of_stamps_that_miss(caplog)
 
     for per_stamp in (True, False):
         caplog.clear()
-        with caplog.at_level(logging.WARNING, logger="mophongo.psf"):
+        with caplog.at_level(logging.WARNING, logger="psfquilt.psf"):
             stamp_encircled_energy(cube, 0.04, ee_fraction=0.6, per_stamp=per_stamp)
-        msgs = [r.getMessage() for r in caplog.records if r.name == "mophongo.psf"]
+        msgs = [r.getMessage() for r in caplog.records if r.name == "psfquilt.psf"]
         assert any("by 2 of 4 stamps" in m for m in msgs), msgs
 
     # every stamp reaches 0.4: no warning
     caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="mophongo.psf"):
+    with caplog.at_level(logging.WARNING, logger="psfquilt.psf"):
         stamp_encircled_energy(cube, 0.04, ee_fraction=0.4)
-    assert not [r for r in caplog.records if r.name == "mophongo.psf"]
+    assert not [r for r in caplog.records if r.name == "psfquilt.psf"]
 
 
 # ----------------------------------------------------------------------

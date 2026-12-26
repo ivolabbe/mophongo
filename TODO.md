@@ -2,6 +2,9 @@
 
 This file tracks future desired features, checks, and investigations.
 
+- [ ] psfquilt (`STATUS.md`): `submit.py setup` once per live run, between campaigns. Later: a function that builds the stamps of
+  all regions; `PSFRegionMap` on top of `regionmap.RegionMap`; removal of the old module names. Two old defects to fix there in
+  0.1.1: NIRISS file names are not decoded, and `get_psf` without `filter=` fails with an unclear error. HST and Roman PSFs.
 - [ ] After the review of 2026-12-25 (`STATUS.md`, #151 to #188).
   - Refit: MIRI bands of A2744, UDS, COSMOS and EGS, and the Roman IRAC and WISE tiles. A `phot` pass does not bring the
     template, PSF and boundary fixes. Regenerate the cluster configs first; A2744 configs without `psf.pixfrac_lo` stop.

@@ -30,4 +30,5 @@ def test_touching_pair_stays_positive_and_error_follows(truth: tuple[float, floa
     # reference: draws from the unbounded Gaussian, those with both fluxes positive
     x = np.random.default_rng(1).multivariate_normal(mean[:2], np.linalg.inv(A.toarray()[:2, :2]), 4_000_000)
     x = x[(x > 0).all(axis=1)]
-    assert np.allclose(cut.err[:2], np.sqrt(((x - cut.flux[:2]) ** 2).mean(axis=0)), rtol=0.1)
+    low, high = np.percentile(x, [16, 84], axis=0)
+    assert np.allclose(cut.err[:2], (high - low) / 2, rtol=0.1)

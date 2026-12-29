@@ -2206,7 +2206,7 @@ class Pipeline:
         if config.floor_sigma_touching is not None:
             touching = np.isin([t.id for t in templates], touching_labels(self.segmap))
             logger.info("field flux solve: %d of %d segments touch another", touching.sum(), touching.size)
-        sol = SceneFitter.solve_field(A, b, config, touching)
+        sol = SceneFitter.solve_field(A, b, config, touching, getattr(self, "weight_noise", 1.0))
         for tmpl, flux, err, held in zip(templates, sol.flux, sol.err, sol.at_bound):
             tmpl.flux, tmpl.err, tmpl.at_bound = flux, err, bool(held)
         for scene in scenes:
@@ -3701,6 +3701,12 @@ class Pipeline:
             sub[bad] = 0.0
             sci_fit[sl_lo] = sub
             ivar_box = ivar[sl_lo]
+            # the noise of a noise map over that of the calibrated weights (1 / sigma_true):
+            # the draws behind the errors under a flux bound take the former. A weight map in
+            # arbitrary units (ivar) has no noise of its own to take
+            seen = (wht_lo[sl_lo] > 0) & (ivar_box > 0)
+            if cfg.wht_lo_kind == "rms" and seen.any():
+                self.weight_noise = float(np.sqrt(np.median(ivar_box[seen] / wht_lo[sl_lo][seen])))
             ivar_box[bad] = 0.0
             ivar_box[~np.isfinite(ivar_box)] = 0.0
 

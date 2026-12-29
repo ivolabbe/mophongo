@@ -32,3 +32,15 @@ def test_touching_pair_stays_positive_and_error_follows(truth: tuple[float, floa
     x = x[(x > 0).all(axis=1)]
     low, high = np.percentile(x, [16, 84], axis=0)
     assert np.allclose(cut.err[:2], (high - low) / 2, rtol=0.2)  # sampling noise 7%
+
+
+def test_draws_take_the_real_noise() -> None:
+    """Weights 10 times too pessimistic in sigma: the error under the bound is that of the real noise, in the units of A."""
+    rho, s = 0.99, 0.1
+    A = sp.csr_matrix(np.array([[1, rho], [rho, 1.0]]))
+    mean = np.array([3.0, -1.0])
+    cut = SceneFitter.solve_field(A, A @ mean, FitConfig(floor_sigma_touching=0.0), np.array([True, True]), s)
+    x = np.random.default_rng(1).multivariate_normal(mean, s**2 * np.linalg.inv(A.toarray()), 4_000_000)
+    x = x[(x > 0).all(axis=1)]
+    low, high = np.percentile(x, [16, 84], axis=0)
+    assert np.allclose(cut.err * s, (high - low) / 2, rtol=0.2)

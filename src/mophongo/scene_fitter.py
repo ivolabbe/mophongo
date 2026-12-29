@@ -278,7 +278,7 @@ class SceneFitter:
     @staticmethod
     def solve_field(
         A: sp.spmatrix, b: np.ndarray, config: Optional[FitConfig] = None,
-        touching: np.ndarray | None = None,
+        touching: np.ndarray | None = None, noise: float = 1.0,
     ) -> SimpleNamespace:
         """Fluxes and errors of all sources of a field together.
 
@@ -297,6 +297,9 @@ class SceneFitter:
             touching: mask of the sources whose segment touches another. With
                 ``floor_sigma_touching`` set they are bounded at that, and every error
                 is half the 16 to 84% range of the allowed fluxes (:func:`bounded_err`).
+            noise: the real noise over the noise of the weights of ``A`` (1 / sigma_true of the
+                weight calibration where the weight map was right). The draws take the real
+                noise; the errors stay in the units of ``A``, as the others.
 
         Returns:
             Fields ``flux``, ``err`` and ``at_bound`` (held at the bound).
@@ -342,7 +345,7 @@ class SceneFitter:
             err[own] = block[np.searchsorted(near, own)]
         if own_bound and np.any(touching):
             # for all sources: a bound on one also narrows what its neighbors can be
-            err = bounded_err(W, rhs, np.maximum(y, 0.0))
+            err = bounded_err(W, rhs / noise, np.maximum(y, 0.0) / noise)
         return SimpleNamespace(flux=x / d, err=err / d, at_bound=at_bound)
 
     @staticmethod

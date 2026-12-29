@@ -295,7 +295,7 @@ class SceneFitter:
             config: fit configuration; reads ``reg_flux``, ``fit_method``, ``floor_sigma``,
                 ``floor_sigma_touching``.
             touching: mask of the sources whose segment touches another. With
-                ``floor_sigma_touching`` set they are bounded at that, and their error
+                ``floor_sigma_touching`` set they are bounded at that, and every error
                 is half the 16 to 84% range of the allowed fluxes (:func:`bounded_err`).
 
         Returns:
@@ -341,7 +341,8 @@ class SceneFitter:
             block = SceneFitter._flux_errors(W[near][:, near].toarray())
             err[own] = block[np.searchsorted(near, own)]
         if own_bound and np.any(touching):
-            err = np.where(touching, bounded_err(W, rhs, np.maximum(y, 0.0)), err)
+            # for all sources: a bound on one also narrows what its neighbors can be
+            err = bounded_err(W, rhs, np.maximum(y, 0.0))
         return SimpleNamespace(flux=x / d, err=err / d, at_bound=at_bound)
 
     @staticmethod

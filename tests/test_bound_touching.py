@@ -24,7 +24,7 @@ def test_touching_pair_stays_positive_and_error_follows(truth: tuple[float, floa
     free = SceneFitter.solve_field(A, b, FitConfig())
     cut = SceneFitter.solve_field(A, b, FitConfig(floor_sigma_touching=0.0), np.array([True, True, False]))
     assert np.all(cut.flux[:2] >= 0) and np.isclose(cut.flux[2], -1.0)
-    assert np.isclose(cut.err[2], free.err[2])
+    assert 0.6 < cut.err[2] < free.err[2]  # its own -1.5 bound cuts the low side
     assert np.isclose(free.err[0], 1 / np.sqrt(1 - rho**2), rtol=1e-3)
     assert abs(cut.flux[:2].sum() - 20) < 1
     # reference: draws from the unbounded Gaussian, those with both fluxes positive

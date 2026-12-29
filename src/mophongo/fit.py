@@ -159,7 +159,7 @@ class FitConfig:
     floor_sigma: float = 1.5
     # "floor" bound of a source whose segment touches another segment (0: its flux
     # cannot be negative). None: ``floor_sigma`` for every source. Used by the
-    # field flux solve, whose errors for these sources then follow the bound.
+    # field flux solve, whose errors then follow the bounds.
     floor_sigma_touching: float | None = None
     # Flux-block ridge. None (default) = adaptive, 1e-6 x the median positive
     # diagonal of the normal matrix; 0.0 = genuinely unregularized; > 0 = that

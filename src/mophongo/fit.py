@@ -157,6 +157,10 @@ class FitConfig:
     # scenes it leaves a tenth of the NNLS bias at 1.0-1.3x the blank-sky
     # scatter (k = 2: a twentieth, up to 1.5x; STATUS.md 2026-12-05).
     floor_sigma: float = 1.5
+    # "floor" bound of a source whose segment touches another segment (0: its flux
+    # cannot be negative). None: ``floor_sigma`` for every source. Used by the
+    # field flux solve, whose errors for these sources then follow the bound.
+    floor_sigma_touching: float | None = None
     # Flux-block ridge. None (default) = adaptive, 1e-6 x the median positive
     # diagonal of the normal matrix; 0.0 = genuinely unregularized; > 0 = that
     # explicit value. JSON configs write null for the adaptive default.
@@ -396,6 +400,9 @@ class FitConfig:
             )
         if not (np.isfinite(self.floor_sigma) and self.floor_sigma >= 0):
             raise ValueError(f"floor_sigma must be finite and >= 0, got {self.floor_sigma!r}")
+        k = self.floor_sigma_touching
+        if k is not None and not (np.isfinite(k) and k >= 0):
+            raise ValueError(f"floor_sigma_touching must be finite and >= 0, got {k!r}")
         if str(self.astrom_model).lower() not in ("poly", "gp"):
             raise ValueError(
                 f"astrom_model must be 'poly' or 'gp', got {self.astrom_model!r}"

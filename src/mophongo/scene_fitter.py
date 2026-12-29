@@ -8,6 +8,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 from scipy.sparse.linalg import cg, spsolve, splu
+from scipy.special import ndtr, ndtri
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,53 @@ from .fit import FitConfig as FitConfig
 #: active-set rounds; for the errors, the sources per group and the normalized coupling
 #: ``A_ij / sqrt(A_ii A_jj)`` above which a neighbor counts.
 FIELD_TOL, FIELD_ROUNDS, FIELD_GROUP, FIELD_COUPLING = 1e-6, 50, 50, 1e-3
+#: sweeps of the draws behind the errors of bounded sources, discarded and kept
+DRAW_BURN, DRAW_KEEP = 200, 2000
+
+
+def touching_labels(segmap: np.ndarray) -> np.ndarray:
+    """Labels whose segment has a pixel next to (sides or corners) another segment."""
+    s = np.asarray(segmap)
+    found = []
+    for a, c in ((s[1:], s[:-1]), (s[:, 1:], s[:, :-1]), (s[1:, 1:], s[:-1, :-1]), (s[1:, :-1], s[:-1, 1:])):
+        hit = (a != c) & (a > 0) & (c > 0)
+        found += [np.unique(a[hit]), np.unique(c[hit])]
+    return np.unique(np.concatenate(found))
+
+
+def bounded_rms(W: sp.csr_matrix, rhs: np.ndarray, y: np.ndarray, seed: int = 0) -> np.ndarray:
+    """RMS about ``y`` of the values the data allow under ``y >= 0``.
+
+    The data give a Gaussian with precision ``W`` and mean ``W^-1 rhs``; the bound cuts it.
+    It is sampled one source at a time (Gibbs), sources that do not couple together.
+
+    Args:
+        W: normal matrix with unit diagonal (fluxes in units of their error).
+        rhs: right-hand side of the shifted system.
+        y: fitted solution of the bounded system, the start of the draws.
+        seed: random seed.
+
+    Returns:
+        ``sqrt(mean((draw - y)^2))`` per source.
+    """
+    coupled = W.multiply(np.abs(W) > FIELD_COUPLING).tocsr()
+    color = np.full(y.size, -1)
+    for i in range(y.size):
+        used = set(color[coupled.indices[coupled.indptr[i] : coupled.indptr[i + 1]]])
+        color[i] = next(c for c in range(y.size) if c not in used)
+    groups = [(own, W[own], W.diagonal()[own]) for own in (np.flatnonzero(color == c) for c in range(color.max() + 1))]
+    rng = np.random.default_rng(seed)
+    draw, total = y.copy(), np.zeros(y.size)
+    for sweep in range(DRAW_BURN + DRAW_KEEP):
+        for own, rows, diag in groups:
+            sigma = 1.0 / np.sqrt(diag)
+            mean = draw[own] + (rhs[own] - rows @ draw) / diag
+            z = mean / sigma
+            step = z - ndtri(rng.random(own.size) * ndtr(z))  # normal, cut at zero
+            draw[own] = np.maximum(np.nan_to_num(step * sigma, posinf=0.0), 0.0)
+        if sweep >= DRAW_BURN:
+            total += (draw - y) ** 2
+    return np.sqrt(total / DRAW_KEEP)
 
 
 def _positive_diagonal_scale(matrix: sp.spmatrix) -> float:
@@ -228,7 +276,8 @@ class SceneFitter:
 
     @staticmethod
     def solve_field(
-        A: sp.spmatrix, b: np.ndarray, config: Optional[FitConfig] = None
+        A: sp.spmatrix, b: np.ndarray, config: Optional[FitConfig] = None,
+        touching: np.ndarray | None = None,
     ) -> SimpleNamespace:
         """Fluxes and errors of all sources of a field together.
 
@@ -242,7 +291,11 @@ class SceneFitter:
         Args:
             A: normal matrix of the field, without ridge.
             b: right-hand side.
-            config: fit configuration; reads ``reg_flux``, ``fit_method``, ``floor_sigma``.
+            config: fit configuration; reads ``reg_flux``, ``fit_method``, ``floor_sigma``,
+                ``floor_sigma_touching``.
+            touching: mask of the sources whose segment touches another. With
+                ``floor_sigma_touching`` set they are bounded at that, and their error
+                is the rms of the allowed fluxes about the fit (:func:`bounded_rms`).
 
         Returns:
             Fields ``flux``, ``err`` and ``at_bound`` (held at the bound).
@@ -254,7 +307,10 @@ class SceneFitter:
         W = (sp.diags(1.0 / d) @ A @ sp.diags(1.0 / d)).tocsr()  # fluxes in units of their error
         n = d.size
         k = float(cfg.floor_sigma) if method == "floor" else 0.0
-        rhs = b / d + k * (W @ np.ones(n))
+        own_bound = method == "floor" and touching is not None and cfg.floor_sigma_touching is not None
+        if own_bound:
+            k = np.where(touching, float(cfg.floor_sigma_touching), k)
+        rhs = b / d + W @ (k * np.ones(n))
         y, free = np.zeros(n), np.ones(n, dtype=bool)
         for _ in range(FIELD_ROUNDS):
             on = sp.diags(free.astype(float))
@@ -283,6 +339,8 @@ class SceneFitter:
             near = np.union1d(own, rows.indices[np.abs(rows.data) > FIELD_COUPLING])
             block = SceneFitter._flux_errors(W[near][:, near].toarray())
             err[own] = block[np.searchsorted(near, own)]
+        if own_bound and np.any(touching):
+            err = np.where(touching, bounded_rms(W, rhs, np.maximum(y, 0.0)), err)
         return SimpleNamespace(flux=x / d, err=err / d, at_bound=at_bound)
 
     @staticmethod

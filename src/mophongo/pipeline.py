@@ -2197,12 +2197,16 @@ class Pipeline:
         the first of the next, so fluxes solved scene by scene count that light twice. A
         saturated star has a scene of its own, and its neighbors would keep its light.
         """
-        from .scene_fitter import SceneFitter, build_normal
+        from .scene_fitter import SceneFitter, build_normal, touching_labels
 
         if weight is None:
             weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
         A, b, _ = build_normal(list(templates), self.images[ifilt], weight)
-        sol = SceneFitter.solve_field(A, b, config)
+        touching = None
+        if config.floor_sigma_touching is not None:
+            touching = np.isin([t.id for t in templates], touching_labels(self.segmap))
+            logger.info("field flux solve: %d of %d segments touch another", touching.sum(), touching.size)
+        sol = SceneFitter.solve_field(A, b, config, touching)
         for tmpl, flux, err, held in zip(templates, sol.flux, sol.err, sol.at_bound):
             tmpl.flux, tmpl.err, tmpl.at_bound = flux, err, bool(held)
         for scene in scenes:

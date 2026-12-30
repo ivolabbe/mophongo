@@ -6,6 +6,7 @@ from functools import lru_cache
 
 import logging
 import numpy as np
+from scipy.ndimage import shift as ndimage_shift
 from astropy.nddata import Cutout2D
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
@@ -2143,6 +2144,41 @@ class Templates:
             )
         self._templates = templates
         return templates
+
+    def set_point_sources(
+        self,
+        ids: Iterable[int],
+        positions: Iterable[Tuple[float, float]],
+        psf: np.ndarray,
+        *,
+        original_shape: tuple[int, int],
+        wcs: WCS | None = None,
+    ) -> None:
+        """The template of each id becomes ``psf`` centered at its (x, y); an id without one gets one.
+
+        For stars. A point source needs neither a segment nor a stamp of the detection
+        image, which holds nothing of a star that was taken off, and holds a moving star
+        where it was at another epoch. The stamps are added at the end of the list.
+
+        Args:
+            ids: Catalog ids.
+            positions: (x, y) of each on the detection grid, at the epoch of the fitted band.
+            psf: PSF of the detection band on that grid; normalized to unit sum here.
+            original_shape: Shape of the detection image.
+            wcs: Its WCS.
+        """
+        psf = np.asarray(psf, np.float32) / np.sum(psf)
+        ny, nx = psf.shape
+        parent = np.zeros(original_shape, np.float32)
+        made: dict[int, Template] = {}
+        for obj_id, (x, y) in zip(ids, positions, strict=True):
+            tmpl = Template(parent, (float(x), float(y)), psf.shape, wcs=wcs, label=int(obj_id), copy=True)
+            x0, y0 = tmpl._origin_original_true
+            moved = ndimage_shift(psf, (y - y0 - (ny - 1) / 2, x - x0 - (nx - 1) / 2), order=3, mode="constant")
+            tmpl.data = (moved / moved.sum()).astype(np.float32)
+            tmpl.is_star = True
+            made[int(obj_id)] = tmpl
+        self._templates = [t for t in self._templates if int(t.id) not in made] + list(made.values())
 
     def convolve_templates(
         self,

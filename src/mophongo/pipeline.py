@@ -7119,6 +7119,20 @@ class Pipeline:
                 idx, int((s > 1).sum()), s.size, float(np.nanmax(s, initial=1.0)), int(np.isnan(s).sum()),
             )
 
+    def _set_point_sources(self, catalog: Table, shape: tuple[int, int], wcs: WCS | None) -> None:
+        """Rows with ``point_source`` set are fitted with the PSF of the detection band (``psf.file_hi``)
+        at (x_point, y_point), else at (x, y): :meth:`Templates.set_point_sources`."""
+        at = catalog[np.asarray(catalog["point_source"], bool)]
+        if not len(at):
+            return
+        if self.prm_hi is None or len(self.prm_hi.psfs) != 1:
+            raise ValueError("catalog column point_source needs one PSF of the detection band for all positions (psf.file_hi)")
+        x, y = ("x_point", "y_point") if "x_point" in at.colnames else ("x", "y")
+        self.tmpls.set_point_sources(
+            [int(i) for i in at["id"]], list(zip(at[x], at[y])), self.prm_hi.psfs[0], original_shape=shape, wcs=wcs
+        )
+        logger.info("%d sources are fitted as point sources", len(at))
+
     def _fit_catalog(self, config: _FitConfig) -> Table:
         """Output-catalog skeleton :meth:`run` fits into: id/x/y + provenance."""
         catalog = self.catalog
@@ -7295,6 +7309,8 @@ class Pipeline:
             # prebuilt templates themselves (see the snapshot note above)
             self.templates_extracted = self.tmpls
             self.templates_extended = self.tmpls
+        if catalog is not None and "point_source" in catalog.colnames:
+            self._set_point_sources(catalog, images[0].shape, wcs[0] if wcs is not None else None)
         templates = self.tmpls.templates
         for t in templates:
             assert np.all(np.isfinite(t.data)), "Templates contain NaN values"

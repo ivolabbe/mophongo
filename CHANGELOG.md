@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fit.fit_stars_as_points` (off by default): stars are fitted with the PSF of the detection
+  band, of their own region where the PSF map has several. `fit.star_column` (`"flag_star"`) and
+  `fit.star_values` (`[1]`) say which rows are stars, for `astrom_exclude_stars` too;
+  `fit.star_position_columns` gives their place at the epoch of the band. The fit table marks the rows in
+  `point_source`.
 - `RunConfig.wht_lo_kind` (`"ivar"` default, or `"rms"`): read `wht_lo` as a
   1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`). MIRI mosaics are now
   weighted with their full noise maps, never the jwst resample WHT extension

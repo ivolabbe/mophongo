@@ -641,6 +641,10 @@ page.
 | `astrom_leverage_cap` | `float \| None` | `0.9` | Cap each anchor's leverage at this quantile of the scene's anchor information. Bounds how much one bright source can move the shift field; `None` leaves the weights alone. |
 | `astrom_robust` | `bool` | `True` | Weight each anchor by how well it agrees with the shift field its neighbours define, and by how well its own stamp fits once it is allowed to move ({mod}`mophongo.astrom_robust`). Set `False` to recover the unweighted fit. |
 | `astrom_exclude_stars` | `bool` | `False` | Exclude `is_star` templates from the shift fit. Off by default: unsaturated stars are the best anchors, and saturated ones already sit in singleton scenes. |
+| `star_column` | `str` | `"flag_star"` | Catalog column that says which rows are stars, for `astrom_exclude_stars` and `fit_stars_as_points`. |
+| `star_values` | `list` | `[1]` | Values of `star_column` that count as a star. |
+| `fit_stars_as_points` | `bool` | `False` | Fit those rows with the PSF of the detection band instead of their stamp of the detection image; see "Stars as point sources" in {doc}`templates`. A missing `star_column` is an error then. |
+| `star_position_columns` | `list \| None` | `None` | Two columns with the x, y of point sources on the detection grid at the epoch of the fitted band. `None`: `x_point`, `y_point` where the catalog has them, else `x`, `y`. |
 | `astrom_saturated_shift` | `bool` | `True` | Fit one rigid shift to each scene of saturated templates, every fragment an anchor. `False` solves those scenes flux-only with no anchors (`flag_astrom` `-1`): a saturated group is often a bright galaxy shredded into blended fragments, and in the Abell 2744 run4 fits its rigid shift often did not converge, running to 4-14 fit pixels. |
 | `astrom_model` | `str` | `"poly"` | Model for the separate (non-joint) astrometry step: `"poly"` or `"gp"`; any other value raises `ValueError`. The joint path ignores it and always uses the polynomial basis. |
 | `astrom_centroid` | `str` | `"centroid"` | Shift measurement for the separate step: `"centroid"` or `"correlation"`; any other value raises `ValueError`. |

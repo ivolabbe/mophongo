@@ -6,6 +6,7 @@ from functools import lru_cache
 
 import logging
 import numpy as np
+from scipy.ndimage import shift as ndimage_shift
 from astropy.nddata import Cutout2D
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
@@ -2143,6 +2144,50 @@ class Templates:
             )
         self._templates = templates
         return templates
+
+    def set_point_sources(
+        self,
+        ids: Iterable[int],
+        positions: Iterable[Tuple[float, float]],
+        psf: np.ndarray | list[np.ndarray],
+        *,
+        original_shape: tuple[int, int],
+        wcs: WCS | None = None,
+    ) -> None:
+        """The template of each id becomes ``psf`` centered at its (x, y); an id without one gets one.
+
+        For stars. A point source needs neither a segment nor a stamp of the detection
+        image, which holds nothing of a star that was taken off, and holds a moving star
+        where it was at another epoch. The stamps are added at the end of the list; one that
+        replaces a template keeps its deblending and saturation marks.
+
+        Args:
+            ids: Catalog ids.
+            positions: (x, y) of each on the detection grid, at the epoch of the fitted band.
+            psf: PSF of the detection band on that grid, one for all or one per id; normalized
+                to unit sum here.
+            original_shape: Shape of the detection image.
+            wcs: Its WCS.
+        """
+        ids = [int(i) for i in ids]
+        psfs = psf if isinstance(psf, list) else [psf] * len(ids)
+        parent = np.zeros(original_shape, np.float32)
+        before = {int(t.id): t for t in self._templates}
+        made: dict[int, Template] = {}
+        for obj_id, (x, y), stamp in zip(ids, positions, psfs, strict=True):
+            ny, nx = stamp.shape
+            tmpl = Template(parent, (float(x), float(y)), stamp.shape, wcs=wcs, label=obj_id, copy=True)
+            x0, y0 = tmpl._origin_original_true
+            moved = ndimage_shift(
+                np.asarray(stamp, np.float32), (y - y0 - (ny - 1) / 2, x - x0 - (nx - 1) / 2), order=3, mode="constant"
+            )
+            tmpl.data = (moved / moved.sum()).astype(np.float32)
+            tmpl.is_star = True
+            if (old := before.get(obj_id)) is not None:
+                for name in ("is_deblended", "deblend_parent_label", "deblend_nchildren", "is_saturated", "sat_group"):
+                    setattr(tmpl, name, getattr(old, name))
+            made[obj_id] = tmpl
+        self._templates = [t for t in self._templates if int(t.id) not in made] + list(made.values())
 
     def convolve_templates(
         self,

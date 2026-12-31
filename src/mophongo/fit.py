@@ -157,6 +157,10 @@ class FitConfig:
     # scenes it leaves a tenth of the NNLS bias at 1.0-1.3x the blank-sky
     # scatter (k = 2: a twentieth, up to 1.5x; STATUS.md 2026-12-05).
     floor_sigma: float = 1.5
+    # "floor" bound of a source whose segment touches another segment (0: its flux
+    # cannot be negative). None: ``floor_sigma`` for every source. Used by the
+    # field flux solve, whose errors then follow the bounds.
+    floor_sigma_touching: float | None = None
     # Flux-block ridge. None (default) = adaptive, 1e-6 x the median positive
     # diagonal of the normal matrix; 0.0 = genuinely unregularized; > 0 = that
     # explicit value. JSON configs write null for the adaptive default.
@@ -199,6 +203,19 @@ class FitConfig:
     # default: unsaturated stars are the best astrometric anchors, and
     # saturated ones are already isolated into their own scenes.
     astrom_exclude_stars: bool = False
+    # Which catalog rows are stars: ``star_column`` holds one of ``star_values``. Used by
+    # astrom_exclude_stars and by fit_stars_as_points.
+    star_column: str = "flag_star"
+    star_values: list[int] = field(default_factory=lambda: [1])
+    # Fit those rows with the PSF of the detection band instead of their own stamp of the
+    # detection image. Off by default: a star flag made from sizes also marks compact AGN and
+    # galaxies, and the PSF is the wrong template for a source that is resolved. No source is
+    # dropped; the fit table marks the rows in the column ``point_source``.
+    fit_stars_as_points: bool = False
+    # Columns with the x, y of point sources on the detection grid at the epoch of the fitted
+    # band (stars move). A row without a finite value uses x, y. None: x_point, y_point where
+    # the catalog has them, else x, y.
+    star_position_columns: list[str] | None = None
     # Fit one rigid shift to each saturated-template scene (the fragments of
     # one FLAG_SATURATED_TMPL group, every fragment an anchor). False solves
     # such a scene flux-only and reports "no shift fitted" (flag_astrom -1).
@@ -396,6 +413,14 @@ class FitConfig:
             )
         if not (np.isfinite(self.floor_sigma) and self.floor_sigma >= 0):
             raise ValueError(f"floor_sigma must be finite and >= 0, got {self.floor_sigma!r}")
+        k = self.floor_sigma_touching
+        if k is not None and not (np.isfinite(k) and k >= 0):
+            raise ValueError(f"floor_sigma_touching must be finite and >= 0, got {k!r}")
+        if not isinstance(self.star_values, (list, tuple)) or not len(self.star_values):
+            raise ValueError(f"star_values must be a list of values, e.g. [1], got {self.star_values!r}")
+        at = self.star_position_columns
+        if at is not None and (isinstance(at, str) or len(at) != 2):
+            raise ValueError(f"star_position_columns must name two columns, [x, y], got {at!r}")
         if str(self.astrom_model).lower() not in ("poly", "gp"):
             raise ValueError(
                 f"astrom_model must be 'poly' or 'gp', got {self.astrom_model!r}"

@@ -61,7 +61,8 @@ Beyond the Cutout2D geometry, a template records:
 - `deblend_parent_label` (`int | None`), `deblend_nchildren` (`int`):
   deblending provenance from the catalog ({doc}`catalog`).
 - `flag` (`int`): bitwise diagnostic flags (below).
-- `is_star` (`bool`): set by the pipeline from the catalog star flag.
+- `is_star` (`bool`): set by the pipeline from the catalog star flag
+  (`fit.star_column`, `fit.star_values`).
 - `flux`, `err`, `err_pred`, `wnorm` (`float`): fitted amplitude, solver
   error, predicted error, and weighted norm, filled in during fitting.
 - `ee_psf_lo` (`float`): encircled energy of the low-resolution PSF stamp at
@@ -228,6 +229,36 @@ segmap = detect_sources(img, threshold=5e-3, npixels=5).data
 tmpls = Templates()
 tmpls.extract_templates(img, segmap, [(50.0, 50.0), (62.0, 50.0)])
 print(len(tmpls), np.round([t.data.sum() for t in tmpls], 6))  # 2 [1. 1.]
+```
+
+#### Stars as point sources
+
+With `fit.fit_stars_as_points` the pipeline replaces the template of every star by
+the PSF of the detection band at its position
+({meth}`~mophongo.templates.Templates.set_point_sources`). That helps where the
+detection image holds no good stamp of the star: a saturated core, a star that was
+taken off the image, or one that moved between the epochs of the two images.
+
+```json
+"fit": {
+  "fit_stars_as_points": true,
+  "star_column": "flag_star",
+  "star_values": [1, 2],
+  "star_position_columns": ["x_point", "y_point"]
+}
+```
+
+- The PSF is that of the star's own region where the PSF map has several.
+- A star without a segment gets a template as well, also below `template_min_snr`.
+- A star outside the detection image keeps what it has; a warning gives the number.
+- The fit table marks the rows in the column `point_source`. No source is dropped.
+
+```{warning}
+A star flag that was made from sizes, such as `flag_star` of the aperpy catalogs, also
+marks compact AGN and galaxies. The PSF is right for a source that is unresolved, whatever
+it is, and wrong for one that is resolved: its flux then comes out too low, and its light
+goes to the residual and to its neighbors. Use a column that rests on proper motions or on
+an SED fit where there is one, and do not read `point_source` as "is a star".
 ```
 
 #### Templates from precomputed models

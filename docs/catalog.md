@@ -294,6 +294,14 @@ Optional columns the pipeline consumes when present:
 : Rows that are fitted with the PSF of the detection band, whatever the settings
   are. `x_point`, `y_point` give their position at the epoch of the fitted band.
 
+`flux_positive` : `bool`
+: Rows that get the lower bound of `fit.floor_sigma_touching` (0: no negative
+  flux) although their segment touches no other, for example sources closer to
+  another one than the PSF width of the fitted band. Segments that touch keep the
+  bound without it. While that setting is `None` the column has no effect, and a
+  warning says so. Fill masked values before you write the catalog: astropy stores a
+  masked yes/no value as yes in FITS. The same holds for `point_source`.
+
 `is_deblended`, `deblend_parent_label`, `deblend_nchildren`
 : Deblend provenance, copied onto the templates and carried into the output
   catalog; the parent/children columns are read only when `is_deblended` is

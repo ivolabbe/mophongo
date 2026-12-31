@@ -827,9 +827,10 @@ Astrometry:
   `is_star` from the shift fit. Off by default: unsaturated stars are good
   astrometric anchors, and saturated ones are already isolated into their
   own scenes.
-- `star_column` (*str*, default `"flag_star"`) and `star_values` (*list*, default
-  `[1]`): the catalog rows that are stars, for `astrom_exclude_stars` and
-  `fit_stars_as_points`.
+- `star_column` (*str*, default `"flag_star"`): the catalog column that says which
+  rows are stars, for `astrom_exclude_stars` and `fit_stars_as_points`.
+- `star_values` (*list*, default `[1]`): the values of that column that count as
+  a star.
 - `fit_stars_as_points` (*bool*, default `False`): fit those rows with the PSF of
   the detection band instead of their stamp of the detection image. A star flag
   made from sizes also marks compact AGN and galaxies: read "Stars as point

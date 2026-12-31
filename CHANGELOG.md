@@ -8,7 +8,7 @@
   `fit.star_position_columns` gives their place at the epoch of the band. The fit table marks the rows in
   `point_source`.
 - `fit.fit_sky` is faster: the flux matrix is factored once, not in each pass over the blocks. In an IRAC tile of
-  42,165 sources the step takes 1.5 min instead of 80. The levels are the same to 1e-6, the fluxes to 1e-4 of their
+  42,165 sources the step takes 1.5 min instead of 80. The levels are the same to 2e-6, the fluxes to 2e-4 of their
   errors.
 - `RunConfig.wht_lo_kind` (`"ivar"` default, or `"rms"`): read `wht_lo` as a
   1-sigma noise map, 1/rms**2 (`pipeline.ivar_from_rms`). MIRI mosaics are now

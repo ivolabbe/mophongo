@@ -19,6 +19,12 @@ BRANCH=${BRANCH:-main}
 [ -d "$CFGDIR/mophongo/.git" ] || {
     echo "no checkout at $CFGDIR/mophongo; run setup first" >&2; exit 1; }
 git -C "$CFGDIR/mophongo" fetch -q origin "$BRANCH"
+# The venv stays as it is, so code that needs other packages may not come in here.
+if ! git -C "$CFGDIR/mophongo" diff --quiet HEAD "origin/$BRANCH" -- pyproject.toml; then
+    echo "STOP: pyproject.toml of origin/$BRANCH differs from the checkout's. The checkout was not moved." >&2
+    echo "Run 'submit.py setup' when no job of this run is running or queued: it installs the packages." >&2
+    exit 1
+fi
 git -C "$CFGDIR/mophongo" checkout -q "$BRANCH"
 git -C "$CFGDIR/mophongo" reset -q --hard "origin/$BRANCH"
 # The commit IS the version; nothing to promote from a separate upload.

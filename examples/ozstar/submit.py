@@ -643,7 +643,12 @@ def run(names: list[str], after: str | None = None, cores: int = DEFAULT_CORES,
 
 
 def sync_src(branch: str = "main") -> None:
-    """Pull the run tree's mophongo clone to the head of ``branch``."""
+    """Pull the run tree's mophongo clone to the head of ``branch``.
+
+    Stops when ``pyproject.toml`` changed (see ``sync_src.sh``). The script goes
+    up first: the copy in ``bin/`` is as old as the last ``push``.
+    """
+    upload([HERE / "jobs" / "sync_src.sh"], ozroot.bin_dir())
     script = f"{ozroot.bin_dir()}/sync_src.sh"
     code = ssh_stream(f"{job_env({'BRANCH': branch})} bash {shlex.quote(script)}")
     if code != 0:

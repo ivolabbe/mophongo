@@ -8,7 +8,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 from scipy.sparse.linalg import cg, spsolve, splu
-from scipy.special import ndtr, ndtri
+from scipy.special import log_ndtr, ndtri_exp
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
@@ -66,8 +66,9 @@ def bounded_err(W: sp.csr_matrix, rhs: np.ndarray, y: np.ndarray, seed: int = 0)
             sigma = 1.0 / np.sqrt(diag)
             mean = draw[own] + (rhs[own] - rows @ draw) / diag
             z = mean / sigma
-            step = z - ndtri(rng.random(own.size) * ndtr(z))  # normal, cut at zero
-            draw[own] = np.maximum(np.nan_to_num(step * sigma, posinf=0.0), 0.0)
+            # normal, cut at zero; in logarithms, as ndtr(z) is 0 below z = -38
+            step = z - ndtri_exp(np.log1p(-rng.random(own.size)) + log_ndtr(z))
+            draw[own] = np.maximum(step * sigma, 0.0)
         if sweep >= DRAW_BURN and sweep % DRAW_THIN == 0:
             kept.append(draw.astype(np.float32))
     low, high = np.percentile(kept, [16, 84], axis=0)

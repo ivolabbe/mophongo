@@ -9,10 +9,11 @@ import pytest
 import scipy.sparse as sp
 from astropy.io import fits
 from astropy.table import MaskedColumn, Table
+from scipy.stats import truncnorm
 
 from mophongo import pipeline
 from mophongo.fit import FitConfig
-from mophongo.scene_fitter import SceneFitter, touching_labels
+from mophongo.scene_fitter import SceneFitter, bounded_err, touching_labels
 from test_image_psf import _gauss, _mock
 
 
@@ -40,6 +41,14 @@ def test_touching_pair_stays_positive_and_error_follows(truth: tuple[float, floa
     x = x[(x > 0).all(axis=1)]
     low, high = np.percentile(x, [16, 84], axis=0)
     assert np.allclose(cut.err[:2], (high - low) / 2, rtol=0.2)  # sampling noise 7%
+
+
+@pytest.mark.parametrize("z", [2.0, -10.0, -39.0, -1000.0])
+def test_error_far_below_the_bound_is_not_zero(z: float) -> None:
+    """One source alone, its unbounded flux ``z`` errors from the bound: half the 16 to 84% range of the cut Gaussian."""
+    err = bounded_err(sp.csr_matrix([[1.0]]), np.array([z]), np.array([max(z, 0.0)]))
+    low, high = truncnorm.ppf([0.16, 0.84], -z, np.inf)
+    assert np.isclose(err[0], (high - low) / 2, rtol=0.25)  # sampling noise 6%
 
 
 def test_draws_take_the_real_noise() -> None:

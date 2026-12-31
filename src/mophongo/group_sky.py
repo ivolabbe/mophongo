@@ -140,6 +140,10 @@ def solve_levels(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Solve the sky levels with all fluxes free and unconstrained.
 
+    Between the passes only the blocks used for the levels change, not ``ata``. So ``ata`` is
+    factored once, and each pass solves the small dense system of the levels that is left when
+    the fluxes are eliminated (its Schur complement).
+
     Args:
         ata, atb: normal matrix and right-hand side of the fluxes, all scenes together.
         tw: weighted template sums, templates x blocks (:func:`template_block_sums`).
@@ -154,6 +158,8 @@ def solve_levels(
         left), its error (NaN there), and the 2-D mask of the blocks used.
     """
     a = (ata + ridge * sp.eye(ata.shape[0])).tocsc()
+    # symmetric and positive definite: an order made for its pattern, pivots on the diagonal
+    lu = splu(a, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
     flat, d_, w_ = group.ravel(), dw.ravel(), w.ravel()
     allowed = flat >= 0
     used, level = allowed.copy(), np.zeros(n_group)
@@ -163,13 +169,13 @@ def solve_levels(
         held = np.where(allowed & ~used, level[np.maximum(flat, 0)], 0.0)
         k = np.flatnonzero(used)
         g = sp.csc_matrix((np.ones(k.size), (k, flat[k])), shape=(flat.size, n_group))
-        c, dd = (tw @ g).tocsc(), g.T @ w_
+        c, dd = (tw @ g).toarray(), g.T @ w_
         some = dd > 0
-        m = sp.bmat([[a, c], [c.T, sp.diags(np.where(some, dd, 1.0))]], format="csc")
-        lu = splu(m)
-        x = lu.solve(np.r_[atb - tw @ held, g.T @ d_])
-        flux, new = x[: atb.size], np.where(some, x[atb.size:], np.nan)
-        new = np.where(some, new, np.nanmedian(new) if some.any() else 0.0)
+        from_c, from_b = lu.solve(c), lu.solve(atb - tw @ held)
+        schur = np.diag(np.where(some, dd, 1.0)) - c.T @ from_c
+        new = np.linalg.solve(schur, g.T @ d_ - c.T @ from_b)
+        flux = from_b - from_c @ new
+        new = np.where(some, new, np.median(new[some]) if some.any() else 0.0)
         resid = (d_ - np.where(allowed, new[np.maximum(flat, 0)], 0.0) * w_ - tw.T @ flux).reshape(w.shape)
         resid[~allowed.reshape(w.shape)] = 0.0
         ww = np.where(allowed, w_, 0.0).reshape(w.shape)
@@ -186,11 +192,7 @@ def solve_levels(
         used = keep
     logger.debug("sky levels: %d iteration(s), %d block(s) changed in the last", n_iter, changed)
     # formal error, fluxes marginalized: the diagonal of the inverse at the levels
-    err = np.full(n_group, np.nan)
-    for i in np.flatnonzero(some):
-        e = np.zeros(m.shape[0])
-        e[atb.size + i] = 1.0
-        err[i] = np.sqrt(max(lu.solve(e)[atb.size + i], 0.0))
+    err = np.where(some, np.sqrt(np.maximum(np.diag(np.linalg.inv(schur)), 0.0)), np.nan)
     return level, err, used.reshape(w.shape)
 
 

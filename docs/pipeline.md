@@ -769,6 +769,9 @@ Solver:
 - `floor_sigma` (*float*, default `1.5`): lower bound of `"floor"`, in units
   of each flux's covariance-free error `err_pred`; ignored by the other
   methods.
+- `floor_sigma_touching` (*float or None*, default `None`): lower bound of
+  `"floor"` for sources whose segment touches another one, in the same units
+  (0: no negative flux). `None`: `floor_sigma` for every source.
 - `reg_flux` (*float | None*, default `None`): ridge added to the flux block
   diagonal: `None` is adaptive (`1e-6` times the median positive diagonal of
   the normal matrix), `0.0` none at all, a positive value that value.
@@ -824,6 +827,16 @@ Astrometry:
   `is_star` from the shift fit. Off by default: unsaturated stars are good
   astrometric anchors, and saturated ones are already isolated into their
   own scenes.
+- `star_column` (*str*, default `"flag_star"`) and `star_values` (*list*, default
+  `[1]`): the catalog rows that are stars, for `astrom_exclude_stars` and
+  `fit_stars_as_points`.
+- `fit_stars_as_points` (*bool*, default `False`): fit those rows with the PSF of
+  the detection band instead of their stamp of the detection image. A star flag
+  made from sizes also marks compact AGN and galaxies: read "Stars as point
+  sources" in {doc}`templates` first. A missing `star_column` is an error.
+- `star_position_columns` (*list or None*, default `None`): two columns with the
+  x, y of point sources at the epoch of the fitted band. `None`: `x_point`,
+  `y_point` where the catalog has them, else `x`, `y`.
 - `astrom_saturated_shift` (*bool*, default `True`): fit one rigid shift
   to each scene of saturated templates, every fragment an anchor. `False`
   solves those scenes flux-only with no anchors (`flag_astrom` `-1`): a

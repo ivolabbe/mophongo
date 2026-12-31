@@ -7119,19 +7119,83 @@ class Pipeline:
                 idx, int((s > 1).sum()), s.size, float(np.nanmax(s, initial=1.0)), int(np.isnan(s).sum()),
             )
 
-    def _set_point_sources(self, catalog: Table, shape: tuple[int, int], wcs: WCS | None) -> None:
-        """Rows with ``point_source`` set are fitted with the PSF of the detection band (``psf.file_hi``)
-        at (x_point, y_point), else at (x, y): :meth:`Templates.set_point_sources`."""
-        at = catalog[np.asarray(catalog["point_source"], bool)]
-        if not len(at):
+    def _star_rows(self, config: _FitConfig) -> np.ndarray:
+        """Mask of the catalog rows whose ``config.star_column`` holds one of ``config.star_values``.
+
+        Raises:
+            ValueError: ``fit_stars_as_points`` is on and the catalog has no such column.
+        """
+        catalog = self.catalog
+        if catalog is None or config.star_column not in catalog.colnames:
+            if config.fit_stars_as_points:
+                raise ValueError(
+                    f"fit_stars_as_points needs the catalog column {config.star_column!r} "
+                    "(fit.star_column), which the catalog does not have"
+                )
+            return np.zeros(0 if catalog is None else len(catalog), dtype=bool)
+        flag = np.ma.asarray(catalog[config.star_column])
+        return np.isin(flag.data, list(config.star_values)) & ~np.ma.getmaskarray(flag)
+
+    def _point_sources(self, config: _FitConfig) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Ids and x, y (detection grid) of the rows that are fitted with the PSF of the detection band.
+
+        These are the stars (:meth:`_star_rows`) with ``config.fit_stars_as_points``, and
+        always the rows whose catalog column ``point_source`` is set. A row whose position is
+        not on the detection image keeps the template it has.
+        """
+        catalog = self.catalog
+        rows = self._star_rows(config) if config.fit_stars_as_points else np.zeros(len(catalog or ()), bool)
+        if catalog is not None and "point_source" in catalog.colnames:
+            rows = rows | np.asarray(np.ma.filled(np.ma.asarray(catalog["point_source"]), False), bool)
+        if not rows.any():
+            return np.zeros(0, int), np.zeros(0), np.zeros(0)
+        names = config.star_position_columns
+        if names is None:
+            names = ["x_point", "y_point"] if "x_point" in catalog.colnames else ["x", "y"]
+        missing = [c for c in names if c not in catalog.colnames]
+        if missing:
+            raise ValueError(f"position columns of point sources not in the catalog: {missing}")
+        at = catalog[rows]
+        x, y, x0, y0 = (np.ma.filled(np.ma.asarray(at[c], float), np.nan) for c in (*names, "x", "y"))
+        given = np.isfinite(x) & np.isfinite(y)
+        x, y = np.where(given, x, x0), np.where(given, y, y0)
+        ny, nx = self.images[0].shape
+        inside = (x > -0.5) & (x < nx - 0.5) & (y > -0.5) & (y < ny - 0.5)
+        if not inside.all():
+            logger.warning("%d point sources are not on the detection image and keep the template they have",
+                           int((~inside).sum()))
+        return np.asarray(at["id"], int)[inside], x[inside], y[inside]
+
+    def _point_source_psfs(self, x: np.ndarray, y: np.ndarray) -> list[np.ndarray]:
+        """PSF of the detection band at each position: ``psfs[0]``, of its region where it is a map."""
+        psf = self.psfs[0] if self.psfs is not None and len(self.psfs) else None
+        if psf is None:
+            psf = getattr(self, "prm_hi", None)
+        if psf is None:
+            raise ValueError("point sources need the PSF of the detection band (psfs[0])")
+        if not isinstance(psf, PSFRegionMap):
+            return [np.asarray(psf)] * len(x)
+        if len(psf.psfs) == 1:
+            return [np.asarray(psf.psfs[0])] * len(x)
+        if self.wcs is None or self.wcs[0] is None:
+            raise ValueError("a PSF map with several regions needs the WCS of the detection image for point sources")
+        ra, dec = self.wcs[0].all_pix2world(x, y, 0)
+        return [np.asarray(psf.get_psf(float(r), float(d))) for r, d in zip(ra, dec)]
+
+    def _set_point_sources(self, cat: Table, config: _FitConfig) -> None:
+        """Give the point sources their PSF template and mark their rows in ``cat["point_source"]``."""
+        ids, x, y = self._point_sources(config)
+        if not len(ids):
+            if config.fit_stars_as_points:
+                logger.info("no source is fitted as a point source: %s has none of %s",
+                            config.star_column, list(config.star_values))
             return
-        if self.prm_hi is None or len(self.prm_hi.psfs) != 1:
-            raise ValueError("catalog column point_source needs one PSF of the detection band for all positions (psf.file_hi)")
-        x, y = ("x_point", "y_point") if "x_point" in at.colnames else ("x", "y")
         self.tmpls.set_point_sources(
-            [int(i) for i in at["id"]], list(zip(at[x], at[y])), self.prm_hi.psfs[0], original_shape=shape, wcs=wcs
+            ids, list(zip(x, y)), self._point_source_psfs(x, y),
+            original_shape=self.images[0].shape, wcs=self.wcs[0] if self.wcs is not None else None,
         )
-        logger.info("%d sources are fitted as point sources", len(at))
+        cat["point_source"] = np.isin(np.asarray(cat["id"], int), ids)
+        logger.info("%d sources are fitted as point sources (column point_source of the fit table)", len(ids))
 
     def _fit_catalog(self, config: _FitConfig) -> Table:
         """Output-catalog skeleton :meth:`run` fits into: id/x/y + provenance."""
@@ -7309,14 +7373,13 @@ class Pipeline:
             # prebuilt templates themselves (see the snapshot note above)
             self.templates_extracted = self.tmpls
             self.templates_extended = self.tmpls
-        if catalog is not None and "point_source" in catalog.colnames:
-            self._set_point_sources(catalog, images[0].shape, wcs[0] if wcs is not None else None)
+        self._set_point_sources(cat, config)
         templates = self.tmpls.templates
         for t in templates:
             assert np.all(np.isfinite(t.data)), "Templates contain NaN values"
 
-        if catalog is not None and "flag_star" in catalog.colnames:
-            star_ids = set(int(r["id"]) for r in catalog if r["flag_star"] == 1)
+        if catalog is not None and config.star_column in catalog.colnames:
+            star_ids = set(np.asarray(catalog["id"], int)[self._star_rows(config)].tolist())
             for t in templates:
                 if int(t.id) in star_ids:
                     t.is_star = True
@@ -7529,6 +7592,7 @@ class Pipeline:
         if getattr(self, "run_config", None) is not None:
             if self.images is None:
                 self.load_data(kernels=False)
+            self._star_rows(config or self.config)  # a missing column stops here, before the maps are built
             if self._fit_kernel is not None and self.kernels[-1] is self._fit_kernel:
                 # load_data() or load_fit() came first and read the maps of the finished fit as
                 # they are; a new fit reads them again below, with the checks
@@ -8041,6 +8105,13 @@ class Pipeline:
             dilate_segmap=int(self.config.template_dilate_segmap),
             **self._extend_scheme_kwargs(extend_mode, self.config),
         )
+        ids, x, y = self._point_sources(self.config)
+        i = np.flatnonzero(ids == int(source_id))
+        if len(i):
+            rebuilt.set_point_sources(
+                ids[i], list(zip(x[i], y[i])), self._point_source_psfs(x[i], y[i]),
+                original_shape=self.images[0].shape, wcs=self.wcs[0] if self.wcs is not None else None,
+            )
         if not rebuilt.templates:
             raise KeyError(f"could not re-extract source id {source_id} for diagnostics")
 
@@ -8069,7 +8140,8 @@ class Pipeline:
         work._templates = [tmpl]
         # 'wren'/'classic' already built their composite in extract_templates
         # above, so only the post-pass modes do anything here.
-        self._apply_extension_pass(work, extend_mode, self.config)
+        if not len(i):  # a point source has its PSF already
+            self._apply_extension_pass(work, extend_mode, self.config)
         tmpl_ext = work.templates[0]
         after = self._snapshot_template(tmpl_ext)
 

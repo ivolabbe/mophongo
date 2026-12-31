@@ -286,7 +286,13 @@ Optional columns the pipeline consumes when present:
 
 `flag_star` : `int`
 : Rows with `flag_star == 1` mark their templates `is_star` (see the star
-  selection above).
+  selection above). `fit.star_column` and `fit.star_values` name another column
+  and other values. With `fit.fit_stars_as_points` these rows are fitted with
+  the PSF of the detection band ({doc}`templates`, "Stars as point sources").
+
+`point_source` : `bool`
+: Rows that are fitted with the PSF of the detection band, whatever the settings
+  are. `x_point`, `y_point` give their position at the epoch of the fitted band.
 
 `is_deblended`, `deblend_parent_label`, `deblend_nchildren`
 : Deblend provenance, copied onto the templates and carried into the output

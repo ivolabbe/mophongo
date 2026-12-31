@@ -158,7 +158,8 @@ class FitConfig:
     # scatter (k = 2: a twentieth, up to 1.5x; STATUS.md 2026-12-05).
     floor_sigma: float = 1.5
     # "floor" bound of a source whose segment touches another segment (0: its flux
-    # cannot be negative). None: ``floor_sigma`` for every source. Used by the
+    # cannot be negative), and of the rows set in the catalog column
+    # ``flux_positive``. None: ``floor_sigma`` for every source. Used by the
     # field flux solve, whose errors then follow the bounds.
     floor_sigma_touching: float | None = None
     # Flux-block ridge. None (default) = adaptive, 1e-6 x the median positive

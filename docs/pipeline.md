@@ -771,7 +771,8 @@ Solver:
   methods.
 - `floor_sigma_touching` (*float or None*, default `None`): lower bound of
   `"floor"` for sources whose segment touches another one, in the same units
-  (0: no negative flux). `None`: `floor_sigma` for every source.
+  (0: no negative flux). The rows set in the catalog column `flux_positive` get
+  the same bound ({doc}`catalog`). `None`: `floor_sigma` for every source.
 - `reg_flux` (*float | None*, default `None`): ridge added to the flux block
   diagonal: `None` is adaptive (`1e-6` times the median positive diagonal of
   the normal matrix), `0.0` none at all, a positive value that value.

@@ -2202,10 +2202,18 @@ class Pipeline:
         if weight is None:
             weight = np.ones(self.images[ifilt].shape, dtype=np.float32)
         A, b, _ = build_normal(list(templates), self.images[ifilt], weight)
-        touching = None
+        touching, positive = None, self._marked_rows("flux_positive")
         if config.floor_sigma_touching is not None:
-            touching = np.isin([t.id for t in templates], touching_labels(self.segmap))
+            ids = [t.id for t in templates]
+            touching = np.isin(ids, touching_labels(self.segmap))
             logger.info("field flux solve: %d of %d segments touch another", touching.sum(), touching.size)
+            if positive is not None:
+                named = np.isin(ids, np.asarray(self.catalog["id"], int)[positive])
+                logger.info("field flux solve: %d more sources have the same bound (catalog column flux_positive)",
+                            (named & ~touching).sum())
+                touching |= named
+        elif positive is not None and positive.any():
+            logger.warning("the catalog column flux_positive has no effect: fit.floor_sigma_touching is not set")
         sol = SceneFitter.solve_field(A, b, config, touching, getattr(self, "weight_noise", 1.0))
         for tmpl, flux, err, held in zip(templates, sol.flux, sol.err, sol.at_bound):
             tmpl.flux, tmpl.err, tmpl.at_bound = flux, err, bool(held)
@@ -7136,6 +7144,12 @@ class Pipeline:
         flag = np.ma.asarray(catalog[config.star_column])
         return np.isin(flag.data, list(config.star_values)) & ~np.ma.getmaskarray(flag)
 
+    def _marked_rows(self, column: str) -> np.ndarray | None:
+        """Mask of the catalog rows set in a yes/no column (a masked value is no); None without the column."""
+        if self.catalog is None or column not in self.catalog.colnames:
+            return None
+        return np.asarray(np.ma.filled(np.ma.asarray(self.catalog[column]), False), bool)
+
     def _point_sources(self, config: _FitConfig) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Ids and x, y (detection grid) of the rows that are fitted with the PSF of the detection band.
 
@@ -7145,8 +7159,9 @@ class Pipeline:
         """
         catalog = self.catalog
         rows = self._star_rows(config) if config.fit_stars_as_points else np.zeros(len(catalog or ()), bool)
-        if catalog is not None and "point_source" in catalog.colnames:
-            rows = rows | np.asarray(np.ma.filled(np.ma.asarray(catalog["point_source"]), False), bool)
+        marked = self._marked_rows("point_source")
+        if marked is not None:
+            rows = rows | marked
         if not rows.any():
             return np.zeros(0, int), np.zeros(0), np.zeros(0)
         names = config.star_position_columns

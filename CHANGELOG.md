@@ -7,6 +7,8 @@
   `fit.star_values` (`[1]`) say which rows are stars, for `astrom_exclude_stars` too;
   `fit.star_position_columns` gives their place at the epoch of the band. The fit table marks the rows in
   `point_source`.
+- Catalog column `flux_positive` (optional): these sources get the lower bound of `fit.floor_sigma_touching` as well,
+  although their segments touch no other. For pairs closer than the PSF width of the fitted band.
 - `fit.fit_sky` is faster: the flux matrix is factored once, not in each pass over the blocks. In an IRAC tile of
   42,165 sources the step takes 1.5 min instead of 80. The levels are the same to 2e-6, the fluxes to 2e-4 of their
   errors.

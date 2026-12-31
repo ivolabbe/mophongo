@@ -184,6 +184,36 @@ def test_sky_map_subtraction_and_restore(tmp_path: Path) -> None:
     np.testing.assert_array_equal(again, sub)
 
 
+def test_levels_equal_the_full_solve_with_one_factorization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Levels and errors are those of fluxes and levels solved as one system; the flux matrix is factored once."""
+    hi, _, cat, _, seg = _field()
+    ts = list(Templates.from_image(hi, seg, list(zip(cat["x"], cat["y"]))))
+    lo = hi + SKY + np.random.default_rng(1).normal(0, NOISE, SHAPE)
+    lo[80:130, 80:130] += 0.1  # light without a template: its blocks are left out
+    w, block = np.full(SHAPE, NOISE**-2), 16
+    ata, atb, _ = build_normal(ts, lo, w)
+    tw = group_sky.template_block_sums(ts, w, block)
+    ww, dw = group_sky._block_sums(w, block), group_sky._block_sums(w, block, lo)
+    group = np.repeat([[0] * 12 + [1] * 13], 25, axis=0)
+    group[:, 0] = 2  # a third level, on blocks that may not be used below
+    allowed = np.where(group == 2, -1, group)
+    solve, sizes = group_sky.splu, []
+    monkeypatch.setattr(group_sky, "splu", lambda m, **kw: sizes.append(m.shape[0]) or solve(m, **kw))
+    monkeypatch.setattr(group_sky, "MAX_CHANGED", -1.0)  # all MAX_ITER passes: the levels have settled
+    level, err, used = group_sky.solve_levels(ata, atb, tw, dw, ww, allowed, 3, ridge=1e-6)
+    assert sizes == [len(ts)]
+    assert 0 < np.count_nonzero(~used & (allowed >= 0)) < 0.5 * used.size
+    assert np.isnan(err[2]) and level[2] == np.median(level[:2])  # no block: the median, no error
+    # reference: one dense system, blocks left out held at the level found
+    held = np.where((allowed >= 0) & ~used, level[np.maximum(allowed, 0)], 0.0).ravel()
+    pick = np.stack([(used & (allowed == i)).ravel() for i in (0, 1)], axis=1).astype(float)
+    c = tw @ pick
+    full = np.block([[ata.toarray() + 1e-6 * np.eye(len(ts)), c], [c.T, np.diag(pick.T @ ww.ravel())]])
+    x = np.linalg.solve(full, np.r_[atb - tw @ held, pick.T @ dw.ravel()])
+    np.testing.assert_allclose(level[:2], x[-2:], rtol=1e-6)
+    np.testing.assert_allclose(err[:2], np.sqrt(np.diag(np.linalg.inv(full))[-2:]), rtol=1e-6)
+
+
 def test_off_in_the_python_api() -> None:
     """A bare FitConfig, on images the caller prepared, fits no sky."""
     assert FitConfig().fit_sky is False

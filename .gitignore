@@ -104,3 +104,12 @@ legacy/subphot/example_output/
 # Sphinx build output
 docs/_build/
 docs/api/
+
+# Injection test on a UDS noise mock (F444W template, F770W/F1500W fits):
+# the stage scripts and README. Run output lives outside the repo
+# (~/data/mophongo/injection_uds/vN).
+!examples/injection_uds/
+examples/injection_uds/*
+!examples/injection_uds/*.py
+!examples/injection_uds/*.md
+!examples/injection_uds/*.sh

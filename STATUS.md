@@ -19,12 +19,25 @@ This file records completed implementations, validation runs, and the current wo
     onecat's per-exposure-region noise. A2744: OzStar `/fred/oz030/ilabbe/mophongo_uncover/templates/lw3_v1/`
     (README there), job 23710167. A mophongo stack function written first was removed again (one
     implementation); the EGS stack job for it was cancelled.
-  * 2026-12-17: `make_uncover_configs.py` writes `fit.template_min_snr = 5` into the standard configs and 0 into
-    the bCG fits (`TEMPLATE_MIN_SNR`, `--template-min-snr`); the tracked `examples/uncovered/a2744_*.json` carry
-    it. Test: `test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece` (fails before, passes after).
-    Suite 882 passed, 1 skipped.
+  * 2026-12-17: `make_uncover_configs.py --template-image {lw3,f444w}` (default `lw3`): the LW3 pair staged in
+    the NIRCam directory as `sci_hi`/`wht_hi` with `fit.template_min_snr = 5` (Ivo: "the cut needs to go in the
+    LW3 template"); `f444w` is run1-run5's template with no cut; bCG fits 0; `--template-min-snr` overrides.
+    The laptop's v0.2 staging has no LW3, so `run_bcgsub.sh` and the tracked `examples/uncovered/a2744_*.json`
+    stay on F444W with `template_min_snr` 0 (`--template-image f444w` reproduces them). Test:
+    `test_uncover_configs_put_the_snr_cut_on_the_lw3_template` (fails before, passes after). Suite 886 passed.
+  * 2026-12-18, trial lw3_v1 (OzStar job 24058436, A2744 F770W 2' patch, README and `results/` there): LW3 gives
+    no est3 gain at F770W (errors MIRI-noise limited, ratio 1.002; fluxes agree, NMAD z 0.06-0.08) and fits bright
+    cores worse (its PSF matching ran over saturated F277W cores); the cut leaves the kept fluxes unchanged, and the
+    33 sources it drops with F770W S/N > 5 are streak or neighbour light. `make_uncover_configs.py` default is now
+    `--template-image f444w` with `template_min_snr` 3 (Ivo: "for now assume default template_min_snr = 3 and
+    psf_wings_snrlo = 5"); LW3 keeps 5; `FitConfig` default stays 0 (3 there breaks runs without a weight map: 8
+    tests). Tracked `examples/uncovered/a2744_*.json` regenerated. Suite 886 passed.
+  * lw3_v1 QA (`qa/`, `onecat/noise_qa/`): on blank sky the stack's S/N has width 1.18 (median over 128 px
+    tiles, rms 17.8%, statistical 6.4%) where the bands are at 1.0, so the stack's weight map underestimates
+    its noise at the 4 px kernel scale, unevenly across regions. mophongo's 8 x 8 block-sum calibration of the
+    detection ivar rescales it globally, so the S/N >= 5 cut may vary by roughly +-20% across the field.
   * Not yet: an A2744 trial comparing the F444W template against the LW3 image, no cut against S/N >= 5; the
-    cut in `make_minerva_configs.py`, and the LW3 image as `sci_hi`/`wht_hi`; MINERVA after UNCOVER.
+    LW3 image and the cut in `make_minerva_configs.py`; MINERVA after UNCOVER.
 - [x] Lo-res PSFs drizzled onto the detection grid (branch
   `fix/lo-psf-detection-grid`, 2026-12-13). `DrizzlePSF(grid_image=...)` puts
   stamps on another mosaic's grid; the pipeline passes `sci_hi` for the lo-res

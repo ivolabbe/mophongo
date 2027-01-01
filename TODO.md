@@ -9,9 +9,13 @@ This file tracks future desired features, checks, and investigations.
     of sources dropped, the run time.
   - Saturation repair on a stack: cores count as empty only where all three bands are saturated; check the
     repaired stars in the trial.
-  - Config generators: `template_min_snr: 5` is in `make_uncover_configs.py` (2026-12-17; bCG fits 0,
-    `--template-min-snr 0` for a no-cut variant); still to do: the cut in `make_minerva_configs.py`, and the LW3
-    image as `sci_hi`/`wht_hi` in both (`ozify` stages inputs from arc by basename, and the image is not on arc).
+  - Done 2026-12-18 (trial lw3_v1, `STATUS.md`): UNCOVER on the F444W template with `template_min_snr` 3.
+  - Injection test of `psf_wings_snrlo` and `template_min_snr` (Sersic r_e 0-0.5", n 1 and 4, F770W/F444W blue to
+    very red; snrlo 0/5/10/15/25, cut 3/5): proposed 2026-12-18, not run.
+  - Config generators: `make_uncover_configs.py` `--template-image` (default f444w, cut 3); still to do: `make_minerva_configs.py` (`ozify` stages inputs from arc by basename,
+    and the image is not on arc).
+  - The lw3_v1 stack's weight map underestimates its kernel-scale noise by 18% (median, up to ~1.5x in some
+    regions; `STATUS.md`): check `snr_tmpl` against empty-aperture S/N on LW3 before trusting the cut's edge.
   - MINERVA fields after UNCOVER (PSF-matched mosaics in `/fred/oz030/data/minerva/`).
   - Later (Ivo): a deeper PSF-matched NIRCam stack as the template image, beyond the LW bands.
   - `snr_tmpl` uses the undilated segment; with `template_dilate_segmap` the template is larger than the region

@@ -9,8 +9,15 @@ reaches these configs the next time they are generated.
 
 What is specific to this field:
 
-* the template image is the bCG- and ICL-subtracted F444W mosaic of the
-  UNCOVER photometry release, on the 40 mas grizli v7.2 grid;
+* the template image is the bCG- and ICL-subtracted F444W mosaic
+  (``--template-image f444w``, the default again from 2026-12-18 after the
+  trial lw3_v1, with ``fit.template_min_snr = 3``). ``--template-image lw3``
+  is the inverse-variance stack of the bCG- and
+  ICL-subtracted F277W, F356W and F444W mosaics of the UNCOVER v5.5
+  photometry release, PSF-matched to F444W, made by onecat (``phot`` product;
+  on OzStar ``mophongo_uncover/templates/lw3_v1``, README there) and staged
+  into the NIRCam directory, with a cut at 5. Both are on
+  the 40 mas grizli v7.2 grid and keep the F444W PSF (``csv_hi``);
 * the segmentation map and SUPER catalog are the LW-detection ones;
 * the MIRI mosaics are the UNCOVERed reductions, split into grizli-style
   ``_drz_sci`` / ``_err`` (ERR) / ``_ivar`` (1/ERR**2) files by
@@ -25,10 +32,12 @@ What is specific to this field:
   (one piece per modeled galaxy) to the mosaic. The staging step ``bcgsub``
   turns that run into ``<stem>_bcgsub_drz_sci.fits``, which is what the
   standard config fits.
-* sources below S/N 5 on the template image are not fitted
-  (``fit.template_min_snr``, Ivo 2026-12-16): the one fit setting set here and
-  not taken from the MINERVA config, until the MINERVA configs carry it too.
-  The bCG fits fit every model piece.
+* sources below isophotal S/N 3 on the F444W template are not fitted
+  (``fit.template_min_snr``; Ivo 2026-12-18; with LW3 the cut is 5, Ivo
+  2026-12-16/17); between 3 and ``psf_wings_snrlo`` (5) the templates blend
+  towards the PSF. This is
+  the one fit setting set here and not taken from the MINERVA config. The bCG
+  fits fit every model piece.
 
 Usage (from ``examples/``)::
 
@@ -36,7 +45,8 @@ Usage (from ``examples/``)::
     python make_uncover_configs.py --radius 0.5        # trial radius, arcmin
     python make_uncover_configs.py --center 3.58 -30.39
     python make_uncover_configs.py --release 0.3 --catalog v5.5-setB --miri-version f1000w=0.3.1 ...
-    python make_uncover_configs.py --template-min-snr 0 --suffix _nocut   # fit every source
+    python make_uncover_configs.py --template-image lw3     # the onecat LW3 stack, S/N cut 5
+    python make_uncover_configs.py --template-min-snr 0 --suffix _nocut   # every source fitted
 
 Outputs go to ``examples/uncovered/a2744_<band>.json`` and
 ``a2744_<band>_bcgfit.json``. Per band, in ``examples/uncovered/``::
@@ -70,12 +80,34 @@ TEMPLATE = HERE / "minerva" / "uds_f770w.json"
 #: deepest MIRI pointing is a few arcmin across.
 R_TRIAL_ARCMIN = 0.5
 
-#: Isophotal S/N on the template image below which a source gets no template
-#: (``FitConfig.template_min_snr``; Ivo 2026-12-16: "let's just set a min SNR =
-#: 5 on the template image"). Many of the faintest catalog sources are not
-#: real, and each one fitted is a free amplitude that can take its neighbors'
-#: flux. 0 fits every source, as run1-run5 did.
-TEMPLATE_MIN_SNR = 5.0
+
+@dataclass(frozen=True)
+class TemplateImage:
+    """A template (hi-res) image staged in the NIRCam directory, with the S/N cut that goes with it."""
+
+    tag: str  # in the staged names: ``*_<tag>_bcgs_{sci,wht}_*matched<sfx>.fits``
+    label: str  # for the config header
+    #: ``fit.template_min_snr``: isophotal S/N on this image below which a
+    #: source gets no template. Many of the faintest catalog sources are not
+    #: real, and each one fitted is a free amplitude that can take its
+    #: neighbors' flux. 0 fits every source.
+    min_snr: float
+
+
+#: The template images by ``--template-image`` name, each with its S/N cut:
+#: LW3 at 5 (Ivo, 2026-12-16: "let's just set a min SNR = 5 on the template
+#: image"; 2026-12-17: "the cut needs to go in the LW3 template"), F444W at 3
+#: (Ivo, 2026-12-18). On the QA window of lw3_v1, S/N >= 5 keeps 63% of the
+#: segments on LW3 and 40% on F444W.
+TEMPLATE_IMAGES = {
+    "lw3": TemplateImage("lw3", "bCG-subtracted F277W+F356W+F444W stack (onecat), PSF-matched to F444W", 5.0),
+    "f444w": TemplateImage("f444w", "bCG-subtracted F444W", 3.0),
+}
+#: F444W with a cut at 3 (2026-12-18, trial lw3_v1 on A2744 F770W: LW3 gives no
+#: est3 gain, since the errors are MIRI-noise limited, and fits bright cores
+#: worse, where its PSF matching ran over saturated F277W cores; the cut leaves
+#: the kept fluxes unchanged; Ivo: "for now assume default template_min_snr = 3").
+DEFAULT_TEMPLATE_IMAGE = "f444w"
 
 #: Config keys this generator sets. Everything else is the template's.
 OWN_KEYS = ("name", "out_dir", "sci_hi", "wht_hi", "segmap", "catalog",
@@ -204,7 +236,8 @@ def _find_hi(root: Path, pattern: str, rel: Release, what: str) -> Path | None:
 def band_configs(rel: Release, radius: float,
                  center: tuple[float, float] | None, suffix: str = "",
                  miri_versions: dict[str, str] | None = None,
-                 min_snr: float = TEMPLATE_MIN_SNR) -> list[dict]:
+                 template_image: str = DEFAULT_TEMPLATE_IMAGE,
+                 min_snr: float | None = None) -> list[dict]:
     """Build one config dict per staged MIRI band of ``rel``.
 
     ``suffix`` is appended to the run name and output directory, for a variant
@@ -212,16 +245,21 @@ def band_configs(rel: Release, radius: float,
     ``miri_versions`` maps a band to the MIRI version of its mosaic where that
     is not the release's, e.g. ``{"f1000w": "0.3.1"}``; both mosaics are
     staged in the release directory, and only the named one is used.
-    ``min_snr`` is the standard configs' ``fit.template_min_snr`` (0 fits
-    every source).
+    ``template_image`` names the template image (``TEMPLATE_IMAGES``);
+    ``min_snr`` overrides its S/N cut, the standard configs'
+    ``fit.template_min_snr`` (0 fits every source).
     """
     miri_versions = miri_versions or {}
     from mophongo.mock_mosaic import DEFAULT_PSF_GAUSSIAN_FWHM_ARCSEC
 
     root = DATA / rel.local
     log.info("=== %s (MIRI %s)", rel.local, rel.miri)
-    sci_hi = _find_hi(root / rel.nircam, "*_f444w_bcgs_sci_*matched{sfx}.fits", rel, "F444W bcgs sci")
-    wht_hi = _find_hi(root / rel.nircam, "*_f444w_bcgs_wht_*matched{sfx}.fits", rel, "F444W wht")
+    image = TEMPLATE_IMAGES[template_image]
+    min_snr = image.min_snr if min_snr is None else min_snr
+    sci_hi = _find_hi(root / rel.nircam, f"*_{image.tag}_bcgs_sci_*matched{{sfx}}.fits", rel,
+                      f"{image.tag} bcgs sci (template image)")
+    wht_hi = _find_hi(root / rel.nircam, f"*_{image.tag}_bcgs_wht_*matched{{sfx}}.fits", rel,
+                      f"{image.tag} bcgs wht (template weight)")
     csv_hi = _find(root / rel.nircam, "*-f444w-clear_wcs.csv", "F444W wcs csv")
     segmap = _find_hi(root / rel.catalog, "*_LW_SEGMAP{sfx}.fits", rel, "LW segmap")
     catalog = _find_hi(root / rel.catalog, "*_LW_SUPER_CATALOG{sfx}.fits", rel, "LW SUPER catalog")
@@ -315,10 +353,10 @@ HEADER = """\
 # Generated by examples/make_uncover_configs.py from the staged release
 # {nircam} NIRCam / {miri} MIRI / {catalog} catalog. Every fit, PSF and repair
 # setting is copied from examples/minerva/{template}; only the inputs, the
-# name, the trial patch and the template S/N cut (fit.template_min_snr) are
-# this field's own.
+# name, the trial patch, the template image and its S/N cut
+# (fit.template_min_snr) are this field's own.
 #
-# Template image: bCG-subtracted F444W, 40 mas. Fitted: one 80 mas MIRI band,
+# Template image: {template_image}, 40 mas. Fitted: one 80 mas MIRI band,
 # {fitted}.
 # Set "trial" to null for a full-field run.
 #
@@ -359,9 +397,12 @@ def main() -> None:
                          "(default: the release's, v5.4.1)")
     ap.add_argument("--miri-version", nargs="+", default=[], metavar="BAND=VERSION",
                     help="a band's mosaic from another MIRI version, e.g. f1000w=0.3.1")
-    ap.add_argument("--template-min-snr", type=float, default=TEMPLATE_MIN_SNR,
-                    help="isophotal S/N on the template image below which a source "
-                         "is not fitted (fit.template_min_snr); 0 fits every source")
+    ap.add_argument("--template-image", choices=sorted(TEMPLATE_IMAGES), default=DEFAULT_TEMPLATE_IMAGE,
+                    help="template image staged in the NIRCam directory: lw3 (the "
+                         "F277W+F356W+F444W stack, S/N cut 5) or f444w (default, S/N cut 3)")
+    ap.add_argument("--template-min-snr", type=float,
+                    help="override the template image's S/N cut (fit.template_min_snr); "
+                         "0 fits every source")
     ap.add_argument("--data", type=Path, default=DATA,
                     help="staging root holding A2744/<version>/ (default: the laptop's)")
     ap.add_argument("--out", type=Path, default=OUT, help="where the configs go")
@@ -377,13 +418,13 @@ def main() -> None:
     for rel in [rel]:
         center = tuple(args.center) if args.center else None
         for cfg in band_configs(rel, args.radius, center, args.suffix, miri_versions,
-                                args.template_min_snr):
+                                args.template_image, args.template_min_snr):
             path = OUT / f"{cfg['name']}.json"
             is_bcgfit = cfg["name"].endswith("_bcgfit")
             head = (HEADER_BCGFIT if is_bcgfit else HEADER).format(
                 band_up=cfg["filter_lo"].upper(), nircam=rel.nircam,
                 miri=rel.miri, catalog=rel.catalog, template=TEMPLATE.name,
-                name=cfg["name"],
+                name=cfg["name"], template_image=TEMPLATE_IMAGES[args.template_image].label,
                 fitted=("bCGs subtracted" if "_bcgsub_" in cfg["sci_lo"]
                         else "as delivered (bCGs included)"),
             )

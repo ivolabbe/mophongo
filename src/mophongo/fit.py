@@ -259,9 +259,14 @@ class FitConfig:
     # (get_bg_and_ivar, 8 x 8 block sums). Many of the faintest catalog
     # sources are not real (EGS v1.3.1: the 140,053 flag_lowsnr sources have
     # median F444W S/N 0.0), and each one fitted is a free amplitude that can
-    # take flux from its neighbours. 0 (default) fits every source; the
-    # MINERVA and UNCOVER runs use 5 (Ivo, 2026-12-16). With a positive value
-    # every row gets its S/N in ``snr_tmpl``.
+    # take flux from its neighbours. 0 (default) fits every source and needs no
+    # weight map. The UNCOVER runs use 3 on the F444W template (Ivo,
+    # 2026-12-18): between 3 and psf_wings_snrlo (5) the 'psf_wings' templates
+    # blend towards the PSF, so the faintest fitted sources are near point
+    # sources. The A2744 F770W trial (mophongo_uncover/trials/lw3_v1) found the
+    # cut leaves the kept fluxes unchanged and drops sources whose F770W signal
+    # is streak or neighbour light. With a positive value every row gets its
+    # S/N in ``snr_tmpl``.
     template_min_snr: float = 0.0
     # By default template extension is applied to every source, including
     # catalog deblend children. Set True to preserve deblended child templates

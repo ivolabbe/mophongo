@@ -306,6 +306,7 @@ def _stage_uncover(root: Path) -> None:
     for d in (nircam, cat, miri):
         d.mkdir(parents=True)
     for name in ("a_f444w_bcgs_sci_matched_row1.fits", "a_f444w_bcgs_wht_matched_row1.fits",
+                 "a_lw3_bcgs_sci_f444w-matched_row1.fits", "a_lw3_bcgs_wht_f444w-matched_row1.fits",
                  "a-f444w-clear_wcs.csv", "a_bcgs_models_row1.fits", "a_bcgs_models_cat_row1.fits"):
         (nircam / name).write_text("")
     hdr = fits.Header({"BCGRA": 3.58, "BCGDEC": -30.4, "BCGRAD": 0.5, "BCGMARG": 0.1})
@@ -317,9 +318,10 @@ def _stage_uncover(root: Path) -> None:
         (miri / f"{stem}{suffix}").write_text("")
 
 
-def test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece(
+def test_uncover_configs_default_to_f444w_with_a_cut_at_3(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The standard configs get fit.template_min_snr = 5 (Ivo, 2026-12-16), the bCG fits 0."""
+    """F444W template with fit.template_min_snr = 3 by default (Ivo, 2026-12-18; trial lw3_v1); LW3: 5
+    (Ivo, 2026-12-16/17); the bCG fits: 0."""
     muc = _import_from(EXAMPLES, "make_uncover_configs")
     _stage_uncover(tmp_path / "A2744")
     monkeypatch.setattr(muc, "DATA", tmp_path)
@@ -327,9 +329,15 @@ def test_uncover_configs_cut_faint_templates_but_fit_every_bcg_piece(
 
     configs = {c["name"]: c for c in muc.band_configs(rel, 0.5, (3.58, -30.4))}
     assert set(configs) == {"a2744_f770w", "a2744_f770w_bcgfit"}
-    assert configs["a2744_f770w"]["fit"]["template_min_snr"] == 5.0
-    assert configs["a2744_f770w"]["wht_hi"]            # the cut needs the detection weight map
+    standard = configs["a2744_f770w"]
+    assert Path(standard["sci_hi"]).name == "a_f444w_bcgs_sci_matched_row1.fits"
+    assert standard["fit"]["template_min_snr"] == 3.0
     assert configs["a2744_f770w_bcgfit"]["fit"]["template_min_snr"] == 0.0
+
+    lw3 = {c["name"]: c for c in muc.band_configs(rel, 0.5, (3.58, -30.4), template_image="lw3")}
+    assert Path(lw3["a2744_f770w"]["sci_hi"]).name == "a_lw3_bcgs_sci_f444w-matched_row1.fits"
+    assert Path(lw3["a2744_f770w"]["wht_hi"]).name == "a_lw3_bcgs_wht_f444w-matched_row1.fits"
+    assert lw3["a2744_f770w"]["fit"]["template_min_snr"] == 5.0
 
     nocut = muc.band_configs(rel, 0.5, (3.58, -30.4), min_snr=0)
     assert {c["fit"]["template_min_snr"] for c in nocut} == {0.0}

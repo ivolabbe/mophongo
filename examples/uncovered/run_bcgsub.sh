@@ -48,7 +48,8 @@ for band in "${bands[@]}"; do
     echo "=== $band: weight map of the bCG fit, configs"
     "$PY" "$STAGE" bcgs --bands "$band"
     # shellcheck disable=SC2086
-    (cd .. && "$PY" make_uncover_configs.py --data "$DATA" --center $CENTER)
+    # the laptop's v0.2 staging has the F444W template only (no LW3 stack)
+    (cd .. && "$PY" make_uncover_configs.py --data "$DATA" --center $CENTER --template-image f444w)
 
     # The F444W PSF map is the same for every band and for both runs of a band.
     mkdir -p "$name"

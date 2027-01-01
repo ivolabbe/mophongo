@@ -43,8 +43,9 @@ Required: `name` (prefixes every output), `out_dir`, `sci_hi`, `segmap`, `catalo
 `FitConfig` fields commonly set: `fit_method` (`"floor"`), `floor_sigma` (1.5),
 `fit_astrometry_joint` (true), `fit_astrometry_niter` (5; 0 disables shifts),
 `extend_mode` (`"psf_wings"`), `scene_max_size` (1000), `scene_max_merge_radius` (1500 px),
-`template_min_snr` (0, off; 5 for the MINERVA and UNCOVER runs from 2026-12-16: sources below
-that isophotal S/N on the template image get no template, see `snr_tmpl`).
+`template_min_snr` (0, off; the UNCOVER runs use 3 on the F444W template from 2026-12-18, 5 on the LW3
+image: sources below that isophotal S/N on the template image get no template, see `snr_tmpl`; between the
+cut and `psf_wings_snrlo` (5) templates blend towards the PSF).
 `PhotConfig` (`fit.phot`): `aperture_diam` (`null`: size by `aperture_ee` instead),
 `aperture_ee` (0.50; 0.70 until 2026-12-05), `aperture_catalog` (diameter or a catalog
 column, e.g. `"use_aper"`), `units` (`"arcsec"`), `totcor_col`, `kron_flux_col`,
@@ -80,7 +81,9 @@ the basenames matter, since `ozify.py` rewrites every input to `$OZSTAR_BASE/dat
 field), `--center RA DEC`, `--suffix`, `--release {0.2,0.3}`, `--catalog <dir>` (e.g.
 `v5.5-setB`: the catalog's own `tot_cor`; v5.4.1 uses the staged `tot_cor_cen`, v5.5-setC the staged `tot_cor_c`),
 `--miri-version BAND=VER` (e.g. `f1000w=0.3.1`, a band's mosaic from another MIRI
-version staged beside the release's), `--data`, `--out`. It takes
+version staged beside the release's), `--template-image {f444w,lw3}` (default `f444w` with
+`template_min_snr` 3, from 2026-12-18 after trial lw3_v1; `lw3`, the F277W+F356W+F444W stack staged in the
+NIRCam directory, with 5), `--template-min-snr` (override), `--data`, `--out`. It takes
 every non-path setting from `examples/minerva/uds_f770w.json` and writes
 `examples/uncovered/a2744_<band>.json` plus `a2744_<band>_bcgfit.json`; the bCG fit and
 subtraction order is in `examples/uncovered/README.md`.

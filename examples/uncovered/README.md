@@ -92,7 +92,7 @@ python -m mophongo.pipeline a2744_f770w.json psfs kernels  # selected steps
 `run_bcgsub.sh` does, per band, what these do by hand:
 
 ```
-(cd .. && python make_uncover_configs.py --center 3.58641 -30.39428)
+(cd .. && python make_uncover_configs.py --center 3.58641 -30.39428 --template-image f444w)
 STAGE=~/Astro/PROJECTS/UNCOVER/sci/miri/data/stage/stage_uncover.py
 python $STAGE bcgs --bands f770w                           # weight map of the bCG fit
 python -m mophongo.pipeline a2744_f770w_bcgfit.json        # fit the bCG models
